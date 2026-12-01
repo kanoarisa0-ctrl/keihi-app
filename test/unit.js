@@ -1,0 +1,79 @@
+/* 単体テスト: 集計ロジックとOCRテキスト解析。 node test/unit.js */
+const assert = require('assert');
+const core = require('../js/core.js');
+Object.assign(global, core, { pad2: n => String(n).padStart(2, '0') });
+const Calc = require('../js/calc.js');
+const Ocr = require('../js/ocr.js');
+let n = 0; const t = (name, f) => { f(); n++; console.log('ok  ' + name); };
+
+t('num / normDate', () => {
+  assert.strictEqual(core.num('¥1,234'), 1234); assert.strictEqual(core.num('１２３'), 123); assert.strictEqual(core.num('(500)'), -500);
+  assert.strictEqual(core.normDate('2026/3/5'), '2026-03-05'); assert.strictEqual(core.normDate('2026年11月30日'), '2026-11-30');
+  assert.strictEqual(core.normDate('令和8年1月2日'), '2026-01-02'); assert.strictEqual(core.normDate(46000), '2025-12-09');
+  assert.strictEqual(core.normDate('15/03/2026'), '2026-03-15'); assert.strictEqual(core.normDate('Mar 5, 2026'), '2026-03-05'); assert.strictEqual(core.normDate('abc'), '');
+});
+const P = new Map([['pj1', { id: 'pj1', scope: '個人' }], ['pj2', { id: 'pj2', scope: 'TEAM TOHOKU PROJECT' }]]);
+const cats = [{ name: '航空券', sport: true }, { name: '通信費', sport: false }];
+const txs = [
+  { id: 'a', kind: 'exp', date: '2026-11-03', amount: 100, cur: 'USD', rate: 150, jpy: 15000, billed: 15300, burden: 'self', cat: '航空券' },
+  { id: 'b', kind: 'exp', date: '2026-11-10', amount: 20000, cur: 'JPY', jpy: 20000, burden: 'adv_company', settle: { status: 'unfiled' }, cat: '通信費' },
+  { id: 'c', kind: 'exp', date: '2026-11-11', amount: 30000, cur: 'JPY', jpy: 30000, burden: 'adv_company', settle: { status: 'settled', amount: 28000 }, cat: '航空券' },
+  { id: 'd', kind: 'exp', date: '2026-11-12', amount: 5000, cur: 'JPY', jpy: 5000, burden: 'company', cat: '通信費' },
+  { id: 'e', kind: 'inc', date: '2026-11-15', amount: 50000, cur: 'JPY', jpy: 50000, payStatus: 'unpaid', incType: 'cash', incCls: 'misc', cat: '個人レッスン' },
+  { id: 'f', kind: 'inc', date: '2026-11-25', amount: 300000, cur: 'JPY', jpy: 300000, payStatus: 'paid', incType: 'cash', incCls: 'salary', cat: '給与' },
+  { id: 'g', kind: 'inc', date: '2026-11-20', amount: 80000, cur: 'JPY', jpy: 80000, payStatus: 'paid', incType: 'cash', incCls: 'misc', projId: 'pj2' },
+  { id: 'h', kind: 'exp', date: '2026-10-01', amount: 9000, cur: 'JPY', jpy: 9000, burden: 'self', cat: '通信費', taxRatio: 50, tax: 'target' },
+  { id: 'i', kind: 'inc', date: '2026-11-21', amount: 10000, cur: 'JPY', jpy: 10000, incType: 'inkind', incCls: 'misc' },
+];
+t('自己負担・会社負担・立替', () => {
+  assert.strictEqual(Calc.eff(txs[0]), 15300);           // カード請求額を優先
+  assert.strictEqual(Calc.selfOf(txs[1]), 0);            // 未精算の立替は自己負担0（別途未精算として表示）
+  assert.strictEqual(Calc.selfOf(txs[2]), 2000);         // 3万立替→2.8万精算 = 差額2千円が自己負担
+  assert.strictEqual(Calc.selfOf(txs[3]), 0);
+  assert.strictEqual(Calc.unsettledOf(txs[1]), 20000); assert.strictEqual(Calc.unsettledOf(txs[2]), 0);
+});
+t('月次サマリー: 精算金は収入に入らない・給与/現物/別管理区分は除外', () => {
+  const s = Calc.summary(txs, P, cats, '2026-11');
+  assert.strictEqual(s.income, 50000); assert.strictEqual(s.salary, 300000); assert.strictEqual(s.inkind, 10000);
+  assert.strictEqual(s.expense, 15300 + 2000); assert.strictEqual(s.paid, 15300 + 20000 + 30000 + 5000);
+  assert.strictEqual(s.company, 20000 + 28000 + 5000); assert.strictEqual(s.advance, 50000);
+  assert.strictEqual(s.sport, 15300 + 30000); assert.strictEqual(s.balance, 50000 - 17300);
+  const y = Calc.summary(txs, P, cats, '2026'); assert.strictEqual(y.expense, 17300 + 9000);
+});
+t('未精算・未入金', () => { const o = Calc.outstanding(txs); assert.deepStrictEqual(o, { unsettled: 20000, unsettledN: 1, unpaid: 50000, unpaidN: 1 }); });
+t('月別', () => { const m = Calc.monthly(txs, P, 2026); assert.strictEqual(m[10].income, 50000); assert.strictEqual(m[9].expense, 9000); assert.strictEqual(m.length, 12); });
+t('確定申告集計: 区分どおり・算入割合', () => {
+  const r = Calc.taxReport(txs, P, 2026);
+  assert.strictEqual(r.miscExpense, 4500); assert.strictEqual(r.review.length, 7); assert.strictEqual(r.miscIncome, 0);
+});
+t('重複検知', () => {
+  assert.strictEqual(Calc.findDuplicates({ id: 'x', kind: 'exp', date: '2026-11-12', amount: 5000, cur: 'JPY', payee: '' }, txs).length, 1);
+  assert.strictEqual(Calc.findDuplicates({ id: 'x', kind: 'exp', date: '2026-11-13', amount: 5000, cur: 'JPY' }, txs).length, 0);
+});
+t('チケット', () => {
+  assert.strictEqual(Calc.ticketsFor(30000, { unitPrice: 10000, perUnit: 1 }), 3);
+  assert.strictEqual(Calc.ticketsFor(100000, { unitPrice: 10000, perUnit: 1, bonusEvery: 10, bonusTickets: 2 }), 12);
+  assert.deepStrictEqual(Calc.ticketState({ id: 's', tickets: 3, expiry: '2026-01-01' }, [{ supId: 's', count: 2 }, { supId: 'z', count: 9 }], '2026-12-01'), { issued: 3, used: 2, left: 1, expired: true });
+});
+t('精算額の按分', () => { assert.deepStrictEqual(Calc.prorate([{ jpy: 1000 }, { jpy: 2000 }], 2700), [900, 1800]); });
+t('OCR解析: 日本語レシート', () => {
+  const f = Ocr.parse('セブン-イレブン 渋谷店\n東京都渋谷区1-2-3\nTEL 03-1234-5678\n2026年11月28日(土) 12:34\nおにぎり ¥150\nお茶 ¥138\n小計 ¥288\n(内消費税等 8% ¥21)\n合 計 ¥288\nお預り ¥1,000\nお釣り ¥712\n登録番号 T1234567890123');
+  assert.strictEqual(f.date, '2026-11-28'); assert.strictEqual(f.amount, 288); assert.strictEqual(f.cur, 'JPY'); assert.strictEqual(f.tax, 21);
+  assert.ok(f.payee.includes('セブン')); assert.strictEqual(f.regNo, 'T1234567890123');
+});
+t('OCR解析: 領収書・カンマ区切り', () => {
+  const f = Ocr.parse('領 収 書\nNo. A-00123\n加納 様\n¥ 12,800 -\n但し 宿泊代として\n2026/10/05\nホテルサンプル東京');
+  assert.strictEqual(f.amount, 12800); assert.strictEqual(f.date, '2026-10-05'); assert.strictEqual(f.number, 'A-00123'); assert.strictEqual(f.desc, '宿泊代');
+});
+t('OCR解析: 海外レシート', () => {
+  const f = Ocr.parse('CAFE CENTRAL\n12 Rue de Rivoli, Paris\n15/03/2026 19:22\nPlat du jour 18,50\nEau 4,00\nSubtotal 22,50\nTVA 10% 2,05\nTOTAL EUR 22,50\nMerci');
+  assert.strictEqual(f.cur, 'EUR'); assert.strictEqual(f.amount, 22.5); assert.strictEqual(f.date, '2026-03-15'); assert.strictEqual(f.payee, 'CAFE CENTRAL');
+  const g = Ocr.parse('Hilton Budapest\nInvoice No: 88213\nMar 5, 2026\nRoom 2 nights\nTotal Amount USD 1,234.56\nVAT 112.23');
+  assert.strictEqual(g.amount, 1234.56); assert.strictEqual(g.cur, 'USD'); assert.strictEqual(g.date, '2026-03-05'); assert.strictEqual(g.number, '88213'); assert.strictEqual(g.tax, 112.23);
+});
+t('カテゴリー候補', () => {
+  assert.strictEqual(Ocr.suggestCat('ANA 全日空', '', [], 'exp').cat, '航空券');
+  assert.strictEqual(Ocr.suggestCat('謎の店', '', [{ kind: 'exp', payee: '謎の店', cat: '食費' }], 'exp').cat, '食費');
+  assert.strictEqual(Ocr.suggestCat('謎の店', '', [], 'exp'), null);
+});
+console.log('\n' + n + ' unit tests passed');

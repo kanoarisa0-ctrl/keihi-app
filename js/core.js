@@ -1,0 +1,119 @@
+/* core.js — 共通ユーティリティと初期マスタ */
+'use strict';
+const APP_VERSION = '1.0.0';
+const SCHEMA_VERSION = 1;
+
+/* ---------- DOM ---------- */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) for (const k in attrs) {
+    const v = attrs[k];
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked' || k === 'disabled' || k === 'selected' || k === 'hidden' || k === 'multiple') el[k] = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) {
+    if (c == null || c === false) continue;
+    el.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+const $ = (s, r) => (r || document).querySelector(s);
+function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+
+/* ---------- 値 ---------- */
+const pad2 = n => String(n).padStart(2, '0');
+function today() { const d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+function nowIso() { return new Date().toISOString(); }
+function uid(prefix) {
+  const yy = String(new Date().getFullYear()).slice(2);
+  return prefix + yy + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+function num(v) {
+  if (typeof v === 'number') return isFinite(v) ? v : 0;
+  if (v == null) return 0;
+  let s = String(v).trim().replace(/[０-９．－]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  let neg = /^\(.*\)$/.test(s) || /^[-−▲△]/.test(s);
+  s = s.replace(/[^0-9.]/g, '');
+  const n = parseFloat(s);
+  return isFinite(n) ? (neg ? -n : n) : 0;
+}
+function yen(n) { return '¥' + Math.round(n || 0).toLocaleString('ja-JP'); }
+function money(n, cur) {
+  if (!cur || cur === 'JPY') return yen(n);
+  return cur + ' ' + (Math.round((n || 0) * 100) / 100).toLocaleString('ja-JP', { maximumFractionDigits: 2 });
+}
+function fmtDate(d) { if (!d) return ''; const p = d.split('-'); return p.length === 3 ? p[0] + '/' + p[1] + '/' + p[2] : d; }
+function shortDate(d) { if (!d) return ''; const p = d.split('-'); return p.length === 3 ? +p[1] + '/' + +p[2] : d; }
+/* さまざまな日付表記を YYYY-MM-DD に。変換できなければ '' */
+function normDate(v) {
+  if (v == null || v === '') return '';
+  if (v instanceof Date && !isNaN(v)) return v.getFullYear() + '-' + pad2(v.getMonth() + 1) + '-' + pad2(v.getDate());
+  if (typeof v === 'number' && v > 20000 && v < 80000) { // Excelシリアル値
+    const d = new Date(Math.round((v - 25569) * 86400000));
+    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+  }
+  let s = String(v).trim().replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  let m = s.match(/(20\d{2})\s*[-\/.年]\s*(\d{1,2})\s*[-\/.月]\s*(\d{1,2})/);
+  if (m) return valid(+m[1], +m[2], +m[3]);
+  m = s.match(/令和\s*(\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})/);
+  if (m) return valid(2018 + +m[1], +m[2], +m[3]);
+  m = s.match(/^(20\d{2})(\d{2})(\d{2})$/);
+  if (m) return valid(+m[1], +m[2], +m[3]);
+  m = s.match(/(\d{1,2})\s*[-\/.]\s*(\d{1,2})\s*[-\/.]\s*(20\d{2})/); // 日/月/年（欧州式を優先、月>12なら入替）
+  if (m) { let d = +m[1], mo = +m[2]; if (mo > 12 && d <= 12) { const t = d; d = mo; mo = t; } return valid(+m[3], mo, d); }
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  m = s.match(/(\d{1,2})\s*([A-Za-z]{3})[a-z]*\.?,?\s*(20\d{2})/);
+  if (m && MON[m[2].toLowerCase()]) return valid(+m[3], MON[m[2].toLowerCase()], +m[1]);
+  m = s.match(/([A-Za-z]{3})[a-z]*\.?\s*(\d{1,2}),?\s*(20\d{2})/);
+  if (m && MON[m[1].toLowerCase()]) return valid(+m[3], MON[m[1].toLowerCase()], +m[2]);
+  return '';
+  function valid(y, mo, d) {
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+    return y + '-' + pad2(mo) + '-' + pad2(d);
+  }
+}
+function norm(s) { return String(s || '').toLowerCase().replace(/[\s　・\-‐－.,、。()（）株式会社㈱]/g, ''); }
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+function sum(arr, f) { let s = 0; for (const x of arr) s += f(x) || 0; return s; }
+function groupBy(arr, f) { const m = new Map(); for (const x of arr) { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; }
+
+/* ---------- 初期マスタ（設定画面で追加・変更可能） ---------- */
+const DEFAULT_SETTINGS = {
+  schema: SCHEMA_VERSION,
+  expCats: [
+    ['航空券', 1], ['宿泊費', 1], ['交通費', 1], ['大会参加費', 1], ['合宿費', 1], ['フェンシング用具', 1], ['ウェア', 1],
+    ['トレーニング費', 1], ['指導料', 1], ['施設利用料', 1], ['食費', 1], ['コンディショニング費', 1], ['通信費', 0],
+    ['消耗品費', 0], ['イベント運営費', 0], ['広告・広報費', 0], ['その他', 0],
+  ].map(([name, sport]) => ({ name, sport: !!sport })),
+  incCats: [
+    ['スポンサー収入', 'misc'], ['個人レッスン', 'misc'], ['出張指導', 'misc'], ['合宿・イベント', 'misc'], ['講演', 'misc'],
+    ['応援金', 'misc'], ['賞金', 'misc'], ['給与', 'salary'], ['その他', 'misc'],
+  ].map(([name, cls]) => ({ name, cls })),
+  currencies: ['JPY', 'USD', 'EUR', 'HKD', 'CNY', 'TWD', 'SGD'],
+  rates: {},            // 通貨ごとの直近入力レート（入力補助のみ。過去取引には影響しない）
+  methods: ['クレジットカード', '現金', '電子決済', '銀行振込', 'その他'],
+  projTypes: ['個人レッスン', '出張指導', 'フェンシングキャンプ', 'ベテラン向け練習会', '応援プロジェクト', 'スポンサー活動', 'その他'],
+  scopes: ['個人', 'TEAM TOHOKU PROJECT', 'MFJ'],   // 管理区分。「個人」以外は個人収支に含めない
+  ticket: { unitPrice: 10000, perUnit: 1, bonusEvery: 0, bonusTickets: 0, expiryMonths: 0 },
+  useClaudeOcr: false,  // true のときだけ「Claudeで読み取る」ボタンを表示
+  company: '',          // 所属企業名（精算メール文面用。任意）
+};
+const BURDENS = [
+  ['self', '自己負担'], ['company', '会社負担'], ['adv_company', '会社への立替'], ['adv_other', 'その他団体への立替'], ['other', 'その他'],
+];
+const BURDEN_LABEL = Object.fromEntries(BURDENS);
+const SETTLE = [['unfiled', '未申請'], ['filed', '申請済み'], ['checking', '確認中'], ['settled', '精算済み']];
+const SETTLE_LABEL = Object.fromEntries(SETTLE);
+const TAX = [['review', '要確認'], ['target', '申告対象'], ['exclude', '対象外']];
+const TAX_LABEL = Object.fromEntries(TAX);
+const INC_CLS = [['misc', '副業・雑所得'], ['salary', '給与'], ['other', 'その他']];
+const INC_CLS_LABEL = Object.fromEntries(INC_CLS);
+const RC_STATUS = { new: '未処理', review: '確認待ち', done: '登録済み', wait: '精算待ち', settled: '精算済み' };
+
+if (typeof module !== 'undefined') module.exports = { num, normDate, norm, sum, groupBy, yen, today, uid, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX };

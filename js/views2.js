@@ -1,0 +1,399 @@
+/* views2.js — 応援チケット / 分析 / 確定申告 / インポート / 出力・バックアップ / AI補助 / 設定 / ごみ箱 / メニュー */
+'use strict';
+
+/* ================= 応援プロジェクト・チケット ================= */
+function addMonths(d, n) { const x = new Date(d + 'T00:00:00'); x.setMonth(x.getMonth() + n); return x.getFullYear() + '-' + pad2(x.getMonth() + 1) + '-' + pad2(x.getDate()); }
+function openSupForm(sup) {
+  const cfg = Store.st.settings.ticket, s = sup || { id: uid('s'), _t: 'sup', date: today(), amount: cfg.unitPrice, payStatus: 'unpaid' };
+  const name = inp('sp-name', 'text', s.name || ''), contact = inp('sp-contact', 'text', s.contact || '', { placeholder: 'メール・電話など（任意）' });
+  const date = inp('sp-date', 'date', s.date || today()), amount = inp('sp-amount', 'text', s.amount || '', { inputmode: 'numeric' });
+  const tickets = inp('sp-tickets', 'number', s.tickets != null ? s.tickets : Calc.ticketsFor(s.amount, cfg), { min: 0, inputmode: 'numeric' });
+  const expiry = inp('sp-expiry', 'date', s.expiry || (cfg.expiryMonths > 0 ? addMonths(s.date || today(), cfg.expiryMonths) : ''));
+  const pay = seg('sp-pay', [['unpaid', '未入金'], ['paid', '入金済み']], s.payStatus || 'unpaid'), paid = inp('sp-paid', 'date', s.paidDate || '');
+  const memo = h('textarea', { id: 'sp-memo', class: 'inp', rows: 2 }); memo.value = s.memo || '';
+  let ticketsTouched = !!sup;
+  tickets.addEventListener('input', () => { ticketsTouched = true; });
+  amount.addEventListener('input', () => { if (!ticketsTouched) tickets.value = Calc.ticketsFor(num(amount.value), cfg); });
+  const foot = [h('button', { type: 'button', class: 'btn primary big', id: 'sp-save', text: '保存', onclick: () => {
+    if (!name.value.trim()) { toast('支援者名を入力してください', 'err'); return; }
+    Store.put('misc', Object.assign({}, s, { name: name.value.trim(), contact: contact.value.trim(), date: date.value, amount: num(amount.value), tickets: Math.max(0, Math.round(num(tickets.value))), expiry: expiry.value || null, payStatus: pay.value, paidDate: pay.value === 'paid' ? (paid.value || today()) : null, memo: memo.value.trim() }));
+    sh.close(); toast('保存しました', 'ok');
+  } })];
+  if (sup) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この支援者の記録を削除しますか？', { ok: '削除', danger: true })) { Store.trash('misc', s.id); Sheet.closeAll(); } } }));
+  const sh = Sheet.open({ title: sup ? '支援の編集' : '支援を登録', body: h('div', { class: 'form' }, field('支援者名', name), field('連絡先', contact), h('div', { class: 'grid2' }, field('申込日', date), field('応援金額（円）', amount)),
+    h('div', { class: 'grid2' }, field('チケット発行枚数', tickets, '1口' + yen(cfg.unitPrice) + 'につき' + cfg.perUnit + '枚で自動計算（変更可）'), field('有効期限', expiry, '未定なら空欄')),
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: '入金状況' }), pay), field('入金日', paid), field('メモ', memo)), footer: foot });
+}
+function openSupDetail(id) {
+  const body = h('div', { class: 'stack' });
+  const draw = () => {
+    const s = misc(id); clear(body); if (!s || s.del) return;
+    const uses = Store.all('use').filter(u => u.supId === id).sort((a, b) => (b.date || '').localeCompare(a.date || '')), st = Calc.ticketState(s, Store.all('use'), today());
+    const linked = Store.txs().find(t => t.supId === id);
+    const ud = inp('us-date', 'date', today()), uc = inp('us-count', 'number', 1, { min: 1, inputmode: 'numeric' }), um = inp('us-memo', 'text', '', { placeholder: '例: 12/14 練習会' });
+    body.append(
+      h('p', { class: 'note', text: ['申込日 ' + fmtDate(s.date), '応援金額 ' + yen(s.amount), s.payStatus === 'paid' ? '入金済み' + (s.paidDate ? '（' + fmtDate(s.paidDate) + '）' : '') : '未入金', s.expiry ? '有効期限 ' + fmtDate(s.expiry) + (st.expired ? '（期限切れ）' : '') : '有効期限なし', s.contact || ''].filter(Boolean).join(' / ') }),
+      h('div', { class: 'stats' }, stat('発行枚数', st.issued + '枚'), stat('使用枚数', st.used + '枚'), stat('残り枚数', st.left + '枚', { tone: st.left ? '' : 'warn' })),
+      section('チケットを使用', null, h('div', { class: 'form' }, h('div', { class: 'grid2' }, field('利用日', ud), field('枚数', uc)), field('メモ', um),
+        btn('使用を記録', { cls: 'primary', id: 'us-save', disabled: st.left <= 0, onclick: () => { const n = Math.round(num(uc.value)); if (!(n > 0)) return; if (n > st.left) { toast('残り枚数を超えています', 'err'); return; } Store.put('misc', { id: uid('u'), _t: 'use', supId: id, date: ud.value || today(), count: n, memo: um.value.trim() }); toast('記録しました', 'ok'); } }))),
+      section('利用履歴', null, uses.length ? h('div', { class: 'tx-list' }, uses.map(u => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-date', text: shortDate(u.date) }), h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: u.memo || 'チケット使用' })), h('span', { class: 'tx-right' }, h('span', { class: 'tx-amt', text: u.count + '枚' }), h('button', { type: 'button', class: 'link danger-text', text: '取消', onclick: async () => { if (await confirmDlg('この利用記録を取り消しますか？', { ok: '取り消す', danger: true })) Store.trash('misc', u.id); } }))))) : h('p', { class: 'note', text: 'まだ利用はありません。' })),
+      h('div', { class: 'btn-row' }, btn('編集', { onclick: () => openSupForm(s) }),
+        linked ? btn('収入の記録を開く', { onclick: () => openTxForm('inc', linked) }) : btn('応援金を収入として記録', { icon: 'inc', onclick: () => openTxForm('inc', null, { values: { supId: id, date: s.paidDate || s.date, amount: s.amount, payee: s.name, cat: '応援金', desc: '応援プロジェクト', payStatus: s.payStatus, paidDate: s.paidDate || null } }) })),
+      h('p', { class: 'note', text: '支援の記録は収支に自動計上されません。二重計上を避けるため、収入として計上する場合のみ上のボタンから登録してください。' }));
+  };
+  draw(); const off = Store.onChange(draw);
+  Sheet.open({ title: (misc(id) || {}).name || '支援者', body, wide: true, onClose: off });
+}
+function supRows() {
+  const uses = Store.all('use');
+  return Store.all('sup').sort((a, b) => (a.date || '').localeCompare(b.date || '')).map(s => { const st = Calc.ticketState(s, uses, today()); return { '支援者ID': s.id, '氏名': s.name, '連絡先': s.contact || '', '申込日': s.date || '', '応援金額': s.amount || 0, '入金状況': s.payStatus === 'paid' ? '入金済み' : '未入金', '入金日': s.paidDate || '', '発行枚数': st.issued, '使用枚数': st.used, '残り枚数': st.left, '有効期限': s.expiry || '', 'メモ': s.memo || '' }; });
+}
+async function importSupCsv() {
+  const files = await pickFile('.csv,.xlsx'); if (!files.length) return;
+  let rows;
+  try { const wb = await IO.readFile(files[0]); rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: true }); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); return; }
+  const cfg = Store.st.settings.ticket, exist = Store.all('sup'); let add = 0, upd = 0, skip = 0;
+  const plan = [];
+  for (const r of rows) {
+    const name = String(r['氏名'] || r['支援者名'] || r['名前'] || '').trim(), date = normDate(r['申込日'] || r['日付']), amount = num(r['応援金額'] || r['金額']);
+    if (!name) { skip++; continue; }
+    const id = String(r['支援者ID'] || '').trim();
+    const cur = exist.find(s => (id && s.id === id) || (s.name === name && (s.date || '') === date));
+    const paidTxt = String(r['入金状況'] || '');
+    const doc = Object.assign({}, cur || { id: uid('s') + plan.length, _t: 'sup' }, { name, contact: String(r['連絡先'] || (cur && cur.contact) || '').trim(), date: date || (cur && cur.date) || today(), amount: amount || (cur && cur.amount) || 0,
+      payStatus: /済/.test(paidTxt) && !/未/.test(paidTxt) ? 'paid' : (cur ? cur.payStatus : 'unpaid'), paidDate: normDate(r['入金日']) || (cur && cur.paidDate) || null,
+      tickets: r['発行枚数'] !== '' && r['発行枚数'] != null ? Math.round(num(r['発行枚数'])) : (cur ? cur.tickets : Calc.ticketsFor(amount, cfg)), expiry: normDate(r['有効期限']) || (cur && cur.expiry) || null, memo: String(r['メモ'] || (cur && cur.memo) || '').trim() });
+    plan.push(doc); if (cur) upd++; else add++;
+  }
+  if (!plan.length) { toast('取り込める行がありません（「氏名」列が必要です）', 'err'); return; }
+  if (!(await confirmDlg('支援者データを取り込みますか？', { detail: '新規 ' + add + '件 / 更新 ' + upd + '件 / スキップ ' + skip + '件', ok: '取り込む' }))) return;
+  plan.forEach(d => Store.put('misc', d)); toast('取り込みました', 'ok');
+}
+function pickFile(accept) {
+  return new Promise(res => { const i = h('input', { type: 'file', accept, style: { display: 'none' } }); i.addEventListener('change', () => { res([...i.files]); i.remove(); }); i.addEventListener('cancel', () => { setTimeout(() => { if (!i.files.length) { res([]); i.remove(); } }, 400); }); document.body.appendChild(i); i.click(); });
+}
+App.views.tickets = root => {
+  const out = h('div', { class: 'stack' });
+  const refresh = () => {
+    clear(out);
+    const sups = Store.all('sup').sort((a, b) => (b.date || '').localeCompare(a.date || '')), uses = Store.all('use');
+    const states = sups.map(s => Calc.ticketState(s, uses, today()));
+    out.append(h('div', { class: 'stats' }, stat('支援者数', sups.length + '人'), stat('応援金額 合計', yen(sum(sups, s => s.amount))), stat('未入金', yen(sum(sups.filter(s => s.payStatus !== 'paid'), s => s.amount)), { tone: sups.some(s => s.payStatus !== 'paid') ? 'warn' : '' }), stat('チケット残り', sum(states, s => s.left) + '枚', { sub: '発行 ' + sum(states, s => s.issued) + ' / 使用 ' + sum(states, s => s.used) })));
+    if (!sups.length) out.append(empty('支援の記録はまだありません', '1口' + yen(Store.st.settings.ticket.unitPrice) + 'につき練習会チケット' + Store.st.settings.ticket.perUnit + '枚で管理します（設定で変更可）。'));
+    else out.append(h('div', { class: 'tx-list' }, sups.map((s, i) => h('button', { type: 'button', class: 'tx-row', 'data-id': s.id, onclick: () => openSupDetail(s.id) },
+      h('span', { class: 'tx-date', text: shortDate(s.date) }), h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: s.name }), h('span', { class: 'tx-sub', text: '残り ' + states[i].left + '枚 / 発行 ' + states[i].issued + '枚' + (s.expiry ? ' · 期限 ' + fmtDate(s.expiry) : '') })),
+      h('span', { class: 'tx-right' }, h('span', { class: 'tx-amt', text: yen(s.amount) }), h('span', { class: 'tx-pills' }, s.payStatus === 'paid' ? pill('入金済み', 'ok') : pill('未入金', 'warn'), states[i].expired ? pill('期限切れ', 'warn') : null))))));
+    out.append(section('ホームページとの連携', null, h('div', { class: 'btn-row' }, btn('CSV出力', { icon: 'down', id: 'sup-csv', disabled: !sups.length, onclick: () => IO.saveCsv('応援チケット_' + today() + '.csv', supRows()) }), btn('CSV取り込み', { icon: 'up', onclick: importSupCsv })),
+      h('p', { class: 'note', text: '連携はCSVファイルの受け渡しで行います。支援者の個人情報はこのアプリ内にのみ保存され、公開されません。' })));
+  };
+  root.append(h('div', { class: 'toolbar' }, btn('支援を登録', { icon: 'plus', cls: 'primary', id: 'sup-add', onclick: () => openSupForm() })), out);
+  return refresh;
+};
+
+/* ================= 分析 ================= */
+function yearSwitch(onChange) {
+  const el = h('div', { class: 'period' });
+  const draw = () => { clear(el).append(h('div', { class: 'period-nav' },
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': '前年', onclick: () => { App.period = String(+App.year() - 1) + (App.mode === 'month' ? '-01' : ''); draw(); onChange(); } }, icon('back')),
+    h('span', { class: 'period-label', text: App.year() + '年' }),
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': '翌年', onclick: () => { App.period = String(+App.year() + 1) + (App.mode === 'month' ? '-01' : ''); draw(); onChange(); } }, icon('chev')))); };
+  draw(); return el;
+}
+App.views.analysis = root => {
+  const out = h('div', { class: 'stack' });
+  const refresh = () => {
+    clear(out);
+    const txs = Store.txs(), P = Store.st.misc, S = Store.st.settings, y = App.year();
+    const personal = txs.filter(t => Calc.isPersonal(t, P));
+    const m = Calc.monthly(txs, P, y), s = Calc.summary(txs, P, S.expCats, y);
+    if (!s.count) { out.append(empty(y + '年のデータはまだありません', '取引を登録すると、月別・カテゴリー別のグラフが表示されます。')); return; }
+    out.append(h('div', { class: 'stats' }, stat('年間収入', yen(s.income)), stat('年間支出（自己負担）', yen(s.expense)), stat('年間収支', yen(s.balance), { tone: s.balance < 0 ? 'neg' : '' }), stat('支払総額', yen(s.paid), { sub: '会社負担・立替を含む' })));
+    out.append(section('月別の収入と支出', null, monthChart(m, r => { App.mode = 'month'; App.period = r.ym; V.tx.range = 'period'; location.hash = 'tx'; }),
+      h('details', { class: 'more' }, h('summary', { text: '表で見る' }), h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['月', '収入', '支出', '収支'].map((x, i) => h('th', { class: i ? 'num' : '', text: x })))),
+        h('tbody', {}, m.map(r => h('tr', {}, h('td', { text: r.m + '月' }), h('td', { class: 'num', text: yen(r.income) }), h('td', { class: 'num', text: yen(r.expense) }), h('td', { class: 'num', text: yen(r.balance) })))))))));
+    const cats = Calc.byCategory(personal, 'exp', y);
+    out.append(section('支出カテゴリー別（支払額）', null, cats.length ? barList(cats.map(c => ({ label: c.name, value: c.total, sub: '（自己負担 ' + yen(c.self) + '）', onclick: () => { V.tx.cat = c.name; V.tx.kind = 'exp'; V.tx.range = 'year'; location.hash = 'tx'; } }))) : h('p', { class: 'note', text: '支出はありません。' })));
+    const inc = Calc.byCategory(personal.filter(t => t.incType !== 'inkind'), 'inc', y);
+    if (inc.length) out.append(section('収入カテゴリー別', null, barList(inc.map(c => ({ label: c.name, value: c.total })), { tone: 'inc' })));
+    out.append(section('負担区分別（支払額）', null, barList(BURDENS.map(([k, l]) => ({ label: l, value: sum(personal.filter(t => t.kind === 'exp' && t.burden === k && (t.date || '').startsWith(y)), Calc.eff) })).filter(r => r.value))));
+    const trips = Store.all('trip').map(tr => ({ tr, r: Calc.tripSummary(tr, txs) })).filter(x => x.r.total).sort((a, b) => b.r.total - a.r.total);
+    if (trips.length) out.append(section('遠征別の総費用', null, barList(trips.map(x => ({ label: x.tr.name, value: x.r.total, sub: '（自己負担 ' + yen(x.r.self) + '）', onclick: () => openTripDetail(x.tr.id) })))));
+    const projs = Store.all('proj').map(p => ({ p, r: Calc.projectSummary(p, txs) })).filter(x => x.r.n);
+    if (projs.length) out.append(section('プロジェクト別の収支', null, h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['プロジェクト', '収入', '支出', '収支', '未入金'].map((x, i) => h('th', { class: i ? 'num' : '', text: x })))),
+      h('tbody', {}, projs.map(x => h('tr', { tabindex: 0, onclick: () => openProjDetail(x.p.id) }, h('td', { text: x.p.name + (x.p.scope && x.p.scope !== '個人' ? '〔' + x.p.scope + '〕' : '') }), h('td', { class: 'num', text: yen(x.r.income) }), h('td', { class: 'num', text: yen(x.r.expense) }), h('td', { class: 'num', text: yen(x.r.balance) }), h('td', { class: 'num', text: yen(x.r.unpaid) }))))))));
+  };
+  root.append(yearSwitch(refresh), out);
+  return refresh;
+};
+
+/* ================= 確定申告 ================= */
+App.views.tax = root => {
+  const out = h('div', { class: 'stack' }), picked = new Set();
+  const refresh = () => {
+    clear(out);
+    const y = +App.year(), r = Calc.taxReport(Store.txs(), Store.st.misc, y);
+    out.append(h('p', { class: 'note', text: 'このページは、設定された区分どおりに記録を整理するだけです。経費になるかどうかの判断は行いません。ご自身または税理士の確認用資料としてお使いください。' }),
+      h('div', { class: 'stats' }, stat('申告対象の収入', yen(r.miscIncome), { sub: '副業・雑所得（給与・現物除く）' }), stat('申告対象の経費', yen(r.miscExpense), { sub: '自己負担×算入割合' }), stat('差引', yen(r.net), { tone: r.net < 0 ? 'neg' : '' }), stat('要確認', r.review.length + '件', { tone: r.review.length ? 'warn' : '' })),
+      h('div', { class: 'stats' }, stat('個人負担分', yen(r.self)), stat('会社負担分', yen(r.company)), stat('立替精算分', yen(r.advSettled)), stat('申告対象外', r.excluded.length + '件')));
+    if (r.salary || r.inkind) out.append(h('p', { class: 'note', text: '別集計: ' + [r.salary ? '給与 ' + yen(r.salary) : '', r.inkind ? '現物支援 ' + yen(r.inkind) : ''].filter(Boolean).join(' / ') }));
+    if (r.review.length) {
+      [...picked].forEach(id => { if (!r.review.find(t => t.id === id)) picked.delete(id); });
+      const setAll = tax => { const ids = picked.size ? [...picked] : []; if (!ids.length) { toast('取引を選択してください', 'err'); return; } ids.forEach(id => { const t = Store.st.tx.get(id); if (t) Store.put('tx', Object.assign({}, t, { tax })); }); picked.clear(); toast(ids.length + '件を「' + TAX_LABEL[tax] + '」にしました', 'ok'); };
+      out.append(section('要確認の取引（' + r.review.length + '件）', null,
+        h('div', { class: 'pick-bar top' }, h('button', { type: 'button', class: 'btn sm', id: 'tax-all', text: picked.size === r.review.length ? '選択解除' : 'すべて選択', onclick: () => { if (picked.size === r.review.length) picked.clear(); else r.review.forEach(t => picked.add(t.id)); refresh(); } }),
+          h('button', { type: 'button', class: 'btn sm primary', id: 'tax-target', text: '申告対象にする', onclick: () => setAll('target') }), h('button', { type: 'button', class: 'btn sm', id: 'tax-exclude', text: '対象外にする', onclick: () => setAll('exclude') })),
+        h('div', { class: 'tx-list' }, r.review.sort(byDateDesc).slice(0, 300).map(t => h('div', { class: 'pick-row' }, h('input', { type: 'checkbox', class: 'chk', 'aria-label': '選択', checked: picked.has(t.id), onchange: e => { if (e.target.checked) picked.add(t.id); else picked.delete(t.id); } }), txRow(t))))));
+    }
+    const catTable = (title, obj) => Object.keys(obj).length ? section(title, null, barList(Object.entries(obj).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value })))) : null;
+    out.append(catTable('収入カテゴリー別（申告対象）', r.incByCat) || '', catTable('経費カテゴリー別（申告対象・算入割合適用後）', r.expByCat) || '');
+    out.append(section('出力', null, h('div', { class: 'btn-row' },
+      btn(y + '年 確定申告用Excel', { icon: 'down', cls: 'primary', id: 'tax-xlsx', onclick: () => IO.saveXlsx('確定申告用_' + y + '.xlsx', IO.taxWorkbook(y)) }),
+      btn('経費CSV', { icon: 'down', onclick: () => IO.saveCsv('確定申告_経費_' + y + '.csv', IO.txRows(r.targets.filter(t => t.kind === 'exp'))) }),
+      btn('収入CSV', { icon: 'down', onclick: () => IO.saveCsv('確定申告_収入_' + y + '.csv', IO.txRows(r.targets.filter(t => t.kind === 'inc'))) }),
+      btn(y + '年の領収書画像（ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(y) }))));
+  };
+  root.append(yearSwitch(refresh), out);
+  return refresh;
+};
+
+/* ================= インポート ================= */
+App.views.import = root => {
+  const stt = { wb: null, file: '', sheet: '', rows: [], header: 0, map: {}, kind: 'auto', burden: 'self', paid: false, createLinks: true, includeDup: false };
+  const out = h('div', { class: 'stack' }), hist = h('div');
+  const drawHist = () => {
+    clear(hist);
+    const imps = Store.all('imp').sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+    if (imps.length) hist.append(section('インポート履歴', null, h('div', { class: 'tx-list' }, imps.map(m => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: m.file }), h('span', { class: 'tx-sub', text: fmtDate((m.at || '').slice(0, 10)) + ' · ' + m.count + '件' + (m.undone ? ' · 取り消し済み' : '') })),
+      m.undone ? null : h('button', { type: 'button', class: 'btn sm danger-text', text: '取り消す', onclick: async () => { if (await confirmDlg('このインポートを取り消しますか？', { detail: m.count + '件の取引をごみ箱に移動します。', ok: '取り消す', danger: true })) { const n = IO.undoImport(m.id); toast(n + '件を取り消しました', 'ok'); } } }))))));
+  };
+  const draw = () => {
+    clear(out);
+    out.append(h('div', { class: 'card' }, h('p', { text: 'ExcelまたはCSVファイルを選ぶと、列の対応付けとプレビューを確認してから取り込めます。元のファイルは変更されません。' }),
+      btn('ファイルを選択（.xlsx / .xls / .csv）', { icon: 'up', cls: 'primary', id: 'imp-pick', onclick: async () => {
+        const files = await pickFile('.xlsx,.xls,.csv,.tsv'); if (!files.length) return;
+        try { stt.wb = await IO.readFile(files[0]); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); return; }
+        stt.file = files[0].name; stt.sheet = stt.wb.SheetNames[0]; loadSheet(); draw();
+      } }), stt.file ? h('p', { class: 'note', text: '選択中: ' + stt.file }) : null));
+    if (!stt.wb) return;
+    const headers = (stt.rows[stt.header] || []).map(x => String(x));
+    const colOpts = [['', '（使わない）'], ...headers.map((hd, i) => [String(i), (hd || '列' + (i + 1)) + '　例: ' + String((stt.rows[stt.header + 1] || [])[i] ?? '').slice(0, 12)])];
+    const sheetSel = sel('imp-sheet', stt.wb.SheetNames, stt.sheet); sheetSel.addEventListener('change', () => { stt.sheet = sheetSel.value; loadSheet(); draw(); });
+    const hdr = inp('imp-header', 'number', stt.header + 1, { min: 1, max: stt.rows.length }); hdr.addEventListener('change', () => { stt.header = Math.max(0, Math.round(num(hdr.value)) - 1); stt.map = IO.guessMap((stt.rows[stt.header] || []).map(String)); draw(); });
+    out.append(section('1. シートと見出し行', null, h('div', { class: 'grid2' }, field('シート', sheetSel), field('見出しがある行番号', hdr))));
+    out.append(section('2. 列の対応付け', null, h('p', { class: 'note', text: '見出し名から自動で推定しています。違っていれば選び直してください。日付と金額は必須です。' }),
+      h('div', { class: 'filter-grid' }, IO.TARGETS.map(([key, label]) => { const s = sel('imp-map-' + key, colOpts, stt.map[key] != null ? String(stt.map[key]) : ''); s.addEventListener('change', () => { if (s.value === '') delete stt.map[key]; else stt.map[key] = +s.value; drawPreview(); }); return field(label + (key === 'date' ? ' *' : ''), s); }))));
+    const kindSel = sel('imp-kind', [['auto', '自動（種別列・収入/支出列・符号で判定。不明は支出）'], ['exp', 'すべて支出'], ['inc', 'すべて収入']], stt.kind); kindSel.addEventListener('change', () => { stt.kind = kindSel.value; drawPreview(); });
+    const burSel = sel('imp-burden', BURDENS, stt.burden); burSel.addEventListener('change', () => { stt.burden = burSel.value; drawPreview(); });
+    const chk = (id, key, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', id, checked: stt[key], onchange: e => { stt[key] = e.target.checked; drawPreview(); } }), h('span', { text: label }));
+    out.append(section('3. 取り込み方法', null, h('div', { class: 'grid2' }, field('種別', kindSel), field('負担区分の列がない支出の扱い', burSel)),
+      chk('imp-paid', 'paid', '入金状況の列がない収入は「入金済み」として取り込む'), chk('imp-links', 'createLinks', 'ファイルにある遠征名・プロジェクト名が未登録なら新しく作成する'), chk('imp-dup', 'includeDup', '重複の可能性がある行も取り込む')));
+    const pv = h('div', { id: 'imp-preview' }); out.append(pv);
+    function drawPreview() {
+      clear(pv);
+      if (stt.map.date == null || (stt.map.amount == null && stt.map.amountIn == null && stt.map.amountOut == null)) { pv.append(h('p', { class: 'note warn-note', text: '日付と金額の列を指定してください。' })); return; }
+      const items = IO.buildRows(stt.rows, stt.header, stt.map, stt);
+      const ok = items.filter(i => !i.errors.length && (!i.dup || stt.includeDup)), errs = items.filter(i => i.errors.length), dups = items.filter(i => i.dup && !i.errors.length);
+      pv.append(section('4. プレビュー', null,
+        h('div', { class: 'stats' }, stat('取り込む行', ok.length + '件'), stat('重複の可能性', dups.length + '件', { tone: dups.length ? 'warn' : '' }), stat('エラー行', errs.length + '件', { tone: errs.length ? 'warn' : '' })),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['行', '判定', '種別', '日付', '支払先', 'カテゴリー', '金額', '円換算'].map((x, i) => h('th', { class: i >= 6 ? 'num' : '', text: x })))),
+          h('tbody', {}, items.slice(0, 300).map(it => h('tr', { class: it.errors.length ? 'row-err' : it.dup ? 'row-dup' : '' }, h('td', { text: it.line }), h('td', { text: it.errors.length ? 'エラー: ' + it.errors.join(' / ') : it.dup ? '重複の可能性' + (stt.includeDup ? '（取り込む）' : '（除外）') : 'OK' }),
+            h('td', { text: it.tx.kind === 'exp' ? '支出' : '収入' }), h('td', { text: it.tx.date }), h('td', { text: it.tx.payee }), h('td', { text: it.tx.cat }), h('td', { class: 'num', text: money(it.tx.amount, it.tx.cur) }), h('td', { class: 'num', text: yen(it.tx.jpy) })))))),
+        items.length > 300 ? h('p', { class: 'note', text: '先頭300行を表示しています（全' + items.length + '行）。' }) : null,
+        h('div', { class: 'btn-row' }, btn(ok.length + '件を取り込む', { cls: 'primary big', id: 'imp-run', disabled: !ok.length, onclick: async () => {
+          if (!(await confirmDlg(ok.length + '件を取り込みますか？', { detail: 'エラー行 ' + errs.length + '件' + (stt.includeDup ? '' : '・重複 ' + dups.length + '件') + 'は取り込みません。取り込み後に「取り消す」こともできます。', ok: '取り込む' }))) return;
+          const n = IO.commitImport(ok, stt.file, stt); stt.wb = null; stt.file = ''; draw(); toast(n + '件を取り込みました', 'ok');
+        } }))));
+    }
+    drawPreview();
+  };
+  function loadSheet() { stt.rows = IO.sheetRows(stt.wb, stt.sheet); stt.header = IO.guessHeader(stt.rows); stt.map = IO.guessMap((stt.rows[stt.header] || []).map(String)); }
+  draw();
+  root.append(out, hist);
+  return drawHist;
+};
+
+/* ================= 出力・バックアップ ================= */
+App.views.export = root => {
+  const out = h('div', { class: 'stack' });
+  const refresh = async () => {
+    const y = App.year(), txs = Store.txs(), inYear = txs.filter(t => (t.date || '').startsWith(y));
+    const snaps = await Store.listSnapshots();
+    clear(out);
+    out.append(section(y + '年のデータ出力', null, h('div', { class: 'btn-row' },
+      btn('年間まとめExcel', { icon: 'down', cls: 'primary', id: 'ex-year', onclick: () => IO.saveXlsx('収支まとめ_' + y + '.xlsx', IO.yearWorkbook(+y)) }),
+      btn('取引CSV（' + y + '年）', { icon: 'down', id: 'ex-csv', onclick: () => IO.saveCsv('取引_' + y + '.csv', IO.txRows(inYear.sort((a, b) => (a.date || '').localeCompare(b.date || '')))) }),
+      btn('取引CSV（全期間）', { icon: 'down', onclick: () => IO.saveCsv('取引_全期間.csv', IO.txRows([...txs].sort((a, b) => (a.date || '').localeCompare(b.date || '')))) }),
+      btn('確定申告用Excel', { icon: 'down', onclick: () => IO.saveXlsx('確定申告用_' + y + '.xlsx', IO.taxWorkbook(+y)) }))));
+    out.append(section('バックアップ', null,
+      h('p', { class: 'note', text: 'データはクラウドに保存されていますが、月に一度はバックアップファイルを手元に保存しておくと安心です。' }),
+      h('div', { class: 'btn-row' },
+        btn('全データをバックアップ（JSON）', { icon: 'down', cls: 'primary', id: 'bk-json', onclick: () => IO.save('経費アプリ_バックアップ_' + today() + '.json', JSON.stringify(Store.exportAll())) }),
+        btn('領収書画像（' + y + '年・ZIP）', { icon: 'down', id: 'bk-zip', onclick: () => IO.receiptsZip(y) }), btn('領収書画像（全期間・ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(null) }))));
+    const doRestore = async data => {
+      const plan = Store.planRestore(data);
+      if (!plan) { toast('このアプリのバックアップファイルではありません', 'err'); return; }
+      if (!plan.add.length && !plan.update.length) { toast('復元するデータはありません（すべて最新です）'); return; }
+      if (await confirmDlg('バックアップから復元しますか？', { detail: '追加 ' + plan.add.length + '件 / 新しい内容で更新 ' + plan.update.length + '件 / 変更なし ' + plan.skip + '件。現在のデータが削除されることはありません。', ok: '復元する' })) { Store.applyRestore(plan); toast('復元しました', 'ok'); }
+    };
+    out.append(section('復元', null, h('div', { class: 'btn-row' }, btn('バックアップファイルから復元', { icon: 'up', id: 'bk-restore', onclick: async () => { const f = await pickFile('.json'); if (!f.length) return; try { await doRestore(JSON.parse(await f[0].text())); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); } } })),
+      snaps.length ? h('details', { class: 'more' }, h('summary', { text: 'この端末の自動スナップショット（' + snaps.length + '日分）' }), h('p', { class: 'note', text: 'アプリを開いた日ごとに、この端末内へ自動保存された控えです（最大14日分）。' }),
+        h('div', { class: 'tx-list' }, snaps.map(k => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: String(k).split(':').pop() })), h('button', { type: 'button', class: 'btn sm', text: 'この日の状態から復元', onclick: async () => doRestore(await Store.readSnapshot(k)) }))))) : null));
+  };
+  root.append(yearSwitch(refresh), out);
+  return refresh;
+};
+
+/* ================= AI補助（すべて端末内のルールベース。外部送信なし） ================= */
+const Assist = {
+  monthlyText(period) {
+    const txs = Store.txs(), P = Store.st.misc, S = Store.st.settings;
+    const s = Calc.summary(txs, P, S.expCats, period), os = Calc.outstanding(txs);
+    const prevP = period.length === 7 ? (() => { const d = new Date(+period.slice(0, 4), +period.slice(5) - 2, 1); return d.getFullYear() + '-' + pad2(d.getMonth() + 1); })() : String(+period - 1);
+    const prev = Calc.summary(txs, P, S.expCats, prevP);
+    const personal = txs.filter(t => Calc.isPersonal(t, P));
+    const cats = Calc.byCategory(personal, 'exp', period), pc = new Map(Calc.byCategory(personal, 'exp', prevP).map(c => [c.name, c.total]));
+    const L = [];
+    if (!s.count) return ymLabel(period) + 'の取引はまだ登録されていません。';
+    L.push('【' + ymLabel(period) + 'のまとめ】');
+    L.push('収入 ' + yen(s.income) + '、支出（自己負担）' + yen(s.expense) + '、収支 ' + (s.balance < 0 ? '−' : '+') + yen(Math.abs(s.balance)) + '。');
+    L.push('支払総額は ' + yen(s.paid) + '（うち会社負担 ' + yen(s.company) + '、立替 ' + yen(s.advance) + '）。競技活動費は ' + yen(s.sport) + '。');
+    if (prev.count) { const d = s.expense - prev.expense; L.push('前' + (period.length === 7 ? '月' : '年') + '比: 支出（自己負担）は ' + (d >= 0 ? '+' : '−') + yen(Math.abs(d)) + (prev.expense ? '（' + (d >= 0 ? '+' : '−') + Math.abs(Math.round(d / prev.expense * 100)) + '%）' : '') + '、収入は ' + (s.income - prev.income >= 0 ? '+' : '−') + yen(Math.abs(s.income - prev.income)) + '。'); }
+    if (cats.length) L.push('支出の多いカテゴリー: ' + cats.slice(0, 3).map(c => c.name + ' ' + yen(c.total)).join('、') + '。');
+    const up = cats.filter(c => pc.get(c.name) && c.total > pc.get(c.name) * 1.5 && c.total - pc.get(c.name) >= 5000).slice(0, 3);
+    if (up.length) L.push('前期より大きく増えたカテゴリー: ' + up.map(c => c.name + '（' + yen(pc.get(c.name)) + ' → ' + yen(c.total) + '）').join('、') + '。');
+    const big = personal.filter(t => t.kind === 'exp' && (t.date || '').startsWith(period)).sort((a, b) => Calc.eff(b) - Calc.eff(a))[0];
+    if (big) L.push('最も大きい支出: ' + fmtDate(big.date) + ' ' + (big.payee || big.cat || '') + ' ' + yen(Calc.eff(big)) + '。');
+    if (os.unsettled) L.push('未精算の立替が ' + os.unsettledN + '件・' + yen(os.unsettled) + ' あります。');
+    if (os.unpaid) L.push('未入金が ' + os.unpaidN + '件・' + yen(os.unpaid) + ' あります。');
+    return L.join('\n');
+  },
+  copyBox(title, text) {
+    const ta = h('textarea', { class: 'inp copy-ta', rows: Math.min(18, Math.max(6, text.split('\n').length + 1)) }); ta.value = text;
+    return h('div', { class: 'copy-box' }, ta, btn('コピー', { cls: 'sm', onclick: async () => { try { await navigator.clipboard.writeText(ta.value); toast('コピーしました', 'ok'); } catch (e) { ta.focus(); ta.select(); toast('選択しました。コピーしてください'); } } }));
+  },
+  mail(kind, ctx) {
+    const co = Store.st.settings.company || '';
+    let text;
+    if (kind === 'settle') {
+      const total = sum(ctx.txs, Calc.eff);
+      text = '件名: 経費精算のお願い（' + ctx.batch.title + '）\n\n' + (co ? co + '\n' : '') + 'ご担当者様\n\nお疲れ様です。\n下記のとおり立替経費の精算をお願いいたします。\n\n■ 申請名: ' + ctx.batch.title + '\n■ 件数: ' + ctx.txs.length + '件\n■ 合計金額: ' + yen(total) + '\n\n【明細】\n' +
+        ctx.txs.map(t => '・' + fmtDate(t.date) + ' ' + (t.payee || '') + ' ' + (t.desc || t.cat || '') + ' ' + yen(Calc.eff(t)) + (t.cur !== 'JPY' ? '（' + money(t.amount, t.cur) + '）' : '')).join('\n') + '\n\n領収書と明細を添付いたします。\nご確認のほど、よろしくお願いいたします。';
+    } else {
+      const t = ctx.tx;
+      text = '件名: ご入金状況の確認のお願い\n\n' + (t.payee || '') + ' ご担当者様\n\nいつもお世話になっております。\n下記の件につきまして、ご入金状況を確認させていただきたくご連絡いたしました。\n\n■ 内容: ' + (t.desc || t.cat || '') + '\n■ 金額: ' + yen(t.jpy) + '\n■ 発生日: ' + fmtDate(t.date) + (t.dueDate ? '\n■ お支払い予定日: ' + fmtDate(t.dueDate) : '') + '\n\n行き違いでご入金済みの場合は、何卒ご容赦ください。\nお手数をおかけしますが、ご確認のほどよろしくお願いいたします。';
+    }
+    Sheet.open({ title: 'メール文面の下書き', body: h('div', { class: 'stack' }, h('p', { class: 'note', text: 'このアプリからメールは送信されません。内容を確認・修正のうえ、ご自身のメールアプリに貼り付けてください。' }), Assist.copyBox('', text)) });
+  },
+  prompt(kind) {
+    const y = App.year(), txs = Store.txs(), P = Store.st.misc, S = Store.st.settings;
+    const s = Calc.summary(txs, P, S.expCats, y), cats = Calc.byCategory(txs.filter(t => Calc.isPersonal(t, P)), 'exp', y), m = Calc.monthly(txs, P, +y);
+    const data = '【' + y + '年の集計（単位: 円）】\n収入: ' + s.income + '\n支出（自己負担）: ' + s.expense + '\n支払総額: ' + s.paid + '\n競技活動費: ' + s.sport + '\n会社負担: ' + s.company + '\n\n【カテゴリー別支出】\n' + cats.map(c => c.name + ': ' + c.total + '（自己負担 ' + c.self + '）').join('\n') + '\n\n【月別】\n' + m.map(r => r.m + '月 収入' + r.income + ' / 支出' + r.expense).join('\n');
+    const ask = { trend: 'あなたは家計と個人事業の収支に詳しいアドバイザーです。以下は現役アスリート（会社員・副業あり）の年間収支の集計です。支出の傾向、見直せそうな点、来年に向けた資金計画上の注意点を、箇条書きで簡潔に教えてください。', tax: '以下は副業（雑所得として申告予定）を持つ会社員アスリートの年間収支の集計です。確定申告の準備として、一般的に確認しておくべき点や、税理士に相談するときに整理しておくとよい質問のリストを作ってください。税務判断の断定はせず、確認事項として挙げてください。', sponsor: '以下は現役フェンシング選手の年間の競技活動費の集計です。スポンサーや支援者に活動費の使途を報告する文章（300字程度、丁寧な文体）を作ってください。個別の店舗名などは含めず、費目ごとの概要で説明してください。' }[kind];
+    return ask + '\n\n' + data;
+  },
+};
+App.views.assist = root => {
+  const out = h('div', { class: 'stack' });
+  const refresh = () => {
+    clear(out);
+    const txs = Store.txs();
+    out.append(h('p', { class: 'note', text: 'このページの要約・分析・文面はすべてこの端末内で作成しています。財務データが外部のAIサービスへ自動送信されることはありません。' }));
+    out.append(section(ymLabel(App.period) + 'の要約', null, Assist.copyBox('', Assist.monthlyText(App.period))));
+    const unpaid = txs.filter(t => t.kind === 'inc' && t.payStatus !== 'paid' && t.incType !== 'inkind').sort((a, b) => (a.dueDate || a.date || '').localeCompare(b.dueDate || b.date || ''));
+    out.append(section('入金確認メールの下書き', null, unpaid.length ? h('div', { class: 'tx-list' }, unpaid.slice(0, 20).map(t => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: t.payee || '（支払元未入力）' }), h('span', { class: 'tx-sub', text: yen(t.jpy) + (t.dueDate ? ' · 予定日 ' + fmtDate(t.dueDate) : '') })), btn('文面を作成', { cls: 'sm', onclick: () => Assist.mail('unpaid', { tx: t }) })))) : h('p', { class: 'note', text: '未入金の収入はありません。' })));
+    out.append(section('経費精算メールの下書き', null, h('p', { class: 'note' }, '「経費精算」画面の各申請にある「メール文面」から作成できます。 ', h('a', { href: '#settle', class: 'link', text: '経費精算を開く' }))));
+    const kindSel = sel('pr-kind', [['trend', '支出傾向の分析を依頼する'], ['tax', '確定申告の確認事項を整理してもらう'], ['sponsor', '支援者向けの活動費報告文を作ってもらう']], 'trend');
+    const box = h('div'); const drawP = () => clear(box).append(Assist.copyBox('', Assist.prompt(kindSel.value))); kindSel.addEventListener('change', drawP); drawP();
+    out.append(section('外部AIに渡す指示文', null, h('p', { class: 'note', text: App.year() + '年の集計値（合計のみ。支払先名や支援者情報は含みません）を使った指示文です。コピーしてご自身で貼り付けた場合にのみ、外部へ渡ります。' }), field('目的', kindSel), box));
+  };
+  root.append(periodSwitch(refresh), out);
+  return refresh;
+};
+
+/* ================= 設定 ================= */
+function listEditor(title, items, cols, onSave, addLabel) {
+  let rows = items.map(x => Object.assign({}, typeof x === 'string' ? { name: x } : x, { _old: typeof x === 'string' ? x : x.name }));
+  const box = h('div', { class: 'list-ed' });
+  const draw = () => {
+    clear(box);
+    rows.forEach((r, i) => box.append(h('div', { class: 'list-ed-row' },
+      h('input', { class: 'inp', type: 'text', value: r.name, 'aria-label': title + ' 名称', oninput: e => { r.name = e.target.value; } }),
+      cols.map(c => c.type === 'check'
+        ? h('label', { class: 'check sm' }, h('input', { type: 'checkbox', checked: !!r[c.key], onchange: e => { r[c.key] = e.target.checked; } }), h('span', { text: c.label }))
+        : (() => { const s = sel('', c.options, r[c.key] || c.options[0][0], { 'aria-label': c.label }); s.addEventListener('change', () => { r[c.key] = s.value; }); return s; })()),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '削除', onclick: () => { rows.splice(i, 1); draw(); } }, icon('x', 18)))));
+    box.append(h('div', { class: 'btn-row' }, btn(addLabel || '追加', { cls: 'sm', icon: 'plus', onclick: () => { rows.push({ name: '' }); draw(); const ins = box.querySelectorAll('.list-ed-row input[type=text]'); ins[ins.length - 1].focus(); } }),
+      btn('保存', { cls: 'sm primary', onclick: () => { const clean = rows.map(r => Object.assign({}, r, { name: r.name.trim() })).filter(r => r.name); onSave(clean); toast(title + 'を保存しました', 'ok'); } })));
+  };
+  draw();
+  return h('details', { class: 'more' }, h('summary', { text: title + '（' + items.length + '）' }), box);
+}
+function renameCats(kind, rows) {
+  for (const r of rows) if (r._old && r._old !== r.name) for (const t of Store.txs()) if (t.kind === kind && t.cat === r._old) Store.put('tx', Object.assign({}, t, { cat: r.name }));
+}
+App.views.config = root => {
+  const out = h('div', { class: 'stack' });
+  const refresh = async () => {
+    const S = Store.st.settings, st = Store.st;
+    let usage = null; try { if (st.caps.assets) usage = (await st.caps.assets.list()).usage; } catch (e) { /* ignore */ }
+    if (document.activeElement && out.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    clear(out);
+    const failed = Store.failed();
+    out.append(section('同期の状態', null, h('div', { class: 'stats' },
+      stat('クラウド同期', st.synced ? (st.offline ? 'オフライン' : '同期済み') : '接続中…', { tone: st.synced && !st.offline ? 'ok' : 'warn' }), stat('未送信', Store.pendingCount() + '件'),
+      stat('取引', Store.txs().length + '件'), stat('領収書', Store.rcs().length + '件', { sub: usage ? '画像 ' + (usage.bytes / 1048576).toFixed(1) + 'MB / ' + Math.round(usage.maxBytes / 1048576) + 'MB' : '' })),
+      failed.length ? h('p', { class: 'note warn-note' }, failed.length + '件のデータを保存できませんでした。 ', h('button', { type: 'button', class: 'link', text: '再送信する', onclick: () => Store.retryFailed() })) : null,
+      !st.caps.assets ? h('p', { class: 'note warn-note', text: 'この表示環境では画像ストレージが使えないため、領収書は縮小してデータベースに保存されます（PDFは保存不可）。' }) : null));
+    out.append(section('カテゴリーなどのマスタ', null,
+      listEditor('支出カテゴリー', S.expCats, [{ key: 'sport', label: '競技活動費', type: 'check' }], rows => { renameCats('exp', rows); Store.saveSettings({ expCats: rows.map(r => ({ name: r.name, sport: !!r.sport })) }); }),
+      listEditor('収入カテゴリー', S.incCats, [{ key: 'cls', label: '所得の区分', options: INC_CLS }], rows => { renameCats('inc', rows); Store.saveSettings({ incCats: rows.map(r => ({ name: r.name, cls: r.cls || 'misc' })) }); }),
+      listEditor('通貨', S.currencies, [], rows => Store.saveSettings({ currencies: [...new Set(['JPY', ...rows.map(r => r.name.toUpperCase())])] }), '通貨コードを追加'),
+      listEditor('支払い方法', S.methods, [], rows => Store.saveSettings({ methods: rows.map(r => r.name) })),
+      listEditor('プロジェクトの種類', S.projTypes, [], rows => Store.saveSettings({ projTypes: rows.map(r => r.name) })),
+      listEditor('管理区分', S.scopes, [], rows => Store.saveSettings({ scopes: [...new Set(['個人', ...rows.map(r => r.name)])] })),
+      h('p', { class: 'note', text: 'カテゴリー名を変更すると、登録済みの取引のカテゴリー名も一緒に変わります。「管理区分」が「個人」以外のプロジェクトは個人の収支に含めません。' })));
+    const tk = S.ticket, f = k => inp('tk-' + k, 'number', tk[k], { min: 0, inputmode: 'numeric' });
+    const up = f('unitPrice'), pu = f('perUnit'), be = f('bonusEvery'), bt = f('bonusTickets'), em = f('expiryMonths');
+    out.append(section('応援チケットのルール', null, h('div', { class: 'filter-grid' }, field('1口の金額（円）', up), field('1口あたりの枚数', pu), field('特典: 何口ごとに', be, '0で特典なし'), field('特典: 追加枚数', bt), field('有効期限（月数）', em, '0で期限なし')),
+      btn('ルールを保存', { cls: 'sm primary', id: 'tk-save', onclick: () => { Store.saveSettings({ ticket: { unitPrice: num(up.value) || 10000, perUnit: num(pu.value) || 1, bonusEvery: num(be.value), bonusTickets: num(bt.value), expiryMonths: num(em.value) } }); toast('保存しました', 'ok'); } }),
+      h('p', { class: 'note', text: 'ルールは新しく登録する支援の初期値にだけ使われます。登録済みの支援の枚数・期限は変わりません。' })));
+    const co = inp('cf-company', 'text', S.company || '', { placeholder: '例: ○○株式会社 人事部' });
+    out.append(section('その他', null, field('所属企業名（精算メール文面に使用・任意）', co), btn('保存', { cls: 'sm', onclick: () => { Store.saveSettings({ company: co.value.trim() }); toast('保存しました', 'ok'); } }),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'cf-claude', checked: !!S.useClaudeOcr, disabled: !st.caps.sample, onchange: e => { Store.saveSettings({ useClaudeOcr: e.target.checked }); } }), h('span', { text: '領収書の「Claudeで読み取る」ボタンを表示する' })),
+      h('p', { class: 'note', text: '通常の読み取りは端末内で行われ、画像は外部に送信されません。この設定をONにしても自動送信はされず、ボタンを押した領収書の画像だけがClaudeに送られます（ご利用中のClaudeプランの使用量を消費します）。' + (st.caps.sample ? '' : ' ※この表示環境では利用できません。') })));
+    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + ' / データ形式 v' + SCHEMA_VERSION + '。データは本人のClaudeアカウントでのみ読み書きできる領域に保存されています。' })));
+  };
+  root.append(out);
+  return refresh;
+};
+
+/* ================= ごみ箱 ================= */
+App.views.trash = root => {
+  const out = h('div', { class: 'stack' });
+  const label = ({ kind, doc }) => kind === 'tx' ? (doc.kind === 'exp' ? '支出' : '収入') + ' ' + fmtDate(doc.date) + ' ' + (doc.payee || '') + ' ' + yen(doc.jpy)
+    : kind === 'rc' ? '領収書 ' + (doc.name || '') : ({ trip: '遠征', proj: 'プロジェクト', sup: '支援者', use: 'チケット利用', batch: '精算申請' }[doc._t] || 'データ') + ' ' + (doc.name || doc.title || doc.memo || '');
+  const purge = async ({ kind, doc }) => { if (kind === 'rc') await Store.deleteImage(doc); Store.hardDelete(kind, doc.id); };
+  const refresh = () => {
+    clear(out);
+    const items = Store.trashed();
+    if (!items.length) { out.append(empty('ごみ箱は空です', '削除したデータはここに移動し、元に戻すことができます。')); return; }
+    out.append(h('p', { class: 'note', text: 'ごみ箱のデータは集計に含まれません。完全に削除するまで保持されます。' }),
+      h('div', { class: 'tx-list' }, items.map(it => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: label(it) }), h('span', { class: 'tx-sub', text: '削除日 ' + fmtDate((it.doc.del || '').slice(0, 10)) })),
+        h('span', { class: 'row-acts' }, btn('元に戻す', { cls: 'sm', icon: 'undo', onclick: () => { Store.restore(it.kind, it.doc.id); toast('元に戻しました', 'ok'); } }),
+          btn('完全に削除', { cls: 'sm danger-text', onclick: async () => { if (await confirmDlg('完全に削除しますか？', { detail: 'この操作は取り消せません。', ok: '完全に削除', danger: true })) { await purge(it); } } }))))),
+      btn('ごみ箱を空にする', { cls: 'danger-text', id: 'trash-empty', onclick: async () => { if (await confirmDlg('ごみ箱の ' + items.length + '件をすべて完全に削除しますか？', { detail: 'この操作は取り消せません。', ok: 'すべて完全に削除', danger: true })) { for (const it of items) await purge(it); toast('ごみ箱を空にしました'); } } }));
+  };
+  root.append(out);
+  return refresh;
+};
+
+/* ================= メニュー（スマホ用） ================= */
+const NAV = [
+  ['home', 'ホーム', 'home'], ['tx', '取引', 'list'], ['receipts', '領収書', 'receipt'], ['settle', '経費精算', 'building'], ['trips', '遠征・大会', 'plane'],
+  ['projects', 'プロジェクト', 'folder'], ['tickets', '応援チケット', 'ticket'], ['analysis', '分析', 'chart'], ['tax', '確定申告', 'doc'],
+  ['import', 'インポート', 'up'], ['export', '出力・バックアップ', 'down'], ['assist', 'AI補助', 'spark'], ['config', '設定', 'gear'], ['trash', 'ごみ箱', 'trash'],
+];
+App.views.more = root => {
+  root.append(h('nav', { class: 'menu-grid', 'aria-label': 'メニュー' }, NAV.slice(3).map(([k, l, ic]) => h('a', { class: 'menu-item', href: '#' + k }, icon(ic, 24), h('span', { text: l })))));
+  return () => {};
+};

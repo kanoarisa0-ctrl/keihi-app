@@ -1,0 +1,158 @@
+/* ui.js — 共通UI部品 */
+'use strict';
+const ICONS = {
+  home: 'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10',
+  list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+  plus: 'M12 5v14M5 12h14',
+  receipt: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
+  menu: 'M4 7h16M4 12h16M4 17h16',
+  camera: 'M4 8h3l2-3h6l2 3h3v11H4zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z',
+  chev: 'M9 6l6 6-6 6', back: 'M15 6l-6 6 6 6', x: 'M6 6l12 12M18 6L6 18', check: 'M5 12.5l4.5 4.5L19 7.5',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-3.5-3.5',
+  alert: 'M12 4l9 16H3zM12 10v5M12 17.5h.01',
+  plane: 'M3 13l18-8-5 15-4-6zM12 14l4-4',
+  folder: 'M3 6h6l2 2h10v11H3z', ticket: 'M3 8h18v3a2 2 0 0 0 0 4v3H3v-3a2 2 0 0 0 0-4zM14 8v10',
+  chart: 'M4 20V10M10 20V4M16 20v-7M21 20H3', doc: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',
+  up: 'M12 16V4M7 9l5-5 5 5M4 20h16', down: 'M12 4v12M7 11l5 5 5-5M4 20h16',
+  spark: 'M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z', gear: 'M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', building: 'M4 21V5h10v16M14 10h6v11M8 9h2M8 13h2M8 17h2M17 14h.01M17 18h.01',
+  inc: 'M12 19V5M6 11l6-6 6 6', exp: 'M12 5v14M6 13l6 6 6-6', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9h.01',
+  cloud: 'M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1 0 9z', undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',
+};
+function icon(name, size) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', size || 22); s.setAttribute('height', size || 22);
+  s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '1.8');
+  s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', ICONS[name] || ''); s.appendChild(p);
+  return s;
+}
+
+function toast(msg, tone) {
+  const host = $('#toasts');
+  const t = h('div', { class: 'toast ' + (tone || ''), role: 'status', text: msg });
+  host.appendChild(t);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, tone === 'err' ? 5000 : 2600);
+}
+
+/* 画面の上に重ねる入力シート。スマホは全画面、PCは中央ダイアログ */
+const Sheet = {
+  stack: [],
+  open({ title, body, footer, wide, onClose }) {
+    const host = $('#sheets');
+    const closeBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': '閉じる', onclick: () => api.close() }, icon('x'));
+    const el = h('div', { class: 'sheet-wrap' },
+      h('div', { class: 'sheet-bg', onclick: () => api.close() }),
+      h('section', { class: 'sheet' + (wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        h('header', { class: 'sheet-head' }, h('h2', { text: title }), closeBtn),
+        h('div', { class: 'sheet-body' }, body),
+        footer ? h('footer', { class: 'sheet-foot' }, footer) : null));
+    const api = { el, close() { el.remove(); Sheet.stack = Sheet.stack.filter(s => s !== api); if (!Sheet.stack.length) document.body.classList.remove('sheet-open'); if (onClose) onClose(); } };
+    host.appendChild(el); Sheet.stack.push(api); document.body.classList.add('sheet-open');
+    return api;
+  },
+  closeAll() { [...Sheet.stack].forEach(s => s.close()); },
+};
+/* ブラウザ標準の confirm() はこの環境で使えないため自前で確認する */
+function confirmDlg(message, opts) {
+  opts = opts || {};
+  return new Promise(res => {
+    let done = false;
+    const fin = v => { if (done) return; done = true; el.remove(); res(v); };
+    const el = h('div', { class: 'dlg-wrap' }, h('div', { class: 'sheet-bg', onclick: () => fin(false) }),
+      h('div', { class: 'dlg', role: 'alertdialog', 'aria-modal': 'true' },
+        h('p', { class: 'dlg-msg', text: message }), opts.detail ? h('p', { class: 'dlg-detail', text: opts.detail }) : null,
+        h('div', { class: 'dlg-btns' },
+          h('button', { class: 'btn', type: 'button', onclick: () => fin(false), text: opts.cancel || 'キャンセル' }),
+          h('button', { class: 'btn ' + (opts.danger ? 'danger' : 'primary'), type: 'button', id: 'dlg-ok', onclick: () => fin(true), text: opts.ok || 'OK' }))));
+    $('#sheets').appendChild(el);
+  });
+}
+
+/* ---- フォーム部品 ---- */
+function field(label, control, hint) {
+  return h('label', { class: 'field' }, h('span', { class: 'field-label', text: label }), control, hint ? h('span', { class: 'field-hint', text: hint }) : null);
+}
+function inp(id, type, value, attrs) {
+  return h('input', Object.assign({ id, type: type || 'text', class: 'inp', value: value == null ? '' : value, autocomplete: 'off' }, attrs || {}));
+}
+function sel(id, options, value, attrs) {
+  const s = h('select', Object.assign({ id, class: 'inp' }, attrs || {}));
+  let found = false;
+  for (const o of options) { const [v, l] = Array.isArray(o) ? o : [o, o]; if (v === (value == null ? '' : value)) found = true; s.appendChild(h('option', { value: v, text: l })); }
+  if (!found && value) s.appendChild(h('option', { value, text: value }));
+  s.value = value == null ? '' : value;
+  return s;
+}
+function seg(id, options, value, onChange) {
+  const el = h('div', { class: 'seg', id, role: 'radiogroup' });
+  el.value = value;
+  const draw = () => { clear(el); for (const [v, l] of options) el.appendChild(h('button', { type: 'button', role: 'radio', 'aria-checked': String(v === el.value), class: v === el.value ? 'on' : '', text: l, onclick: () => { el.value = v; draw(); if (onChange) onChange(v); } })); };
+  draw(); el.set = v => { el.value = v; draw(); };
+  return el;
+}
+function datalist(id, values) {
+  const d = h('datalist', { id });
+  [...new Set(values.filter(Boolean))].slice(0, 200).forEach(v => d.appendChild(h('option', { value: v })));
+  return d;
+}
+function pill(text, tone) { return h('span', { class: 'pill ' + (tone || ''), text }); }
+function btn(label, opts) {
+  opts = opts || {};
+  return h('button', { type: 'button', class: 'btn ' + (opts.cls || ''), id: opts.id, onclick: opts.onclick, disabled: opts.disabled },
+    opts.icon ? icon(opts.icon, 18) : null, h('span', { text: label }));
+}
+function empty(title, sub, action) {
+  return h('div', { class: 'empty' }, h('p', { class: 'empty-t', text: title }), sub ? h('p', { class: 'empty-s', text: sub }) : null, action || null);
+}
+function stat(label, value, opts) {
+  opts = opts || {};
+  return h(opts.onclick ? 'button' : 'div', { class: 'stat' + (opts.cls ? ' ' + opts.cls : ''), type: opts.onclick ? 'button' : null, onclick: opts.onclick },
+    h('span', { class: 'stat-l', text: label }), h('span', { class: 'stat-v' + (opts.tone ? ' ' + opts.tone : ''), text: value }),
+    opts.sub ? h('span', { class: 'stat-s', text: opts.sub }) : null);
+}
+function section(title, right, ...kids) {
+  return h('section', { class: 'sec' }, h('div', { class: 'sec-head' }, h('h2', { text: title }), right || null), ...kids);
+}
+/* 横棒グラフ（金額の大小）。単一系列なので凡例なし、値は文字色で直接表示 */
+function barList(rows, opts) {
+  opts = opts || {};
+  const max = Math.max(1, ...rows.map(r => Math.abs(r.value)));
+  return h('div', { class: 'bars', role: 'table' }, rows.map(r =>
+    h(r.onclick ? 'button' : 'div', { class: 'bar-row', role: 'row', type: r.onclick ? 'button' : null, onclick: r.onclick, title: r.label + ' ' + yen(r.value) },
+      h('span', { class: 'bar-l', text: r.label }),
+      h('span', { class: 'bar-track' }, h('span', { class: 'bar-fill' + (opts.tone ? ' ' + opts.tone : ''), style: { width: Math.max(1.5, Math.abs(r.value) / max * 100) + '%' } })),
+      h('span', { class: 'bar-v' }, yen(r.value), r.sub ? h('small', { text: r.sub.replace(/[（）]/g, '') }) : null))));
+}
+/* 月別の収入・支出（2系列の縦棒）。凡例つき、タップ/ホバーで値を表示 */
+function monthChart(rows, onPick) {
+  const W = 720, H = 220, L = 46, B = 26, T = 10, innerH = H - B - T, bw = (W - L) / 12;
+  const max = Math.max(1, ...rows.map(r => Math.max(r.income, r.expense)));
+  const mag = Math.pow(10, Math.floor(Math.log10(max))); const top = Math.ceil(max / mag) * mag;
+  const y = v => T + innerH - (v / top) * innerH;
+  const NS = 'http://www.w3.org/2000/svg';
+  const mk = (t, a, txt) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; return e; };
+  const svg = mk('svg', { viewBox: `0 0 ${W} ${H}`, class: 'mchart', role: 'img', 'aria-label': '月別の収入と支出' });
+  for (const f of [0, 0.5, 1]) {
+    svg.appendChild(mk('line', { x1: L, x2: W, y1: y(top * f), y2: y(top * f), class: 'grid' }));
+    svg.appendChild(mk('text', { x: L - 6, y: y(top * f) + 4, class: 'axis', 'text-anchor': 'end' }, top * f >= 10000 ? Math.round(top * f / 10000) + '万' : String(Math.round(top * f))));
+  }
+  const tip = h('div', { class: 'chart-tip', hidden: true });
+  rows.forEach((r, i) => {
+    const x = L + i * bw, w = Math.min(18, bw * 0.3), cx = x + bw / 2;
+    const g = mk('g', { class: 'mcol', tabindex: 0 });
+    g.appendChild(mk('rect', { x, y: T, width: bw, height: innerH, class: 'hit', fill: 'transparent' }));
+    if (r.income > 0) g.appendChild(mk('rect', { x: cx - w - 1, y: y(r.income), width: w, height: Math.max(1, T + innerH - y(r.income)), rx: 3, class: 's-inc' }));
+    if (r.expense > 0) g.appendChild(mk('rect', { x: cx + 1, y: y(r.expense), width: w, height: Math.max(1, T + innerH - y(r.expense)), rx: 3, class: 's-exp' }));
+    g.appendChild(mk('text', { x: cx, y: H - 8, class: 'axis', 'text-anchor': 'middle' }, r.m + '月'));
+    const show = () => { clear(tip).append(h('b', { text: r.m + '月' }), h('span', { text: '収入 ' + yen(r.income) }), h('span', { text: '支出 ' + yen(r.expense) }), h('span', { text: '収支 ' + yen(r.balance) })); tip.hidden = false; };
+    g.addEventListener('mouseenter', show); g.addEventListener('focus', show);
+    g.addEventListener('click', () => { show(); if (onPick) onPick(r); });
+    svg.appendChild(g);
+  });
+  svg.addEventListener('mouseleave', () => { tip.hidden = true; });
+  return h('div', { class: 'chart' },
+    h('div', { class: 'legend' }, h('span', {}, h('i', { class: 'sw s-inc' }), '収入'), h('span', {}, h('i', { class: 'sw s-exp' }), '支出（自己負担）')),
+    svg, tip);
+}
+function ymLabel(p) { return p.length === 4 ? p + '年' : p.slice(0, 4) + '年' + +p.slice(5) + '月'; }

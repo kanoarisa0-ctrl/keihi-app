@@ -1,0 +1,163 @@
+/* calc.js — 集計ロジック（DOM非依存・Nodeでも単体テスト可能） */
+'use strict';
+const Calc = (() => {
+  const isAdv = t => t.burden === 'adv_company' || t.burden === 'adv_other';
+  /* 円での支払額：カード請求額があればそれを優先、なければ保存時の円換算額 */
+  const eff = t => (t.billed > 0 ? t.billed : (t.jpy || 0));
+  /* 精算された金額 */
+  const settledAmt = t => (isAdv(t) && t.settle && t.settle.status === 'settled')
+    ? (t.settle.amount != null ? t.settle.amount : eff(t)) : 0;
+  /* 最終的な自己負担額。selfJpy が明示されていればそれを優先 */
+  function selfOf(t) {
+    if (t.kind !== 'exp') return 0;
+    if (t.selfJpy != null && t.selfJpy !== '') return +t.selfJpy;
+    if (t.burden === 'company') return 0;
+    if (isAdv(t)) return (t.settle && t.settle.status === 'settled') ? Math.max(0, eff(t) - settledAmt(t)) : 0;
+    return eff(t);
+  }
+  const companyOf = t => (t.kind === 'exp' && (t.burden === 'company' || t.burden === 'adv_company')) ? eff(t) - (t.burden === 'adv_company' && t.settle && t.settle.status === 'settled' ? Math.max(0, eff(t) - settledAmt(t)) : 0) : 0;
+  const unsettledOf = t => (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) ? eff(t) : 0;
+  const taxAmt = t => t.kind === 'exp' ? Math.round(selfOf(t) * ((t.taxRatio == null ? 100 : t.taxRatio) / 100)) : (t.jpy || 0);
+
+  /* 個人収支に含めるか（管理区分が「個人」以外のプロジェクトは除外） */
+  function isPersonal(t, projects) {
+    if (!t.projId) return true;
+    const p = projects.get ? projects.get(t.projId) : projects[t.projId];
+    return !p || !p.scope || p.scope === '個人';
+  }
+  const inPeriod = (d, period) => !period || (d || '').startsWith(period); // period: 'YYYY' or 'YYYY-MM'
+
+  /* ダッシュボード用の主要数値。txs は削除済みを除いた配列 */
+  function summary(txs, projects, cats, period) {
+    const sport = new Set((cats || []).filter(c => c.sport).map(c => c.name));
+    const r = { income: 0, salary: 0, inkind: 0, expense: 0, paid: 0, sport: 0, self: 0, company: 0, advance: 0, count: 0 };
+    for (const t of txs) {
+      if (!inPeriod(t.date, period) || !isPersonal(t, projects)) continue;
+      r.count++;
+      if (t.kind === 'inc') {
+        if (t.incType === 'inkind') r.inkind += t.jpy || 0;
+        else if (t.incCls === 'salary') r.salary += t.jpy || 0;
+        else r.income += t.jpy || 0;
+      } else {
+        const s = selfOf(t);
+        r.paid += eff(t); r.self += s; r.expense += s; r.company += companyOf(t);
+        if (isAdv(t)) r.advance += eff(t);
+        if (sport.has(t.cat) || t.tripId) r.sport += eff(t);
+      }
+    }
+    r.balance = r.income - r.expense;
+    return r;
+  }
+  /* 期間に依存しない「いま対応が必要な残高」 */
+  function outstanding(txs) {
+    let unsettled = 0, unsettledN = 0, unpaid = 0, unpaidN = 0;
+    for (const t of txs) {
+      const u = unsettledOf(t);
+      if (u) { unsettled += u; unsettledN++; }
+      if (t.kind === 'inc' && t.payStatus !== 'paid' && t.incType !== 'inkind') { unpaid += t.jpy || 0; unpaidN++; }
+    }
+    return { unsettled, unsettledN, unpaid, unpaidN };
+  }
+  function monthly(txs, projects, year) {
+    const rows = [];
+    for (let m = 1; m <= 12; m++) rows.push({ m, ym: year + '-' + String(m).padStart(2, '0'), income: 0, expense: 0, paid: 0 });
+    for (const t of txs) {
+      if (!inPeriod(t.date, String(year)) || !isPersonal(t, projects)) continue;
+      const r = rows[+t.date.slice(5, 7) - 1]; if (!r) continue;
+      if (t.kind === 'inc') { if (t.incType !== 'inkind' && t.incCls !== 'salary') r.income += t.jpy || 0; }
+      else { r.expense += selfOf(t); r.paid += eff(t); }
+    }
+    rows.forEach(r => r.balance = r.income - r.expense);
+    return rows;
+  }
+  function byCategory(txs, kind, period, valueFn) {
+    const m = new Map();
+    for (const t of txs) {
+      if (t.kind !== kind || !inPeriod(t.date, period)) continue;
+      const k = t.cat || '未分類';
+      const o = m.get(k) || { name: k, total: 0, self: 0, n: 0 };
+      o.total += kind === 'exp' ? eff(t) : (t.jpy || 0); o.self += selfOf(t); o.n++;
+      if (valueFn) o.v = (o.v || 0) + valueFn(t);
+      m.set(k, o);
+    }
+    return [...m.values()].sort((a, b) => b.total - a.total);
+  }
+  function tripSummary(trip, txs) {
+    const r = { total: 0, self: 0, company: 0, advance: 0, settled: 0, unsettled: 0, income: 0, n: 0, cats: {} };
+    for (const t of txs) {
+      if (t.tripId !== trip.id) continue;
+      r.n++;
+      if (t.kind === 'inc') { r.income += t.jpy || 0; continue; }
+      r.total += eff(t); r.self += selfOf(t); r.company += companyOf(t);
+      if (isAdv(t)) r.advance += eff(t);
+      r.settled += settledAmt(t); r.unsettled += unsettledOf(t);
+      r.cats[t.cat || '未分類'] = (r.cats[t.cat || '未分類'] || 0) + eff(t);
+    }
+    return r;
+  }
+  function projectSummary(proj, txs) {
+    const r = { income: 0, expense: 0, received: 0, unpaid: 0, n: 0 };
+    for (const t of txs) {
+      if (t.projId !== proj.id) continue;
+      r.n++;
+      if (t.kind === 'inc') {
+        if (t.incType === 'inkind') continue;
+        r.income += t.jpy || 0;
+        if (t.payStatus === 'paid') r.received += t.jpy || 0; else r.unpaid += t.jpy || 0;
+      } else r.expense += selfOf(t);
+    }
+    r.balance = r.income - r.expense;
+    return r;
+  }
+  /* 確定申告用の年間整理（判断はしない。設定された区分どおりに集計するだけ） */
+  function taxReport(txs, projects, year) {
+    const r = { year, miscIncome: 0, miscExpense: 0, salary: 0, inkind: 0, review: [], excluded: [], incByCat: {}, expByCat: {}, self: 0, company: 0, advSettled: 0, targets: [] };
+    for (const t of txs) {
+      if (!inPeriod(t.date, String(year)) || !isPersonal(t, projects)) continue;
+      if (t.kind === 'exp') { r.self += selfOf(t); r.company += companyOf(t); r.advSettled += settledAmt(t); }
+      const st = t.tax || 'review';
+      if (st === 'review') { r.review.push(t); continue; }
+      if (st === 'exclude') { r.excluded.push(t); continue; }
+      r.targets.push(t);
+      if (t.kind === 'inc') {
+        if (t.incCls === 'salary') r.salary += t.jpy || 0;
+        else if (t.incType === 'inkind') r.inkind += t.jpy || 0;
+        else { r.miscIncome += t.jpy || 0; r.incByCat[t.cat || '未分類'] = (r.incByCat[t.cat || '未分類'] || 0) + (t.jpy || 0); }
+      } else {
+        const a = taxAmt(t);
+        r.miscExpense += a; r.expByCat[t.cat || '未分類'] = (r.expByCat[t.cat || '未分類'] || 0) + a;
+      }
+    }
+    r.net = r.miscIncome - r.miscExpense;
+    return r;
+  }
+  /* 重複候補：同じ種別・日付・金額・通貨（支払先が両方あれば一致または包含） */
+  function findDuplicates(t, txs) {
+    return txs.filter(o => o.id !== t.id && o.kind === t.kind && o.date === t.date && o.cur === t.cur
+      && Math.abs((o.amount || 0) - (t.amount || 0)) < 0.005
+      && (!o.payee || !t.payee || norm(o.payee).includes(norm(t.payee)) || norm(t.payee).includes(norm(o.payee))));
+  }
+  function norm(s) { return String(s || '').toLowerCase().replace(/[\s　・\-‐－.,、。()（）株式会社㈱]/g, ''); }
+  /* 応援チケット残数 */
+  function ticketState(sup, uses, todayStr) {
+    const used = uses.filter(u => u.supId === sup.id).reduce((s, u) => s + (u.count || 0), 0);
+    const issued = sup.tickets || 0;
+    const expired = !!(sup.expiry && todayStr && sup.expiry < todayStr);
+    return { issued, used, left: Math.max(0, issued - used), expired };
+  }
+  function ticketsFor(amount, cfg) {
+    const units = Math.floor((amount || 0) / (cfg.unitPrice || 10000));
+    let n = units * (cfg.perUnit || 1);
+    if (cfg.bonusEvery > 0 && cfg.bonusTickets > 0) n += Math.floor(units / cfg.bonusEvery) * cfg.bonusTickets;
+    return n;
+  }
+  /* 精算額をまとめて記録したとき、各取引へ按分（端数は最後の1件で調整） */
+  function prorate(txs, total) {
+    const base = txs.reduce((s, t) => s + eff(t), 0);
+    if (!base) return txs.map(() => 0);
+    let acc = 0;
+    return txs.map((t, i) => { const v = i === txs.length - 1 ? total - acc : Math.round(total * eff(t) / base); acc += v; return v; });
+  }
+  return { isAdv, eff, selfOf, companyOf, settledAmt, unsettledOf, taxAmt, isPersonal, summary, outstanding, monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
+})();
+if (typeof module !== 'undefined') module.exports = Calc;
