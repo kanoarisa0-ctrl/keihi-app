@@ -132,8 +132,9 @@ const Ocr = (() => {
     if (!workerP) {
       if (!window.Tesseract) return Promise.reject(new Error('OCRエンジンを読み込めませんでした'));
       const v = vendor();
+      // 言語データは同梱ファイルから読み込む（vendor/ocr-worker.js が取得先を差し替える）。外部サーバーへは取りに行かない
       workerP = Tesseract.createWorker(['jpn', 'eng'], 1, {
-        workerPath: v + 'worker.min.js', corePath: v.replace(/\/$/, ''), langPath: v.replace(/\/$/, ''),
+        workerPath: v + 'ocr-worker.js', corePath: v.replace(/\/$/, ''), langPath: v.replace(/\/$/, ''),
         workerBlobURL: false, gzip: true,
         logger: m => { if (Ocr.onProgress) Ocr.onProgress(m); },
       }).catch(e => { workerP = null; throw e; });

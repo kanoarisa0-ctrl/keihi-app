@@ -17,7 +17,7 @@
 | `js/views1.js` `js/views2.js` | 各画面 |
 | `js/io.js` | Excel/CSV出力、インポート、ZIP |
 | `js/main.js` | 画面切り替え・起動 |
-| `vendor/` | 同梱ライブラリ（SheetJS 0.18.5 / JSZip 3.10.1 / Tesseract.js 5.1.1 + 日本語・英語データ / pdf.js 3.11.174） |
+| `vendor/` | 同梱ライブラリ（SheetJS 0.18.5 / JSZip 3.10.1 / Tesseract.js 5.1.1 + 日本語・英語データ(base64テキストで同梱) / pdf.js 3.11.174） |
 | `test/` | 単体テスト・ブラウザ自動テスト（模擬保存先を使用。本番データには触れない） |
 
 ## データ構造（Artifact db）
@@ -63,3 +63,13 @@ sample:    { images: true }   # 任意機能「Claudeで読み取る」。設定
 - Service Worker / PWAマニフェストは使えない。ホーム画面アイコンは Safari の「ホーム画面に追加」（ブックマーク）で代用。完全オフラインでの起動は不可。
 - 外部サイトへの通信は不可のため、為替レートの自動取得はできない（手入力＋直近レートの記憶）。
 - メール送信機能はない（文面の下書きとコピーのみ）。
+
+## 公開先と開発の再開
+
+- 公開URL: https://claude.ai/artifact/WeYdqTS3bPnGfs7TocYSke （非公開。所有者のみ）
+- ソース一式（`index.html`, `js/`, `vendor/`, `test/`, `README.md`）はこの Artifact の公開ファイルとして保存されている。
+  別のセッションからは Artifact ツールで URL を read し、`scope: "files"` の一覧から各ファイルを取得して再開する。
+- SheetJS だけは公開ファイルに含められないため cdnjs から読み込んでいる（`xlsx/0.18.5/xlsx.full.min.js`）。
+  ローカルでテストする場合は `npm pack xlsx@0.18.5` で取得した `dist/xlsx.full.min.js` を `vendor/` に置く（テストサーバーがCDNのURLをそこへ差し替える）。
+- 本番データは `data/users/<本人ID>/main/...` にあり、ArtifactData ツールでは `data/users/me/main/misc` などのパスで本人として読める。
+  テストで本番の保存先に書き込まないこと（テストは `test/shim.js` の模擬保存先だけを使う）。

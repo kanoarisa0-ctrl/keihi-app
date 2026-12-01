@@ -7,7 +7,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const blobs = new Map();
 const MIME = { '.js': 'text/javascript', '.html': 'text/html', '.gz': 'application/gzip', '.json': 'application/json', '.css': 'text/css' };
 const SHIM = fs.readFileSync(path.join(__dirname, 'shim.js'), 'utf8');
-const page = () => '<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}</style></head><body><script>' + SHIM + '</script>' + fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8') + '</body></html>';
+const page = () => '<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}</style></head><body><script>' + SHIM + '</script>' + fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').replace('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/', 'vendor/') + '</body></html>';
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const body = cb => { const ch = []; req.on('data', c => ch.push(c)); req.on('end', () => cb(Buffer.concat(ch))); };
