@@ -1,8 +1,7 @@
 /* store.js — データ保存層
    保存先: この端末の IndexedDB（js/db.js）。ネットワークや特定の実行環境に一切依存しない。
-   Supabase が設定されている場合のみ、sync.js が背後で複数端末同期を行う（任意機能）。 */
+   iPhone と Mac の同期は cloud.js（CloudSync）が設定時のみ背後で行う（任意機能。未設定なら一切通信しない）。 */
 'use strict';
-const SYNC_ENABLED = false; // 複数端末同期は作り直し中（DEVELOPMENT_STATUS.md 参照）
 const Store = (() => {
   const st = {
     status: 'loading',   // loading | ready | error
@@ -13,7 +12,7 @@ const Store = (() => {
   let txCache = null;
   const writes = new Map();     // 保存中の書き込み（id → Promise）。重要な保存は written() で完了を確認する
   const subs = new Set();       // 画面更新の購読者
-  const writeSubs = new Set();  // 書き込みの購読者（sync.js が利用: Supabase への反映用）
+  const writeSubs = new Set();  // 書き込みの購読者（cloud.js が利用: 同期の送信待ちへの記録用）
   let notifyT = null;
   const notify = () => { txCache = null; if (notifyT) return; notifyT = setTimeout(() => { notifyT = null; subs.forEach(f => { try { f(); } catch (e) { console.error(e); } }); }, 40); };
   function onChange(f) { subs.add(f); return () => subs.delete(f); }
@@ -24,7 +23,10 @@ const Store = (() => {
     try {
       await DB.init();
       // 端末のデータを最優先で読み込む（通信・認証を待たない。圏外・ローミング中でも起動が止まらないように）
-      try { st.uid = localStorage.getItem('kh_user_id') || 'local'; } catch (e) { st.uid = 'local'; }
+      try {
+        st.uid = localStorage.getItem('kh_user_id');
+        if (!st.uid) { st.uid = 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11); localStorage.setItem('kh_user_id', st.uid); }
+      } catch (e) { st.uid = st.uid || 'local'; }
       const [txs, rcs, misc] = await Promise.all([DB.getAll('tx'), DB.getAll('rc'), DB.getAll('misc')]);
       for (const d of txs) st.tx.set(d.id, d);
       for (const d of rcs) st.rc.set(d.id, d);
@@ -34,20 +36,10 @@ const Store = (() => {
       st.status = 'ready';
       notify();
       requestPersistence();
-      // 認証の初期化は裏で行う（時間切れになってもローカル動作には影響しない）
-      if (typeof Auth !== 'undefined') {
-        Promise.race([Auth.init(), new Promise(r => setTimeout(() => r(null), 8000))])
-          .then(a => { if (a && a.userId && st.uid === 'local') st.uid = a.userId; }).catch(() => {});
-      }
-      window.addEventListener('online', () => { st.offline = false; notify(); if (typeof Sync !== 'undefined') Sync.flushQueue(window.supabaseClient, st.uid).catch(() => {}); });
+      window.addEventListener('online', () => { st.offline = false; notify(); });
       window.addEventListener('offline', () => { st.offline = true; notify(); });
       dailySnapshot();
-      // Supabase 同期は任意。現行の同期処理は競合解決が不十分でデータを上書きする恐れがあるため、作り直しが完了するまで無効（SYNC_ENABLED）
-      if (SYNC_ENABLED && typeof Auth !== 'undefined' && typeof Sync !== 'undefined') {
-        Auth.connectSupabaseIfConfigured && Auth.connectSupabaseIfConfigured().then(client => {
-          if (client) Sync.init(client, st.uid).catch(e => console.warn('[Store] Supabase 同期を開始できませんでした（ローカル動作には影響しません）', e));
-        }).catch(() => {});
-      }
+      // 同期（cloud.js）は main.js が起動後に開始する。ここでは通信・認証を一切待たない
     } catch (e) {
       console.error('[Store] 初期化エラー', e);
       st.status = 'error';
@@ -61,6 +53,7 @@ const Store = (() => {
     const o = Object.assign({}, obj);
     if (!o.created) o.created = nowIso();
     o.updated = nowIso();
+    if (typeof CloudSync !== 'undefined') CloudSync.carry(st[kind].get(o.id), o); // 同期情報の引き継ぎ（同期未設定なら何もしない）
     st[kind].set(o.id, o);
     if (kind === 'misc' && o.id === 'settings') applySettings(o); // 復元・取り込みで設定が書き換わった場合も画面側に反映
     notify();
@@ -76,10 +69,21 @@ const Store = (() => {
   /* 指定したデータの保存（IndexedDB への書き込み）が完了するまで待つ。失敗したら例外 */
   function written(id) { return writes.get(id) || Promise.resolve(); }
   function hardDelete(kind, id) {
+    const old = st[kind].get(id);
     st[kind].delete(id);
     notify();
     DB.delete(kind, id).catch(e => console.error('[Store] 削除失敗', kind, id, e));
-    writeSubs.forEach(f => { try { f(kind, { id }, true); } catch (e) { console.error(e); } });
+    writeSubs.forEach(f => { try { f(kind, old || { id }, true); } catch (e) { console.error(e); } });
+  }
+  /* 別の端末から受け取った内容の反映（同期専用）。updated を書き換えず、送信待ちにも記録しない。保存完了の Promise を返す */
+  function applyRemote(kind, doc) {
+    const o = Object.assign({}, doc);
+    st[kind].set(o.id, o);
+    if (kind === 'misc' && o.id === 'settings') applySettings(o);
+    notify();
+    const w = DB.put(kind, o);
+    writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); }, () => {});
+    return w;
   }
   function trash(kind, id) { const o = st[kind].get(id); if (o) put(kind, Object.assign({}, o, { del: nowIso() })); }
   function restore(kind, id) { const o = st[kind].get(id); if (o) { const c = Object.assign({}, o); delete c.del; put(kind, c); } }
@@ -119,8 +123,11 @@ const Store = (() => {
     return { mime: blob.type };
   }
   async function imageBlob(rc) {
-    try { const rec = await DB.get('images', rc.id); return rec ? rec.blob : null; }
+    try { const rec = await DB.get('images', rc.id); if (rec) return rec.blob; }
     catch (e) { return null; }
+    // この端末に無い画像（別の端末で撮影したもの）は、同期の設定がありオンラインなら取得してこの端末に保存する
+    if (rc.cloud && rc.cloud.path && typeof CloudSync !== 'undefined') { try { return await CloudSync.fetchImage(rc); } catch (e) { return null; } }
+    return null;
   }
   const urlCache = new Map();
   async function imageUrl(rc) {
@@ -267,14 +274,14 @@ const Store = (() => {
     return { status: 'saved' };
   }
 
-  /* ---- Supabase 同期（任意）用の軽量インターフェース。常に no-op でも動作する ---- */
-  function pendingCount() { return 0; }
+  /* ---- 同期（任意）用の軽量インターフェース。同期が未設定なら常に 0 件・何もしない ---- */
+  function pendingCount() { return typeof CloudSync !== 'undefined' ? CloudSync.status().pending : 0; }
   function failed() { return []; }
-  function retryFailed() { if (typeof Sync !== 'undefined') Sync.flushQueue(window.supabaseClient, st.uid).catch(() => {}); }
+  function retryFailed() { if (typeof CloudSync !== 'undefined') CloudSync.syncNow().catch(() => {}); }
   function flush() { /* IndexedDB への保存は put() 時点で即実行されるため何もしない（互換用） */ }
 
   return {
-    st, init, onChange, onWrite, put, written, hardDelete, trash, restore, txs, rcs, all, trashed, saveSettings,
+    st, init, onChange, onWrite, put, written, hardDelete, applyRemote, trash, restore, txs, rcs, all, trashed, saveSettings,
     saveImage, imageUrl, imageBlob, deleteImage,
     exportAll, encryptBackup, decryptBackup, encryptBytes, decryptBytes,
     exportEncryptedBackup, planEncryptedRestore, applyEncryptedRestore,

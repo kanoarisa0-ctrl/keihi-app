@@ -80,7 +80,7 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト: `test/unit.js`（28件）＋ `test/real-e2e.js`（Playwright/Chromium、21件）＋ `test/ai-e2e.js`（AI読み取り、3件。**本物の中継サーバーのコード**をローカルで動かし、Chromium の仮想パスキーで本人認証まで検証）＋ `worker/test/`（中継サーバー、12件・`npm run test:worker`）
+- テスト: `test/unit.js`（30件）＋ `test/real-e2e.js`（Playwright/Chromium、21件）＋ `test/ai-e2e.js`（AI読み取り、3件。**本物の中継サーバーのコード**をローカルで動かし、Chromium の仮想パスキーで本人認証まで検証）＋ `test/sync-e2e.js`（同期、12件。`test/fake-supabase.js` の偽サーバー＋2つの Chromium プロファイル。ポートは `SYNC_E2E_PORT`/`SYNC_E2E_SB_PORT`、既定 8903/8904）＋ `worker/test/`（中継サーバー、12件・`npm run test:worker`）
   - `ai-e2e.js` は `worker/node_modules`（`@anthropic-ai/sdk`）が必要: 初回は `npm run test:worker` か `cd worker && npm install`
   - 別の作業と並行してテストする場合はポートを変える: `E2E_PORT=8866 AI_E2E_PORT=8868 npm test`
 
@@ -89,7 +89,7 @@
 ユーザーの実データ（領収書画像・取引・設定）は **iPhone の Safari 内（オリジン `https://kanoarisa0-ctrl.github.io`）の IndexedDB / localStorage にのみ存在** する。GitHub にもこの開発環境にも無い。
 
 - IndexedDB のストア: `misc` / `tx` / `rc` / `images` / `snaps` / `syncQueue`（README.md 参照）
-- localStorage の主なキー: `kh_user_id`, `kh_last`, `kh_fx_cache_v1`, `sb_url`, `sb_key`, OCR.space 設定（ON/OFF・APIキー）
+- localStorage の主なキー: `kh_user_id`, `kh_last`, `kh_fx_cache_v1`, OCR.space 設定（ON/OFF・APIキー）、同期（`kh_cloud_cfg` URL・公開キー／`kh_cloud_session` トークン／`kh_cloud_state` 受信位置など／`kh_device_id`／`kh_cloud_purged`）。旧 `sb_url`/`sb_key` は使われない
 - 削除は論理削除（`del` に日時）→ ごみ箱から復元可能
 - バックアップ: アプリ内「メニュー → 出力・バックアップ」の暗号化バックアップ（画像込み）、端末内自動スナップショット（14日）
 
@@ -105,7 +105,7 @@
 ## 開発ルール
 
 - 作業前に `git status` と `git log` で状態を確認
-- 変更後は必ず `npm test`（単体28件＋E2E21件＋AI E2E3件）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
+- 変更後は必ず `npm test`（単体30件＋E2E21件＋AI E2E3件＋同期E2E12件。同期の並行実行時は `SYNC_E2E_PORT`/`SYNC_E2E_SB_PORT` も変える）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
 - コミット前に `node --check js/*.js` で構文確認（1行の文の途中に `//` コメントを入れると以降が無効になり、アプリが起動しなくなった事例あり）
 - 新機能・修正には対応するテストを追加
 - **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、「新しいバージョンがあります」バナーを表示（本人のタップで切替、次回起動時は自動）。**手動でキャッシュ名を上げる必要はない**
@@ -143,7 +143,7 @@
 
 ### ⚠️ 注意点
 - iPhone 実機（WebKit）での動作は未確認の項目が多い（特にオフライン撮影・パスキー・共有シート）。クラウド環境では Chromium でしか検証できない
-- **旧 Supabase 同期は無効化済み**（`js/store.js` の `SYNC_ENABLED = false`）。最新側を古いデータで上書きする・削除を物理削除で伝える等の問題があるため。iPhone/Mac 同期（K-15 #11）は作り直す（TODO.md）。`sync.js`/`auth.js` の旧コードは参照用に残している
+- **iPhone/Mac 同期は `js/cloud.js`（CloudSync）**（2026-12-02 作り直し。旧 `sync.js`/`auth.js` は削除）。Supabase を fetch で直接呼ぶ（CDN 不要）。未設定なら一切通信しない。端末での保存は `Store.onWrite` → 送信待ち（IndexedDB `syncQueue`、キー `種類:ID`）→ RPC `sync_push`（base rev 付きの条件付き書き込み）。受信は `Store.applyRemote`（`updated` を変えず送信待ちにも入れない）。各データの `_sync: {r: 最後に受け取った rev, u: ユーザーID}`、領収書の `cloud: {path,size,at}` は同期用。競合は新しい `updated` を残し、もう一方を misc `_t:'conflict'`（ID 接頭辞 `syncconflict_`、この端末だけ）に保存。サーバー側は `docs/supabase/schema.sql`、手順は `docs/supabase/SETUP.md`
 - 保存の安全策（v2.3.0〜）: 設定は書き込みのたびに `st.settings` を更新／`navigator.storage.persist()` を要求／起動は端末データ優先（認証・通信を待たない）／IndexedDB の接続切れは自動で開き直す／重要な書き込みは `Store.written(id)` で完了確認
 - 中国語OCRは未対応、傾き補正・切り抜きは未実装
 
@@ -160,7 +160,7 @@ keihi-app/
 │  ├─ ocr.js    OCR・解析・OCR.space   ├─ fx.js     為替レート
 │  ├─ ui.js     h()/Sheet/pickGrid     ├─ forms.js  入力フォーム
 │  ├─ views1.js / views2.js  各画面    ├─ io.js     Excel/CSV/ZIP入出力
-│  ├─ auth.js / sync.js  Supabase（任意） └─ main.js 起動・タブ切替
+│  ├─ cloud.js  iPhone/Mac 同期（任意）   └─ main.js 起動・タブ切替
 ├─ vendor/               同梱ライブラリ・OCR言語データ
 ├─ icons/                アプリアイコン（PNG・SVG）
 ├─ docs/INTEGRATION_SPEC.md  個人HP等との将来連携の仕様

@@ -208,7 +208,12 @@ function makeReceiptPng(dir) {
   });
 
   await step('10. 同期の失敗（到達不能なSupabase設定）があってもデータが消えない・起動を妨げない', async () => {
-    await page.evaluate(() => { localStorage.setItem('sb_url', 'https://nonexistent-project-e2e-test.supabase.co'); localStorage.setItem('sb_key', 'invalid_anon_key_for_test'); });
+    // 同期先（到達できないサーバー）とログイン済みのセッションを設定した状態にする
+    await page.evaluate(() => {
+      localStorage.setItem('kh_cloud_cfg', JSON.stringify({ url: 'http://127.0.0.1:9', anonKey: 'invalid_anon_key_for_test' }));
+      localStorage.setItem('kh_cloud_session', JSON.stringify({ access_token: 'x', refresh_token: 'y', expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: 'e2e-user', email: 'e2e@example.com' } }));
+      localStorage.setItem('kh_cloud_state', JSON.stringify({ uid: 'e2e-user', cursor: 0 }));
+    });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#app:not([hidden])', { timeout: 15000 });
     const status = await page.evaluate(() => Store.st.status);
@@ -223,7 +228,12 @@ function makeReceiptPng(dir) {
     await page.waitForTimeout(500);
     const after = await page.evaluate(() => Store.txs().length);
     assert.strictEqual(after, before + 1, '同期失敗時にローカル保存ができていない');
-    await page.evaluate(() => { localStorage.removeItem('sb_url'); localStorage.removeItem('sb_key'); });
+    // 送れなかった変更は送信待ちとして残り、同期エラーとして表示される（データは失われない）
+    const st = await page.evaluate(async () => { await CloudSync.syncNow(); return CloudSync.status(); });
+    assert.ok(st.pending >= 1, '送信待ちに残っていない: ' + JSON.stringify(st));
+    assert.ok(st.lastError, '同期エラーが記録されていない');
+    assert.strictEqual((await page.textContent('#sync')).trim(), '同期エラー');
+    await page.evaluate(() => { for (const k of ['kh_cloud_cfg', 'kh_cloud_session', 'kh_cloud_state']) localStorage.removeItem(k); });
   });
 
   let n9before = 0;

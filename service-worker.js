@@ -19,7 +19,8 @@ const APP_ASSETS = [
   './index.html',
   './js/core.js', './js/calc.js', './js/store.js', './js/ocr.js', './js/ui.js',
   './js/forms.js', './js/views1.js', './js/views2.js', './js/io.js', './js/main.js',
-  './js/db.js', './js/auth.js', './js/sync.js', './js/fx.js', './js/ai-prompt.js', './js/ai.js',
+  './js/db.js', './js/fx.js', './js/ai-prompt.js', './js/ai.js',
+  './js/cloud.js',
   './vendor/ocr-worker.js',   // 自作の薄いラッパーのためアプリ本体扱い
   './manifest.json',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
@@ -92,20 +93,8 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const urlObj = new URL(req.url);
-  // Supabase・為替API・OCR/AIサービス等の外部APIはキャッシュしない（独自のフォールバックを別途持つため）
-  if (urlObj.origin !== self.location.origin) {
-    // 任意の複数端末同期で使う supabase-js（CDN）のみ、オフライン起動に備えて端末内に保持する（従来どおり）
-    if (urlObj.hostname === 'cdn.jsdelivr.net' && /\/@supabase\/supabase-js@/.test(urlObj.pathname)) {
-      e.respondWith((async () => {
-        const c = await caches.open(DYNAMIC_CACHE), hit = await c.match(req.url);
-        if (hit) return hit;
-        const res = await fetch(req);
-        if (res.ok) await c.put(req.url, res.clone());
-        return res;
-      })());
-    }
-    return;
-  }
+  // Supabase（同期）・為替API・OCR/AIサービス等の外部APIはキャッシュしない（独自のフォールバックを別途持つため）
+  if (urlObj.origin !== self.location.origin) return;
   if (urlObj.pathname.startsWith('/api')) return;
 
   // ページ遷移（ホーム画面からの起動・#receipts 等）は常にキャッシュ済みの index.html を返す

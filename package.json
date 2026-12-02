@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "node test/real-server.js 8766 /keihi-app",
-    "test": "node test/unit.js && node test/real-e2e.js && node test/ai-e2e.js",
+    "test": "node test/unit.js && node test/real-e2e.js && node test/ai-e2e.js && node test/sync-e2e.js",
     "package": "node scripts/make-dist-zip.js",
     "test:worker": "cd worker && npm install --no-audit --no-fund && npm test"
   },

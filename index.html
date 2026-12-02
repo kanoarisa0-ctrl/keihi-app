@@ -318,6 +318,10 @@ button.stat:hover{border-color:var(--line-2)}
   .hero-v{font-size:2.25rem}
   #view>.hero-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 }
+/* ---- sync ---- */
+.tx-row.static.cs-conflict:has(.tx-main:first-child){grid-template-columns:1fr}
+.cs-conflict .tx-payee,.cs-conflict .tx-sub{white-space:normal}
+.cs-conflict .row-acts{justify-content:flex-start}
   </style>
 </head>
 <body>
@@ -344,15 +348,12 @@ button.stat:hover{border-color:var(--line-2)}
   <script src="./vendor/tesseract.min.js"></script>
   <script src="./vendor/pdf.min.js"></script>
 
-  <!-- Supabase SDK は固定読み込みしない。js/auth.js が Supabase 設定（URL・匿名キー）がある時だけ
-       動的に読み込む。これにより未設定・オフライン時は外部ネットワークへ一切アクセスしない -->
+  <!-- iPhone と Mac の同期（js/cloud.js）は外部ライブラリを使わない。同期を設定した時だけ Supabase と通信する -->
 
   <!-- 本アプリケーション -->
   <script src="./js/core.js"></script>
   <script src="./js/calc.js"></script>
   <script src="./js/db.js"></script>
-  <script src="./js/auth.js"></script>
-  <script src="./js/sync.js"></script>
   <script src="./js/store.js"></script>
   <script src="./js/ocr.js"></script>
   <script src="./js/fx.js"></script>
@@ -363,6 +364,7 @@ button.stat:hover{border-color:var(--line-2)}
   <script src="./js/views2.js"></script>
   <script src="./js/io.js"></script>
   <script src="./js/ai.js"></script>
+  <script src="./js/cloud.js"></script>
   <script src="./js/main.js"></script>
 
   <!-- Service Worker登録（オフライン対応・更新管理。アプリ本体の起動には影響しない） -->
