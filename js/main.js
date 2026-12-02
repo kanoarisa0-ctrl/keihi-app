@@ -78,6 +78,12 @@ function boot() {
     }
     if (!shellReady) {
       buildShell(); splash.hidden = true; $('#app').hidden = false; route(true);
+      // ホーム画面アイコンの長押しメニュー（manifest の shortcuts）から開かれた場合
+      const act = new URLSearchParams(location.search).get('action');
+      if (act === 'receipt' || act === 'expense') {
+        history.replaceState(null, '', location.pathname + (act === 'receipt' ? '#receipts' : location.hash));
+        if (act === 'receipt') route(true); else openTxForm('exp');
+      }
       // OCR・Excel のライブラリは起動後の空き時間に読み込んでおく（撮影・出力のときに待たせないため。起動の表示は待たせない）
       setTimeout(() => (window.requestIdleCallback || setTimeout)(() => { loadLib('tesseract').catch(() => {}); loadLib('xlsx').catch(() => {}); }), 4000);
       // 同期は端末のデータを表示した後に裏で開始する（未設定なら何もしない。失敗しても画面・保存には影響しない）

@@ -150,4 +150,4 @@ const INC_CLS = [['misc', '副業・雑所得'], ['salary', '給与'], ['other',
 const INC_CLS_LABEL = Object.fromEntries(INC_CLS);
 const RC_STATUS = { new: '未処理', review: '確認待ち', done: '登録済み', wait: '精算待ち', settled: '精算済み' };
 
-if (typeof module !== 'undefined') module.exports = { num, normDate, norm, localDate, sum, groupBy, yen, today, uid, fmtDate, shortDate, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX };
+if (typeof module !== 'undefined') module.exports = { num, normDate, norm, localDate, sum, groupBy, yen, today, uid, fmtDate, shortDate, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX, TAX_LABEL, INC_CLS };

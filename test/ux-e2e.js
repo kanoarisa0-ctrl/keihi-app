@@ -107,6 +107,81 @@ async function step(name, f) {
     const d = await page.evaluate(() => { const iso = new Date(2026, 10, 3, 2, 30).toISOString(); return [iso.slice(0, 10), localDate(iso)]; });
     assert.strictEqual(d[1], '2026-11-03', '端末の現地日付になっていない: ' + d);
   });
+  await step('32. 読み取り結果の一括確認で、選んだ行のカテゴリー・支払方法をまとめて変更して登録できる', async () => {
+    await page.evaluate(async () => {
+      for (let i = 0; i < 3; i++) {
+        const c = document.createElement('canvas'); c.width = 60; c.height = 80;
+        const blob = await new Promise(r => c.toBlob(r, 'image/jpeg'));
+        const id = 'bulk-rc-' + i, ref = await Store.saveImage(id, blob);
+        const fields = { amount: 1000 + i, cur: 'JPY', date: '2026-11-1' + i, dateConfident: true, payee: '一括テスト' + i, cat: '食費' };
+        Store.put('rc', Object.assign({ id, status: 'review', name: 'x.jpg', size: blob.size, txId: null, ai: { via: 'claude', at: nowIso(), fields, issues: [], isReceipt: true }, ocr: { fields } }, ref));
+      }
+      AI.openReview(['bulk-rc-0', 'bulk-rc-1', 'bulk-rc-2']);
+    });
+    await page.waitForSelector('#ai-review .ai-row');
+    await page.locator('#ai-review .ai-check').nth(2).uncheck();
+    await page.click('#ai-bulk-cat'); await page.locator('#ai-pick .pick-btn', { hasText: '交通費' }).first().click();
+    await page.click('#ai-bulk-method'); await page.locator('#ai-pick .pick-btn', { hasText: '現金' }).first().click();
+    await page.click('#ai-register');
+    await page.waitForFunction(() => Store.txs().filter(t => /^一括テスト[01]$/.test(t.payee)).length === 2);
+    const r = await page.evaluate(() => Store.txs().filter(t => /^一括テスト/.test(t.payee)).map(t => [t.payee, t.cat, t.method]).sort());
+    assert.deepStrictEqual(r, [['一括テスト0', '交通費', '現金'], ['一括テスト1', '交通費', '現金']]);
+    await page.evaluate(() => Sheet.closeAll());
+  });
+  await step('33. 遠征ごとの既定値の学習: その遠征でよく使った外貨・支払方法を、手入力の新規登録で初期値にする（領収書からの登録では支払方法を推測しない）', async () => {
+    const r = await page.evaluate(async () => {
+      Store.saveSettings({ currencies: [...new Set(Store.st.settings.currencies.concat(['USD']))] });
+      const d = today(), from = new Date(); from.setDate(from.getDate() - 2); const to = new Date(); to.setDate(to.getDate() + 2);
+      const ymd = x => x.getFullYear() + '-' + pad2(x.getMonth() + 1) + '-' + pad2(x.getDate());
+      Store.put('misc', { id: 'trip-learn', _t: 'trip', name: '学習テスト遠征', start: ymd(from), end: ymd(to) });
+      for (let i = 0; i < 3; i++) Store.put('tx', Object.assign(txDefaults('exp'), { id: 'tl' + i, date: d, payee: 'L' + i, amount: 10, cur: 'USD', rate: 150, jpy: 1500, cat: i ? '交通費' : '食費', method: '現金', tripId: 'trip-learn' }));
+      return { td: tripDefaults('trip-learn', Store.txs()) };
+    });
+    assert.strictEqual(r.td.cur, 'USD'); assert.strictEqual(r.td.method, '現金'); assert.strictEqual(r.td.cats[0], '交通費');
+    await page.evaluate(() => { localStorage.setItem('kh_last', JSON.stringify({ method: 'クレジットカード' })); openTxForm('exp'); });
+    await page.waitForSelector('#f-amount');
+    const v = await page.evaluate(() => [document.querySelector('#f-trip').value, document.querySelector('#f-cur').value, document.querySelector('#f-method').value, document.querySelector('#f-cat .pick-btn').textContent]);
+    assert.deepStrictEqual(v, ['trip-learn', 'USD', '現金', '交通費']);
+    await page.evaluate(() => Sheet.closeAll(true));
+    await page.evaluate(() => openTxForm('exp', null, { fromReceipt: { id: 'dummy-rc' } }));
+    await page.waitForSelector('#f-amount');
+    assert.strictEqual(await page.evaluate(() => document.querySelector('#f-method').value), '', '領収書からの登録で支払方法を推測した');
+    await page.evaluate(() => Sheet.closeAll(true));
+    await page.evaluate(() => { for (const id of ['tl0', 'tl1', 'tl2']) Store.hardDelete('tx', id); Store.hardDelete('misc', 'trip-learn'); });
+  });
+  await step('34. 分析: 月別・年別・遠征別・プロジェクト別・負担区分別に切り替えられ、選んだ見方は次回も残る', async () => {
+    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    await page.evaluate(() => { location.hash = 'analysis'; }); await page.waitForSelector('#an-axis');
+    for (const [label, sel] of [['年別', '#an-year-table'], ['遠征別', 'h2:has-text("遠征別")'], ['プロジェクト別', 'h2:has-text("プロジェクト別")'], ['負担区分別', 'h2:has-text("負担区分別")'], ['月別', '.mchart']]) {
+      await page.locator('#an-axis button', { hasText: label }).click(); await page.waitForSelector(sel);
+    }
+    await page.locator('#an-axis button', { hasText: '負担区分別' }).click();
+    await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#an-axis');
+    assert.strictEqual(await page.locator('#an-axis button.on').textContent(), '負担区分別');
+    assert.deepStrictEqual(errors, []);
+  });
+  await step('35. 確定申告の修正履歴: 金額・区分の変更と削除が記録され、画面とExcelに表示される（メモだけの変更は残らない）', async () => {
+    const y = await page.evaluate(() => {
+      const t = Store.put('tx', Object.assign(txDefaults('exp'), { id: 'hist-1', date: today(), payee: '履歴テスト', amount: 1000, jpy: 1000, cat: '食費' }));
+      Store.put('tx', Object.assign({}, Store.st.tx.get(t.id), { memo: 'メモだけ' }));
+      Store.put('tx', Object.assign({}, Store.st.tx.get(t.id), { amount: 1500, jpy: 1500, tax: 'target' }));
+      Store.trash('tx', t.id);
+      App.period = today().slice(0, 7); return today().slice(0, 4);
+    });
+    const h = await page.evaluate(() => Store.st.tx.get('hist-1').hist.map(e => Object.keys(e.c).join(',')));
+    assert.deepStrictEqual(h, ['amount,jpy,tax', 'del']);
+    await page.evaluate(() => { location.hash = 'tax'; }); await page.waitForSelector('#tax-hist');
+    await page.click('#tax-hist summary');
+    const txt = await page.textContent('#tax-hist');
+    assert.ok(/金額：1000 → 1500/.test(txt) && /確定申告：要確認 → 申告対象/.test(txt) && /削除：あり → 削除/.test(txt), txt.slice(0, 300));
+    const sheet = await page.evaluate(yy => IO.taxWorkbook(+yy)['修正履歴'].filter(r => r['支払先/支払元'] === '履歴テスト').map(r => r['項目']), y);
+    assert.deepStrictEqual(sheet, ['削除', '金額', '円換算', '確定申告']);
+  });
+  await step('36. ホーム画面アイコンのショートカット（?action=expense）で支出の入力画面が開き、アドレスから action が消える', async () => {
+    await page.goto(BASE + '?action=expense', { waitUntil: 'networkidle' }); await page.waitForSelector('#f-amount');
+    assert.ok(!/action=/.test(page.url()));
+    await page.evaluate(() => Sheet.closeAll(true));
+  });
   await ctx.close(); srv.kill();
   const pass = results.filter(r => r[0] === 'PASS').length;
   console.log('\n=== 結果（UX） ===\n' + pass + '/' + results.length + ' PASS');

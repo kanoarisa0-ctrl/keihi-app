@@ -373,9 +373,9 @@ const AI = (() => {
       if (!r.cat) { const sg = Ocr.suggestCat(r.payee, '', txs, 'exp'); if (sg && cats.includes(sg.cat)) r.cat = sg.cat; }
       r.time = f.time || null; r.taxRate = f.taxRate != null ? f.taxRate : null; r.tax = f.tax != null ? f.tax : null;
       r.tripId = undefined; r.projId = null; r.burden = 'self'; // tripId: undefined＝利用日から自動提案
-      r.needsReview = !r.date || !r.dateConfident || !(num(r.amount) > 0) || !r.cat || !r.isReceipt || !!r.notes;
       return r;
     });
+    const needsReview = r => !r.date || !r.dateConfident || !(num(r.amount) > 0) || !r.cat || !r.isReceipt || !!r.notes;
     const box = h('div', { class: 'ai-review', id: 'ai-review' });
     const countEl = h('span');
     function rowEl(r, i) {
@@ -415,12 +415,14 @@ const AI = (() => {
     const projs = Store.all('proj');
     const burdenLabel = v => (BURDENS.find(b => b[0] === v) || [v, v])[1];
     const rowTrip = r => r.tripId === undefined ? (r.date ? tripActiveOn(trips, r.date) : null) : (r.tripId ? trips.find(x => x.id === r.tripId) : null);
-    /* 選択中の行にまとめて設定（遠征・プロジェクト・負担区分） */
+    /* 選択中の行にまとめて設定（カテゴリー・支払方法・遠征・プロジェクト・負担区分） */
     const bulkSet = (k, v) => { const sel = rows.filter(r => r.on); if (!sel.length) { toast('先に登録する行を選んでください', 'warn'); return; } sel.forEach(r => { r[k] = v; }); toast(sel.length + '件に設定しました', 'ok'); redraw(); };
     function bulkBar() {
       return h('div', { class: 'ai-bulk', id: 'ai-bulk' },
         h('span', { class: 'field-label', text: '選択中の行にまとめて設定' }),
         h('div', { class: 'pick-grid' },
+          h('button', { type: 'button', class: 'pick-btn', id: 'ai-bulk-cat', onclick: () => pickSheet('カテゴリー', cats.map(c => [c, c]), '', v => bulkSet('cat', v)) }, 'カテゴリー'),
+          h('button', { type: 'button', class: 'pick-btn', id: 'ai-bulk-method', onclick: () => pickSheet('支払い方法', [['', '未選択'], ...(S.methods || []).map(m => [m, m])], '', v => bulkSet('method', v)) }, '支払い方法'),
           h('button', { type: 'button', class: 'pick-btn', id: 'ai-bulk-trip', onclick: () => pickSheet('大会・遠征', [['', 'なし'], ...trips.map(t => [t.id, t.name])], '', v => bulkSet('tripId', v || null)) }, '大会・遠征'),
           h('button', { type: 'button', class: 'pick-btn', id: 'ai-bulk-proj', onclick: () => pickSheet('プロジェクト', [['', 'なし'], ...projs.map(p => [p.id, p.name])], '', v => bulkSet('projId', v || null)) }, 'プロジェクト'),
           h('button', { type: 'button', class: 'pick-btn', id: 'ai-bulk-burden', onclick: () => pickSheet('負担区分', BURDENS.map(b => [b[0], b[1]]), 'self', v => bulkSet('burden', v)) }, '負担区分')),
@@ -429,9 +431,9 @@ const AI = (() => {
     function redraw() {
       clear(box);
       if (!rows.length) { box.append(empty('すべて処理しました', '')); updateCount(); return; }
-      const nReview = rows.filter(r => r.needsReview).length;
+      const nReview = rows.filter(needsReview).length;
       box.append(h('p', { class: 'note', text: 'AIの読み取り結果です（' + rows.length + '件・要確認 ' + nReview + '件）。⚠ の項目を確認し、まとめて登録してください。撮影日を利用日として自動入力することはありません。' }), bulkBar());
-      rows.forEach((r, i) => { if (!onlyReview || r.needsReview) box.append(rowEl(r, i)); });
+      rows.forEach((r, i) => { if (!onlyReview || needsReview(r)) box.append(rowEl(r, i)); });
       updateCount();
     }
     const footer = h('div', { class: 'btn-row' }, btn('', { cls: 'primary big', id: 'ai-register', onclick: () => register() }));

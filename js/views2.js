@@ -111,32 +111,63 @@ function yearSwitch(onChange) {
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': '前年', onclick: () => { App.period = String(+App.year() - 1) + (App.mode === 'month' ? '-01' : ''); draw(); onChange(); } }, icon('back')),
     h('span', { class: 'period-label', text: App.year() + '年' }),
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': '翌年', onclick: () => { App.period = String(+App.year() + 1) + (App.mode === 'month' ? '-01' : ''); draw(); onChange(); } }, icon('chev')))); };
-  draw(); return el;
+  draw(); el.redraw = draw; return el;
 }
+/* 分析の切り替え（月別・年別・遠征別・プロジェクト別・負担区分別）。選んだ見方は次回も使う */
+const AN_AXES = [['month', '月別'], ['year', '年別'], ['trip', '遠征別'], ['proj', 'プロジェクト別'], ['burden', '負担区分別']];
 App.views.analysis = root => {
   const out = h('div', { class: 'stack' });
+  let axis = 'month';
+  try { const a = localStorage.getItem('kh_an_axis'); if (AN_AXES.some(x => x[0] === a)) axis = a; } catch (e) { /* 使えない環境 */ }
   const refresh = () => {
     clear(out);
     const txs = Store.txs(), P = Store.st.misc, S = Store.st.settings, y = App.year();
     const personal = txs.filter(t => Calc.isPersonal(t, P));
+    const inYear = t => (t.date || '').startsWith(y);
     const m = Calc.monthly(txs, P, y), s = Calc.summary(txs, P, S.expCats, y);
+    const axisSel = seg('an-axis', AN_AXES, axis, v => { axis = v; try { localStorage.setItem('kh_an_axis', v); } catch (e) { /* 使えない環境 */ } refresh(); });
+    out.append(axisSel);
+    if (axis === 'year') {
+      const years = [...new Set(txs.map(t => (t.date || '').slice(0, 4)).filter(x => /^\d{4}$/.test(x)))].sort();
+      if (!years.length) { out.append(empty('データはまだありません', '取引を登録すると、年別のグラフが表示されます。')); return; }
+      const rows = years.map(yy => { const ss = Calc.summary(txs, P, S.expCats, yy); return { label: yy + '年', y: yy, income: ss.income, expense: ss.expense, balance: ss.balance }; });
+      out.append(section('年別の収入と支出（全期間）', null, monthChart(rows, r => { App.period = r.y + (App.mode === 'month' ? '-01' : ''); axis = 'month'; if (ys.redraw) ys.redraw(); refresh(); }, { minCols: 6, aria: '年別の収入と支出' }),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'table', id: 'an-year-table' }, h('thead', {}, h('tr', {}, ['年', '収入', '支出（自己負担）', '収支'].map((x, i) => h('th', { class: i ? 'num' : '', text: x })))),
+          h('tbody', {}, rows.map(r => h('tr', {}, h('td', { text: r.label }), h('td', { class: 'num', text: yen(r.income) }), h('td', { class: 'num', text: yen(r.expense) }), h('td', { class: 'num', text: yen(r.balance) }))))))));
+      return;
+    }
     if (!s.count) { out.append(empty(y + '年のデータはまだありません', '取引を登録すると、月別・カテゴリー別のグラフが表示されます。')); return; }
     out.append(h('div', { class: 'stats' }, stat('年間収入', yen(s.income)), stat('年間支出（自己負担）', yen(s.expense)), stat('年間収支', yen(s.balance), { tone: s.balance < 0 ? 'neg' : '' }), stat('支払総額', yen(s.paid), { sub: '会社負担・立替を含む' })));
-    out.append(section('月別の収入と支出', null, monthChart(m, r => { App.mode = 'month'; App.period = r.ym; V.tx.range = 'period'; location.hash = 'tx'; }),
-      h('details', { class: 'more' }, h('summary', { text: '表で見る' }), h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['月', '収入', '支出', '収支'].map((x, i) => h('th', { class: i ? 'num' : '', text: x })))),
-        h('tbody', {}, m.map(r => h('tr', {}, h('td', { text: r.m + '月' }), h('td', { class: 'num', text: yen(r.income) }), h('td', { class: 'num', text: yen(r.expense) }), h('td', { class: 'num', text: yen(r.balance) })))))))));
+    const yTxs = txs.filter(inYear);
+    if (axis === 'month') {
+      out.append(section('月別の収入と支出', null, monthChart(m, r => { App.mode = 'month'; App.period = r.ym; V.tx.range = 'period'; location.hash = 'tx'; }),
+        h('details', { class: 'more' }, h('summary', { text: '表で見る' }), h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['月', '収入', '支出', '収支'].map((x, i) => h('th', { class: i ? 'num' : '', text: x })))),
+          h('tbody', {}, m.map(r => h('tr', {}, h('td', { text: r.m + '月' }), h('td', { class: 'num', text: yen(r.income) }), h('td', { class: 'num', text: yen(r.expense) }), h('td', { class: 'num', text: yen(r.balance) })))))))));
+    } else if (axis === 'trip') {
+      const trips = Store.all('trip').map(tr => ({ tr, r: Calc.tripSummary(tr, yTxs) })).filter(x => x.r.total).sort((a, b) => b.r.total - a.r.total);
+      out.append(section(y + '年の遠征別の総費用', null, trips.length ? barList(trips.map(x => ({ label: x.tr.name, value: x.r.total, sub: '（自己負担 ' + yen(x.r.self) + '）', onclick: () => openTripDetail(x.tr.id) }))) : h('p', { class: 'note', text: 'この年の遠征の支出はありません。' })));
+    } else if (axis === 'proj') {
+      const projs = Store.all('proj').map(p => ({ p, r: Calc.projectSummary(p, yTxs) })).filter(x => x.r.n);
+      if (!projs.length) out.append(section(y + '年のプロジェクト別の収支', null, h('p', { class: 'note', text: 'この年のプロジェクトの取引はありません。' })));
+      else {
+        const head = h('thead', {}, h('tr', {}, ['プロジェクト', '収入', '支出', '収支', '未入金'].map((x, i) => h('th', { class: i ? 'num' : '', text: x }))));
+        const body = h('tbody', {}, projs.map(x => h('tr', { tabindex: 0, onclick: () => openProjDetail(x.p.id) },
+          h('td', { text: x.p.name + (x.p.scope && x.p.scope !== '個人' ? '〔' + x.p.scope + '〕' : '') }),
+          h('td', { class: 'num', text: yen(x.r.income) }), h('td', { class: 'num', text: yen(x.r.expense) }), h('td', { class: 'num', text: yen(x.r.balance) }), h('td', { class: 'num', text: yen(x.r.unpaid) }))));
+        const bars = barList(projs.map(x => ({ label: x.p.name, value: x.r.balance, sub: '（収入 ' + yen(x.r.income) + '・支出 ' + yen(x.r.expense) + '）', onclick: () => openProjDetail(x.p.id) })), { tone: 'inc' });
+        out.append(section(y + '年のプロジェクト別の収支', null, bars, h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, head, body))));
+      }
+    } else if (axis === 'burden') {
+      const rows = BURDENS.map(([k, l]) => ({ label: l, value: sum(txs.filter(t => t.kind === 'exp' && t.burden === k && inYear(t)), Calc.eff) })).filter(r => r.value);
+      out.append(section(y + '年の負担区分別（支払額・会社負担を含む）', null, rows.length ? barList(rows) : h('p', { class: 'note', text: '支出はありません。' })));
+    }
     const cats = Calc.byCategory(personal, 'exp', y);
     out.append(section('支出カテゴリー別（支払額）', null, cats.length ? barList(cats.map(c => ({ label: c.name, value: c.total, sub: '（自己負担 ' + yen(c.self) + '）', onclick: () => { V.tx.cat = c.name; V.tx.kind = 'exp'; V.tx.range = 'year'; location.hash = 'tx'; } }))) : h('p', { class: 'note', text: '支出はありません。' })));
     const inc = Calc.byCategory(personal.filter(t => t.incType !== 'inkind'), 'inc', y);
     if (inc.length) out.append(section('収入カテゴリー別', null, barList(inc.map(c => ({ label: c.name, value: c.total })), { tone: 'inc' })));
-    out.append(section('負担区分別（支払額）', null, barList(BURDENS.map(([k, l]) => ({ label: l, value: sum(personal.filter(t => t.kind === 'exp' && t.burden === k && (t.date || '').startsWith(y)), Calc.eff) })).filter(r => r.value))));
-    const trips = Store.all('trip').map(tr => ({ tr, r: Calc.tripSummary(tr, txs) })).filter(x => x.r.total).sort((a, b) => b.r.total - a.r.total);
-    if (trips.length) out.append(section('遠征別の総費用', null, barList(trips.map(x => ({ label: x.tr.name, value: x.r.total, sub: '（自己負担 ' + yen(x.r.self) + '）', onclick: () => openTripDetail(x.tr.id) })))));
-    const projs = Store.all('proj').map(p => ({ p, r: Calc.projectSummary(p, txs) })).filter(x => x.r.n);
-    if (projs.length) out.append(section('プロジェクト別の収支', null, h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['プロジェクト', '収入', '支出', '収支', '未入金'].map((x, i) => h('th', { class: i ? 'num' : '', text: x })))),
-      h('tbody', {}, projs.map(x => h('tr', { tabindex: 0, onclick: () => openProjDetail(x.p.id) }, h('td', { text: x.p.name + (x.p.scope && x.p.scope !== '個人' ? '〔' + x.p.scope + '〕' : '') }), h('td', { class: 'num', text: yen(x.r.income) }), h('td', { class: 'num', text: yen(x.r.expense) }), h('td', { class: 'num', text: yen(x.r.balance) }), h('td', { class: 'num', text: yen(x.r.unpaid) }))))))));
   };
-  root.append(yearSwitch(refresh), out);
+  const ys = yearSwitch(refresh);
+  root.append(ys, out);
   return refresh;
 };
 
@@ -160,13 +191,19 @@ App.views.tax = root => {
     }
     const catTable = (title, obj) => Object.keys(obj).length ? section(title, null, barList(Object.entries(obj).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value })))) : null;
     out.append(catTable('収入カテゴリー別（申告対象）', r.incByCat) || '', catTable('経費カテゴリー別（申告対象・算入割合適用後）', r.expByCat) || '');
+    const hist = Fin.historyRows([...Store.st.tx.values()], y);
+    if (hist.length) out.append(section('修正履歴（' + hist.length + '件）', null, h('details', { class: 'more', id: 'tax-hist' }, h('summary', { text: y + '年の取引で、申告に関わる項目を変更した記録（新しい順）' }),
+      h('div', { class: 'tx-list' }, hist.slice(0, 200).map(x => h('button', { type: 'button', class: 'tx-row', onclick: () => openTxForm(x.t.kind, x.t) },
+        h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: x.label + '：' + x.from + ' → ' + x.to }),
+          h('span', { class: 'tx-sub', text: fmtDate(localDate(x.at)) + ' 変更 · ' + fmtDate(x.t.date) + ' ' + (x.t.payee || '') + (x.t.del ? '（ごみ箱）' : '') }))))),
+      hist.length > 200 ? h('p', { class: 'note', text: '最新200件を表示しています。すべての履歴は確定申告用Excelの「修正履歴」シートにあります。' }) : null)));
     out.append(section('出力', null, h('div', { class: 'btn-row' },
       btn(y + '年 確定申告用Excel', { icon: 'down', cls: 'primary', id: 'tax-xlsx', onclick: () => IO.saveXlsx('確定申告用_' + y + '.xlsx', IO.taxWorkbook(y)) }),
       btn('経費CSV', { icon: 'down', onclick: () => IO.saveCsv('確定申告_経費_' + y + '.csv', IO.txRows(r.targets.filter(t => t.kind === 'exp'))) }),
       btn('収入CSV', { icon: 'down', onclick: () => IO.saveCsv('確定申告_収入_' + y + '.csv', IO.txRows(r.targets.filter(t => t.kind === 'inc'))) }),
       btn(y + '年の領収書画像（ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(y) }),
       btn('仕訳CSV（会計ソフト用）', { icon: 'down', id: 'tax-journal', onclick: () => IO.save('仕訳_' + y + '.csv', IO.journalCsv(y)) })),
-      h('p', { class: 'note', text: 'Excelには「収入区分別集計」「経費カテゴリー別（算入額＝自己負担×算入割合）」「明細（領収書ファイル名・要確認）」「未確認一覧」「仕訳」が入ります。領収書ファイル名はZIP内の名前と同じです。仕訳の勘定科目は「設定」で変更できます。税務上の扱いはアプリでは判断しません。最終判断はご本人・税理士が行ってください。' })));
+      h('p', { class: 'note', text: 'Excelには「収入区分別集計」「経費カテゴリー別（算入額＝自己負担×算入割合）」「明細（領収書ファイル名・要確認）」「未確認一覧」「仕訳」「修正履歴」が入ります。領収書ファイル名はZIP内の名前と同じです。仕訳の勘定科目は「設定」で変更できます。税務上の扱いはアプリでは判断しません。最終判断はご本人・税理士が行ってください。' })));
   };
   root.append(yearSwitch(refresh), out);
   return refresh;

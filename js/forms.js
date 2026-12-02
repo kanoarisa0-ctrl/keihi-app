@@ -144,7 +144,25 @@ const Receipts = {
 
 /* ---- 国名から通貨を推測する（遠征を選んだ時の通貨初期値に使う、あくまで提案で確定はしない） ---- */
 /* 遠征の使用通貨: 遠征に設定した通貨を優先し、未設定なら国名から推測 */
-function tripCurrency(trip) { return (trip && trip.cur) || guessCountryCurrency(trip && trip.country); }
+function tripCurrency(trip, txs) { return (trip && trip.cur) || (trip && txs && tripDefaults(trip.id, txs).cur) || guessCountryCurrency(trip && trip.country); }
+/* 遠征ごとの既定値の学習: その遠征で登録済みの支出から、よく使う外貨・支払方法（2件以上かつ6割以上のときだけ）と
+   カテゴリーの利用順を求める。提案・並び順に使うだけで、領収書からの登録では支払方法を推測で入れない */
+function tripDefaults(tripId, txs) {
+  const out = { cur: null, method: null, cats: [] };
+  if (!tripId) return out;
+  const list = txs.filter(t => t.kind === 'exp' && t.tripId === tripId && !t.del);
+  const top = (key, ok) => {
+    const c = new Map(); let n = 0;
+    for (const t of list) { const v = t[key]; if (!v || (ok && !ok(v))) continue; n++; c.set(v, (c.get(v) || 0) + 1); }
+    const best = [...c].sort((a, b) => b[1] - a[1])[0];
+    return best && best[1] >= 2 && best[1] / n >= 0.6 ? best[0] : null;
+  };
+  out.cur = top('cur', v => v !== 'JPY');
+  out.method = top('method');
+  const cc = new Map(); for (const t of list) if (t.cat) cc.set(t.cat, (cc.get(t.cat) || 0) + 1);
+  out.cats = [...cc].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  return out;
+}
 function guessCountryCurrency(country) {
   const c = String(country || '').trim();
   if (!c) return null;
@@ -194,7 +212,7 @@ function openTxForm(kind, existing, pre) {
   const allTrips = Store.all('trip').sort((a, b) => (b.start || '').localeCompare(a.start || ''));
   const allProjs = Store.all('proj');
   const cats = (isExp ? S.expCats : S.incCats).map(c => c.name);
-  const catPriority = byUsage(cats, txs, x => x.cat, kind);
+  let catPriority = byUsage(cats, txs, x => x.cat, kind);
   const methodPriority = isExp ? byUsage(S.methods, txs, x => x.method, 'exp') : [];
   const tripPriority = [...tripActiveOn(allTrips, today()) ? [tripActiveOn(allTrips, today()).id] : [], ...byUsage(allTrips.map(x => x.id), txs, x => x.tripId)];
   const projPriority = byUsage(allProjs.map(x => x.id), txs, x => x.projId);
@@ -204,9 +222,13 @@ function openTxForm(kind, existing, pre) {
     const auto = tripActiveOn(allTrips, t.date || today());
     if (auto) {
       t.tripId = auto.id;
-      if (!fromReceipt) { const cur = tripCurrency(auto); if (cur && S.currencies.includes(cur) && t.cur === 'JPY') t.cur = cur; }
+      if (!fromReceipt) {
+        const cur = tripCurrency(auto, txs); if (cur && S.currencies.includes(cur) && t.cur === 'JPY') t.cur = cur;
+        const m = isExp && tripDefaults(auto.id, txs).method; if (m && S.methods.includes(m)) t.method = m;
+      }
     }
   }
+  if (isExp && t.tripId) { const tc = tripDefaults(t.tripId, txs).cats.filter(c => cats.includes(c)); catPriority = [...tc, ...catPriority.filter(c => !tc.includes(c))]; }
 
   const fAmount = inp('f-amount', 'text', t.amount || '', { inputmode: 'decimal', placeholder: '0', class: 'inp amount-inp', 'aria-label': '金額' });
   const fRate = inp('f-rate', 'text', t.cur !== 'JPY' ? (t.rate || '') : '', { inputmode: 'decimal', placeholder: '例 155.2' });
@@ -289,7 +311,7 @@ function openTxForm(kind, existing, pre) {
   let fBurden, fMethod, fSettle, fSelf, fRatio, settleField, fSettleDate, fSettleAmt, settleExtra;
   let fDue, fPaid, fPayStatus, fType, fCls;
   if (isExp) {
-    fMethod = pickGrid('f-method', S.methods.map(m => [m, m]), t.method || '', { priority: methodPriority, noneLabel: null });
+    fMethod = pickGrid('f-method', S.methods.map(m => [m, m]), t.method || '', { priority: methodPriority, noneLabel: null, onChange: () => touched.add('method') });
     fSettleDate = inp('f-settle-date', 'date', (t.settle && t.settle.date) || '');
     fSettleAmt = inp('f-settle-amt', 'text', t.settle && t.settle.amount != null ? t.settle.amount : '', { inputmode: 'numeric', placeholder: '空欄なら支払額と同額' });
     settleExtra = h('div', { class: 'grid2', hidden: !(t.settle && t.settle.status === 'settled') }, field('精算日', fSettleDate), field('精算金額（円）', fSettleAmt));
@@ -312,8 +334,11 @@ function openTxForm(kind, existing, pre) {
   function applyTripForDate(userPicked) {
     const tr = allTrips.find(x => x.id === fTrip.value); if (!tr) return;
     if (userPicked && !touched.has('cur')) {
-      const cur = tripCurrency(tr);
+      const cur = tripCurrency(tr, txs);
       if (cur && S.currencies.includes(cur) && cur !== fCur.value) { fCur.value = cur; fCur.set && fCur.set(cur); onCurChange(); }
+    }
+    if (userPicked && isExp && !fromReceipt && !touched.has('method') && fMethod) {
+      const m = tripDefaults(tr.id, txs).method; if (m && S.methods.includes(m) && m !== fMethod.value) { fMethod.value = m; fMethod.set(m); }
     }
   }
   const projAddBtn = h('button', { type: 'button', class: 'pick-btn add', onclick: () => openProjForm(null, p => { fProj.addOption([p.id, p.name + (p.scope && p.scope !== '個人' ? '〔' + p.scope + '〕' : '')], true); }) }, '＋ 新規プロジェクト');

@@ -85,6 +85,7 @@ const IO = (() => {
       '収入区分別集計': incCls, '経費カテゴリー別': expCatRows,
       '明細': detail, '未確認一覧': unconfirmed.length ? unconfirmed : [{ '日付': '', '確認事項': '未確認の取引はありません' }],
       '仕訳（会計ソフト用）': Fin.journalRows(r, acc),
+      '修正履歴': (h => h.length ? h : [{ '変更日時': '', '項目': '修正履歴はありません' }])(Fin.historyRows([...Store.st.tx.values()], year).map(x => ({ '変更日時': localDate(x.at) + ' ' + String(x.at).slice(11, 16), '取引日': x.t.date, '支払先/支払元': x.t.payee || '', '項目': x.label, '変更前': x.from, '変更後': x.to, 'ID': x.t.id }))),
       '収入(申告対象)': withTax(inc), '経費(申告対象)': withTax(exp),
       '収入カテゴリー別': Object.entries(r.incByCat).map(([k, v]) => ({ 'カテゴリー': k, '金額': v })),
       '要確認': txRows(r.review), '申告対象外': txRows(r.excluded),

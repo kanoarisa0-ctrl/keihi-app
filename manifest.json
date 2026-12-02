@@ -46,7 +46,7 @@
   "shortcuts": [
     {
       "name": "領収書を撮影",
-      "url": "/?action=receipt",
+      "url": "./?action=receipt",
       "icons": [
         {
           "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'><circle cx='48' cy='48' r='40' fill='%23222222'/><path d='M28 36h40v30H28zm10 10h20v10H38z' fill='%23F1EEE7'/></svg>",
@@ -56,7 +56,7 @@
     },
     {
       "name": "支出を入力",
-      "url": "/?action=expense",
+      "url": "./?action=expense",
       "icons": [
         {
           "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'><circle cx='48' cy='48' r='40' fill='%23222222'/><path d='M48 32v32M32 48h32' stroke='%23F1EEE7' stroke-width='4' stroke-linecap='round'/></svg>",
@@ -64,13 +64,5 @@
         }
       ]
     }
-  ],
-  "share_target": {
-    "action": "/share",
-    "method": "POST",
-    "enctype": "multipart/form-data",
-    "params": {
-      "files": [{ "name": "receipt", "accept": ["image/*", "application/pdf"] }]
-    }
-  }
+  ]
 }

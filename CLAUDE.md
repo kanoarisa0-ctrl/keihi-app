@@ -80,7 +80,7 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト（v2.4.0、すべて実ブラウザ Chromium・模擬なし）: `npm test` ＝ 単体42件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰7（`ux-e2e`）。中継サーバーは `npm run test:worker`（16件）
+- テスト（v2.4.0、すべて実ブラウザ Chromium・模擬なし）: `npm test` ＝ 単体43件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）。中継サーバーは `npm run test:worker`（16件）
   - `ai-e2e.js` は `worker/node_modules`（`@anthropic-ai/sdk`）が必要: 初回は `npm run test:worker` か `cd worker && npm install`
   - 並行してテストする場合はポートを変える: `E2E_PORT=8866 AI_E2E_PORT=8868 UX_E2E_PORT=8870 PERF_E2E_PORT=8880 SYNC_E2E_PORT=8883 SYNC_E2E_SB_PORT=8884 npm test`
   - `npm test` は最初に失敗したテストファイルで止まる（後のファイルは実行されない）点に注意
@@ -106,7 +106,7 @@
 ## 開発ルール
 
 - 作業前に `git status` と `git log` で状態を確認
-- 変更後は必ず `npm test`（全8ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
+- 変更後は必ず `npm test`（全9ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
 - コミット前に `node --check js/*.js` で構文確認（1行の文の途中に `//` コメントを入れると以降が無効になり、アプリが起動しなくなった事例あり）
 - 新機能・修正には対応するテストを追加
 - **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、「新しいバージョンがあります」バナーを表示（本人のタップで切替、次回起動時は自動）。**手動でキャッシュ名を上げる必要はない**

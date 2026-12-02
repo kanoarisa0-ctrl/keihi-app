@@ -53,8 +53,15 @@ const Store = (() => {
     const o = Object.assign({}, obj);
     if (!o.created) o.created = nowIso();
     o.updated = nowIso();
+    if (kind === 'tx' && typeof Fin !== 'undefined') { const prev = st.tx.get(o.id); if (prev) return writeHist(prev, o); }
     if (typeof CloudSync !== 'undefined') CloudSync.carry(st[kind].get(o.id), o); // 同期情報の引き継ぎ（同期未設定なら何もしない）
     return write(kind, o);
+  }
+  /* 取引の申告に関わる項目の変更を hist に残してから保存する（確定申告の修正履歴） */
+  function writeHist(prev, o) {
+    const n = Fin.withHist(prev, o, o.updated);
+    if (typeof CloudSync !== 'undefined') CloudSync.carry(prev, n);
+    return write('tx', n);
   }
   /* 作成・更新日時をそのまま保つ保存（バックアップからの復元用。updated を今に変えると、古い内容が新しい扱いになるため）。
      同期は通常どおり行う（onWrite が呼ばれ、送信待ちに入る） */

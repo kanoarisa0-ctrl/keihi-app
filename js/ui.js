@@ -196,15 +196,17 @@ function barList(rows, opts) {
       h('span', { class: 'bar-track' }, h('span', { class: 'bar-fill' + (opts.tone ? ' ' + opts.tone : ''), style: { width: Math.max(1.5, Math.abs(r.value) / max * 100) + '%' } })),
       h('span', { class: 'bar-v' }, yen(r.value), r.sub ? h('small', { text: r.sub.replace(/[（）]/g, '') }) : null))));
 }
-/* 月別の収入・支出（2系列の縦棒）。凡例つき、タップ/ホバーで値を表示 */
-function monthChart(rows, onPick) {
-  const W = 720, H = 220, L = 46, B = 26, T = 10, innerH = H - B - T, bw = (W - L) / 12;
+/* 月別（または年別など）の収入・支出（2系列の縦棒）。凡例つき、タップ/ホバーで値を表示。行に label があればそれを軸に使う */
+function monthChart(rows, onPick, opts) {
+  opts = opts || {};
+  const W = 720, H = 220, L = 46, B = 26, T = 10, innerH = H - B - T, bw = (W - L) / Math.max(rows.length, opts.minCols || 12);
   const max = Math.max(1, ...rows.map(r => Math.max(r.income, r.expense)));
   const mag = Math.pow(10, Math.floor(Math.log10(max))); const top = Math.ceil(max / mag) * mag;
   const y = v => T + innerH - (v / top) * innerH;
   const NS = 'http://www.w3.org/2000/svg';
   const mk = (t, a, txt) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; return e; };
-  const svg = mk('svg', { viewBox: `0 0 ${W} ${H}`, class: 'mchart', role: 'img', 'aria-label': '月別の収入と支出' });
+  const svg = mk('svg', { viewBox: `0 0 ${W} ${H}`, class: 'mchart', role: 'img', 'aria-label': opts.aria || '月別の収入と支出' });
+  const lbl = r => r.label || r.m + '月';
   for (const f of [0, 0.5, 1]) {
     svg.appendChild(mk('line', { x1: L, x2: W, y1: y(top * f), y2: y(top * f), class: 'grid' }));
     svg.appendChild(mk('text', { x: L - 6, y: y(top * f) + 4, class: 'axis', 'text-anchor': 'end' }, top * f >= 10000 ? Math.round(top * f / 10000) + '万' : String(Math.round(top * f))));
@@ -216,8 +218,8 @@ function monthChart(rows, onPick) {
     g.appendChild(mk('rect', { x, y: T, width: bw, height: innerH, class: 'hit', fill: 'transparent' }));
     if (r.income > 0) g.appendChild(mk('rect', { x: cx - w - 1, y: y(r.income), width: w, height: Math.max(1, T + innerH - y(r.income)), rx: 3, class: 's-inc' }));
     if (r.expense > 0) g.appendChild(mk('rect', { x: cx + 1, y: y(r.expense), width: w, height: Math.max(1, T + innerH - y(r.expense)), rx: 3, class: 's-exp' }));
-    g.appendChild(mk('text', { x: cx, y: H - 8, class: 'axis', 'text-anchor': 'middle' }, r.m + '月'));
-    const show = () => { clear(tip).append(h('b', { text: r.m + '月' }), h('span', { text: '収入 ' + yen(r.income) }), h('span', { text: '支出 ' + yen(r.expense) }), h('span', { text: '収支 ' + yen(r.balance) })); tip.hidden = false; };
+    g.appendChild(mk('text', { x: cx, y: H - 8, class: 'axis', 'text-anchor': 'middle' }, lbl(r)));
+    const show = () => { clear(tip).append(h('b', { text: lbl(r) }), h('span', { text: '収入 ' + yen(r.income) }), h('span', { text: '支出 ' + yen(r.expense) }), h('span', { text: '収支 ' + yen(r.balance) })); tip.hidden = false; };
     g.addEventListener('mouseenter', show); g.addEventListener('focus', show);
     g.addEventListener('click', () => { show(); if (onPick) onPick(r); });
     svg.appendChild(g);

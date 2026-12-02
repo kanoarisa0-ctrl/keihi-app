@@ -97,9 +97,12 @@ function makeReceiptPng(dir) {
     await page.waitForSelector('#f-amount');
     await page.fill('#f-amount', '12345');
     await page.fill('#f-payee', 'テスト商店');
+    const payeeTyped = await page.inputValue('#f-payee');
     await tapPick(page, 'f-cat');
+    const payeeBeforeSave = await page.inputValue('#f-payee');
     await page.click('#tx-save');
     await page.waitForTimeout(300);
+    if (payeeTyped !== 'テスト商店' || payeeBeforeSave !== 'テスト商店') throw new Error('支払先の入力が消えた: 入力直後=' + JSON.stringify(payeeTyped) + ' 保存直前=' + JSON.stringify(payeeBeforeSave) + ' forms=' + await page.locator('#f-payee').count());
     const afterAdd = await page.evaluate(() => Store.txs().length);
     assert.strictEqual(afterAdd, before + 1, '支出が追加されていない');
     const added = await page.evaluate(() => Store.txs().find(t => t.payee === 'テスト商店'));

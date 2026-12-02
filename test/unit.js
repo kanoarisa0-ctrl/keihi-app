@@ -222,6 +222,21 @@ t('管理区分: 取引ごとの指定がプロジェクトより優先され、
 });
 /* ---------- カード請求額・カード明細照合・精算書テンプレート・仕訳（js/finance.js） ---------- */
 const Fin = require('../js/finance.js');
+t('確定申告の修正履歴: 申告に関わる項目の変更だけを前→後で残し、最新20件・年で絞り込み・削除も記録', () => {
+  const a = { id: 'h1', kind: 'exp', date: '2026-03-01', amount: 1000, jpy: 1000, cur: 'JPY', cat: '食費', tax: 'review', burden: 'self', memo: 'x' };
+  const same = Object.assign({}, a, { memo: 'y', settle: { status: 'filed' } });
+  assert.strictEqual(Fin.withHist(a, same, 'T0'), same, 'メモ・精算状況だけの変更は履歴に残さない');
+  const b = Fin.withHist(a, Object.assign({}, a, { amount: 1200, jpy: 1200, tax: 'target' }), '2026-12-01T01:00:00Z');
+  assert.deepStrictEqual(b.hist, [{ at: '2026-12-01T01:00:00Z', c: { amount: [1000, 1200], jpy: [1000, 1200], tax: ['review', 'target'] } }]);
+  const c = Fin.withHist(b, Object.assign({}, b, { del: '2026-12-02' }), '2026-12-02T00:00:00Z');
+  assert.deepStrictEqual(c.hist[1].c, { del: [0, 1] });
+  let d = c; for (let i = 0; i < 30; i++) d = Fin.withHist(d, Object.assign({}, d, { amount: 2000 + i }), 'T' + String(i).padStart(2, '0'));
+  assert.strictEqual(d.hist.length, 20);
+  const rows = Fin.historyRows([c, { id: 'h2', date: '2025-01-01', hist: c.hist }], 2026);
+  assert.deepStrictEqual(rows.map(r => r.label), ['削除', '金額', '円換算', '確定申告']);
+  assert.strictEqual(rows[3].from, '要確認'); assert.strictEqual(rows[3].to, '申告対象');
+  assert.strictEqual(Fin.historyRows([c], 2025).length, 0);
+});
 t('カード確定請求額: 一括修正の対象と、確定額でのレート・円換算の再計算（外貨金額は保持）', () => {
   const list = [
     { id: 'f1', kind: 'exp', date: '2026-11-03', cur: 'USD', amount: 25.5, rate: 150, jpy: 3825, method: 'クレジットカード', fxSource: { src: 'frankfurter.app (ECB)' } },
@@ -411,6 +426,8 @@ t('マニフェスト: ホーム画面のアプリを継続利用できる（sta
   const m = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
   assert.strictEqual(m.start_url, './'); assert.strictEqual(m.scope, './');
   assert.ok(!('id' in m), 'manifest に id を追加すると既存のホーム画面アプリと別物扱いになりうる');
+  for (const sc of m.shortcuts || []) assert.ok(/^\.\//.test(sc.url), 'ショートカットの URL がアプリの範囲外: ' + sc.url);
+  assert.ok(!m.share_target || /^\.\//.test(m.share_target.action), '共有の受け先がアプリの範囲外');
   const deploy = fs.readFileSync(path.join(root, '.github/workflows/deploy.yml'), 'utf8');
   assert.ok(/cp -r [^\n]*\bicons\b[^\n]* dist\//.test(deploy), 'deploy.yml が icons/ を公開フォルダにコピーしていない');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');

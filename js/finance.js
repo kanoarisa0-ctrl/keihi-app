@@ -303,7 +303,51 @@ const Fin = (() => {
     return r;
   }
 
-  return { isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, buildApply, revert, hash, normP,
+  /* ---------- 確定申告の修正履歴 ----------
+     取引の保存時に、申告に関わる項目の変更（前→後）を取引自身の hist に残す（最新20件。同期・バックアップにそのまま含まれる） */
+  const HIST_FIELDS = [['date', '日付'], ['amount', '金額'], ['cur', '通貨'], ['jpy', '円換算'], ['billed', '確定請求額'], ['payee', '支払先'], ['cat', 'カテゴリー'],
+    ['tax', '確定申告'], ['taxRatio', '算入割合'], ['burden', '負担区分'], ['selfJpy', '自己負担額'], ['incCls', '収入区分'], ['incType', '収入の種類'], ['del', '削除']];
+  const HIST_MAX = 20;
+  const blank = v => v == null || v === '';
+  function histDiff(prev, next) {
+    if (!prev || !next) return null;
+    const c = {};
+    for (const [k] of HIST_FIELDS) {
+      const a = prev[k], b = next[k];
+      if (k === 'del') { if (!!a !== !!b) c.del = [a ? 1 : 0, b ? 1 : 0]; continue; }
+      if (blank(a) && blank(b)) continue;
+      if (String(a) !== String(b)) c[k] = [blank(a) ? null : a, blank(b) ? null : b];
+    }
+    return Object.keys(c).length ? c : null;
+  }
+  /* prev→next の変更があれば hist を追加した next を返す（変更がなければそのまま） */
+  function withHist(prev, next, at) {
+    const c = histDiff(prev, next);
+    if (!c) return next;
+    const base = Array.isArray(next.hist) ? next.hist : Array.isArray(prev.hist) ? prev.hist : [];
+    return Object.assign({}, next, { hist: base.concat([{ at, c }]).slice(-HIST_MAX) });
+  }
+  function histValue(k, v) {
+    if (v == null) return '（空欄）';
+    if (k === 'del') return v ? '削除' : 'あり';
+    if (k === 'tax' && typeof TAX_LABEL !== 'undefined') return TAX_LABEL[v] || v;
+    if (k === 'burden' && typeof BURDENS !== 'undefined') return (BURDENS.find(b => b[0] === v) || [v, v])[1];
+    if (k === 'incCls' && typeof INC_CLS !== 'undefined') return (INC_CLS.find(b => b[0] === v) || [v, v])[1];
+    if (k === 'incType') return v === 'inkind' ? '現物支援' : '現金・振込';
+    if (k === 'taxRatio') return v + '%';
+    return String(v);
+  }
+  /* 指定年（取引の日付）の修正履歴を新しい順に。行: { at, t, label, from, to } */
+  function historyRows(txs, year) {
+    const out = [];
+    for (const t of txs) {
+      if (!Array.isArray(t.hist) || !(t.date || '').startsWith(String(year))) continue;
+      for (const e of [...t.hist].reverse()) for (const [k, l] of HIST_FIELDS) if (e.c && e.c[k]) out.push({ at: e.at, t, key: k, label: l, from: histValue(k, e.c[k][0]), to: histValue(k, e.c[k][1]) });
+    }
+    return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  }
+
+  return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, buildApply, revert, hash, normP,
     FIELDS, FIELD_LABEL, BUILTIN_TEMPLATES, GROUP_BY, DATE_FORMATS, templates, activeColumns, renderRows, fmtDateBy, buildSettlement, eligibility,
     DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE };
 })();
