@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-title" content="収支ノート">
   <meta name="apple-mobile-web-app-status-bar" content="black-translucent">
   <meta name="format-detection" content="telephone=no">
-  <link rel="manifest" href="/manifest.json">
+  <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'><rect fill='%23f8f8f8' width='192' height='192'/><circle cx='96' cy='96' r='70' fill='%23257de0'/><path d='M60 100h15v30H60zm35-20h15v50H95zm35 10h15v40h-15z' fill='%23fff'/></svg>">
   <title>アスリート収支ノート</title>
   <style>
@@ -293,43 +293,39 @@ button.stat{border:1px solid transparent} button.stat:hover{border-color:var(--l
   <div id="toasts" aria-live="polite"></div>
 
   <!-- 外部ライブラリ -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-  <script src="vendor/jszip.min.js"></script>
-  <script src="vendor/tesseract.min.js"></script>
-  <script src="vendor/pdf.min.js"></script>
+  <script src="./vendor/xlsx.full.min.js"></script>
+  <script src="./vendor/jszip.min.js"></script>
+  <script src="./vendor/tesseract.min.js"></script>
+  <script src="./vendor/pdf.min.js"></script>
 
-  <!-- Supabase SDK (条件付き: env.local で設定時のみ実装で有効化) -->
-  <script async src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- Supabase SDK は固定読み込みしない。js/auth.js が Supabase 設定（URL・匿名キー）がある時だけ
+       動的に読み込む。これにより未設定・オフライン時は外部ネットワークへ一切アクセスしない -->
 
   <!-- 本アプリケーション -->
-  <script src="js/core.js"></script>
-  <script src="js/calc.js"></script>
-  <script src="js/db.js"></script>
-  <script src="js/store.js"></script>
-  <script src="js/ocr.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/forms.js"></script>
-  <script src="js/views1.js"></script>
-  <script src="js/views2.js"></script>
-  <script src="js/io.js"></script>
-  <script src="js/main.js"></script>
+  <script src="./js/core.js"></script>
+  <script src="./js/calc.js"></script>
+  <script src="./js/db.js"></script>
+  <script src="./js/auth.js"></script>
+  <script src="./js/sync.js"></script>
+  <script src="./js/store.js"></script>
+  <script src="./js/ocr.js"></script>
+  <script src="./js/ui.js"></script>
+  <script src="./js/forms.js"></script>
+  <script src="./js/views1.js"></script>
+  <script src="./js/views2.js"></script>
+  <script src="./js/io.js"></script>
+  <script src="./js/main.js"></script>
 
-  <!-- Service Worker登録 & オフライン初期化 -->
+  <!-- Service Worker登録（オフライン対応。アプリ本体の起動には影響しない） -->
   <script>
-    (async () => {
-      // IndexedDB + Service Worker 初期化
-      await DB.init();
-
-      // Service Worker登録（オフライン対応）
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/service-worker.js', { scope: '/' })
-          .then(r => console.log('[App] Service Worker registered'))
-          .catch(e => console.warn('[App] SW registration failed:', e));
-      }
-
-      // Supabase初期化（環境変数がある場合のみ）
-      // 実装時に env.local から読み込み
-    })();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', e => {
+        if (e.data && e.data.type === 'SW_READY') toast('オフラインで利用できる準備が整いました', 'ok');
+      });
+      navigator.serviceWorker.register('./service-worker.js', { scope: './' })
+        .then(() => console.log('[App] Service Worker registered'))
+        .catch(e => console.warn('[App] Service Worker登録に失敗しました（オフライン再読み込みは制限されます）:', e));
+    }
   </script>
 </body>
 </html>

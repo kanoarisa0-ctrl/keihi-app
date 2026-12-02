@@ -167,20 +167,6 @@ const Ocr = (() => {
     text = (r.data && r.data.text) || '';
     return { text, fields: parse(text), via: 'tesseract' };
   }
-  /* 任意機能: Claudeに画像を送って読み取る（設定でONにし、ボタンを押したときだけ実行） */
-  async function recognizeWithClaude(blob) {
-    const sample = Store.st.caps.sample;
-    if (!sample) throw new Error('この表示環境ではClaude読み取りを利用できません');
-    let img = blob;
-    if (blob.type === 'application/pdf') { const p = await pdfFirstPage(blob); img = await new Promise(r => p.canvas.toBlob(r, 'image/jpeg', 0.85)); }
-    else img = await Img.compress(blob, 1800, 0.85);
-    const prompt = 'この画像は領収書またはレシートです。記載内容だけを読み取り、次のキーを持つJSONオブジェクトのみを返してください。' +
-      '読み取れない項目は null にし、推測で補わないでください。' +
-      '{"date":"YYYY-MM-DD","payee":"店舗名・支払先","amount":合計金額の数値,"currency":"ISO通貨コード","tax":税額の数値,"desc":"支払い内容の要約(20字以内)","number":"領収書番号","text":"読み取った全文"}';
-    const j = await sample.json(prompt, { images: [img], cache: false });
-    const f = { date: normDate(j.date) || '', payee: j.payee || '', amount: j.amount != null ? num(j.amount) : null, cur: (j.currency || '').toUpperCase(), tax: j.tax != null ? num(j.tax) : null, number: j.number || '', desc: j.desc || '', regNo: '' };
-    return { text: j.text || '', fields: f, via: 'claude' };
-  }
-  return { parse, parseAmt, suggestCat, recognize, recognizeWithClaude, detectCurrency, onProgress: null };
+  return { parse, parseAmt, suggestCat, recognize, detectCurrency, onProgress: null };
 })();
 if (typeof module !== 'undefined') module.exports = Ocr;

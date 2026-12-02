@@ -1,0 +1,293 @@
+/* 本番相当の E2E テスト。window.claude のような模擬オブジェクトは一切使わない。
+   実行: node test/real-server.js 8766 /keihi-app  (別ターミナルで起動)
+         node test/real-e2e.js
+   このファイル自身が test/real-server.js を子プロセスとして起動するので、上記は手動実行不要。 */
+const { chromium } = require('playwright');
+const { spawn } = require('child_process');
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const OUT = path.join(__dirname, 'out-real');
+const PORT = 8766, PREFIX = '/keihi-app', BASE = `http://localhost:${PORT}${PREFIX}/`;
+const yenNum = s => +String(s).replace(/[^\d-]/g, '');
+const results = [];
+let serverProc;
+
+function startServer() {
+  return new Promise((resolve, reject) => {
+    serverProc = spawn(process.execPath, [path.join(__dirname, 'real-server.js'), String(PORT), PREFIX], { stdio: 'pipe' });
+    serverProc.stdout.on('data', d => { if (/static server/.test(String(d))) resolve(); });
+    serverProc.stderr.on('data', d => console.error('[server]', String(d)));
+    serverProc.on('error', reject);
+    setTimeout(resolve, 1500);
+  });
+}
+function stopServer() { if (serverProc) serverProc.kill(); }
+
+async function step(name, f) {
+  try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
+  catch (e) { results.push(['FAIL', name, e.message]); console.log('FAIL', name, '\n    ', String(e.message).split('\n').slice(0, 20).join('\n     ')); }
+}
+
+function makeReceiptPng(dir) {
+  return dir; // プレースホルダ（下で生成）
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  await startServer();
+
+  const consoleErrors = [];
+
+  // ---- シナリオ1 + 2: window.claude が存在しない環境 + GitHub Pages同様のサブディレクトリ構成で起動 ----
+  const profileDir1 = path.join(OUT, 'profile-main');
+  fs.rmSync(profileDir1, { recursive: true, force: true });
+  const ctx = await chromium.launchPersistentContext(profileDir1, { viewport: { width: 420, height: 800 }, executablePath: '/opt/pw-browsers/chromium' });
+  const page = await ctx.newPage();
+  page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('pageerror', e => consoleErrors.push('PAGEERROR: ' + e.message));
+
+  await step('1. window.claude が存在しない環境で正常に起動する', async () => {
+    await page.goto(BASE, { waitUntil: 'networkidle' });
+    const hasClaude = await page.evaluate(() => typeof window.claude !== 'undefined');
+    assert.strictEqual(hasClaude, false, 'window.claude が定義されている（依存が残っている）');
+    await page.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    const splashHidden = await page.evaluate(() => document.getElementById('splash').hidden);
+    assert.ok(splashHidden, 'スプラッシュ画面から進まない（起動失敗）');
+    const status = await page.evaluate(() => Store.st.status);
+    assert.strictEqual(status, 'ready', 'Store.status が ready になっていない: ' + status);
+  });
+
+  await step('2. GitHub Pagesと同じサブディレクトリ構成（/keihi-app/）で正常動作する（404なし）', async () => {
+    const fails = [];
+    page.on('requestfailed', r => fails.push(r.url()));
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    const badErrors = consoleErrors.filter(e => /404|Failed to load resource/i.test(e));
+    assert.strictEqual(badErrors.length, 0, '読み込みエラーあり: ' + badErrors.slice(0, 5).join(' | '));
+    // Service Worker が正しい scope (/keihi-app/) で登録されていること
+    await page.waitForFunction(() => navigator.serviceWorker.getRegistrations().then(rs => rs.length > 0), { timeout: 15000 });
+    const scope = await page.evaluate(async () => { const rs = await navigator.serviceWorker.getRegistrations(); return rs[0] && rs[0].scope; });
+    assert.ok(scope && scope.endsWith('/keihi-app/'), 'Service Worker の scope が不正: ' + scope);
+  });
+
+  // SW が初回キャッシュを終えるまで少し待つ（install→activate）
+  await page.waitForTimeout(2000);
+
+  await step('3. 支出・収入を登録・編集・削除できる', async () => {
+    await page.goto(BASE + '#home');
+    await page.waitForSelector('#q-exp');
+    const before = await page.evaluate(() => Store.txs().length);
+    await page.click('#q-exp');
+    await page.waitForSelector('#f-amount');
+    await page.fill('#f-amount', '12345');
+    await page.fill('#f-payee', 'テスト商店');
+    await page.selectOption('#f-cat', { index: 1 });
+    await page.click('#tx-save');
+    await page.waitForTimeout(300);
+    const afterAdd = await page.evaluate(() => Store.txs().length);
+    assert.strictEqual(afterAdd, before + 1, '支出が追加されていない');
+    const added = await page.evaluate(() => Store.txs().find(t => t.payee === 'テスト商店'));
+    assert.strictEqual(added.amount, 12345);
+
+    // 編集
+    await page.goto(BASE + '#tx');
+    await page.click('text=テスト商店');
+    await page.waitForSelector('#f-amount');
+    await page.fill('#f-amount', '9999');
+    await page.click('#tx-save');
+    await page.waitForTimeout(300);
+    const edited = await page.evaluate(() => Store.txs().find(t => t.payee === 'テスト商店'));
+    assert.strictEqual(edited.amount, 9999, '編集が反映されていない');
+
+    // 収入登録
+    await page.goto(BASE + '#home');
+    await page.click('#q-inc');
+    await page.waitForSelector('#f-amount');
+    await page.fill('#f-amount', '50000');
+    await page.fill('#f-payee', 'テストスポンサー');
+    await page.selectOption('#f-cat', { index: 1 });
+    await page.click('#tx-save');
+    await page.waitForTimeout(300);
+    const inc = await page.evaluate(() => Store.txs().find(t => t.payee === 'テストスポンサー'));
+    assert.ok(inc && inc.kind === 'inc', '収入が登録されていない');
+
+    // 削除
+    await page.goto(BASE + '#tx');
+    await page.click('text=テストスポンサー');
+    await page.waitForSelector('#tx-delete');
+    await page.click('#tx-delete');
+    await page.waitForTimeout(200);
+    page.once('dialog', d => d.accept());
+    const confirmBtn = page.locator('#dlg-ok');
+    if (await confirmBtn.count()) await confirmBtn.click();
+    await page.waitForTimeout(300);
+    const afterDel = await page.evaluate(() => Store.txs().find(t => t.payee === 'テストスポンサー'));
+    assert.ok(!afterDel, '削除（ごみ箱移動）が反映されていない');
+  });
+
+  await step('7. Excel・CSVの入出力ができる', async () => {
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.evaluate(() => IO.saveCsv('e2e_test.csv', IO.txRows(Store.txs()))),
+    ]);
+    const csvPath = path.join(OUT, 'e2e_test.csv');
+    await download.saveAs(csvPath);
+    const csvText = fs.readFileSync(csvPath, 'utf8');
+    assert.ok(csvText.includes('テスト商店'), 'CSVに登録した取引が含まれない');
+
+    const [download2] = await Promise.all([
+      page.waitForEvent('download'),
+      page.evaluate(() => IO.saveXlsx('e2e_test.xlsx', { 取引: IO.txRows(Store.txs()) })),
+    ]);
+    const failure = await download2.failure();
+    if (failure) throw new Error('xlsx download failed: ' + failure);
+    const xlsxPath = path.join(OUT, 'e2e_test.xlsx');
+    await download2.saveAs(xlsxPath);
+    const XLSX = require('../vendor/xlsx.full.min.js');
+    // このvendorバンドルは readFile(path) がNode上で使えないため、バイト列から読む（ブラウザ内の XLSX.read と同じ経路）
+    const wb = XLSX.read(fs.readFileSync(xlsxPath), { type: 'buffer' });
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets['取引']);
+    assert.ok(rows.some(r => r['支払先/支払元'] === 'テスト商店'), 'XLSXに登録した取引が含まれない');
+  });
+
+  await step('6. オフラインで領収書のOCRが動作する（ネットワーク完全遮断）', async () => {
+    // Tesseract.js はCDNへ一切アクセスしないこと自体を厳密に検証するため、全リクエストを監視
+    const netReqs = [];
+    // blob:/data: はブラウザ内メモリの参照であり外部ネットワークへは一切出ない。実際の外部通信のみを検出する
+    const onReq = r => { const u = r.url(); if (/^blob:|^data:/.test(u)) return; if (!u.startsWith(BASE.replace(/\/$/, ''))) netReqs.push(u); };
+    page.on('request', onReq);
+    await ctx.setOffline(true);
+    await page.goto(BASE + '#home', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+
+    // テスト用の領収書画像を作成
+    const shotPage = await ctx.newPage();
+    await shotPage.setContent('<body style="font:22px/1.6 sans-serif;padding:24px;background:#fff;color:#000"><div style="font-size:28px;font-weight:bold">ホテルサンプル東京</div><div>2026年11月28日</div><div>宿泊料　　¥11,636</div><div style="font-size:28px;font-weight:bold">合計　　¥12,800</div></body>');
+    const receiptPng = path.join(OUT, 'receipt.png');
+    await shotPage.screenshot({ path: receiptPng });
+    await shotPage.close();
+
+    await page.click('#q-exp');
+    await page.waitForSelector('#f-amount');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('text=写真・PDFを追加')]);
+    await chooser.setFiles(receiptPng);
+    await page.waitForFunction(() => { const t = document.getElementById('ocr-state'); return t && /読み取り結果を入力しました|読み取れた項目がありませんでした/.test(t.textContent); }, { timeout: 30000 });
+    const ocrText = await page.textContent('#ocr-state');
+    page.off('request', onReq);
+    assert.strictEqual(netReqs.length, 0, 'オフラインなのに外部へのリクエストが発生: ' + netReqs.slice(0, 5).join(','));
+    assert.ok(/読み取り/.test(ocrText), 'OCR処理が実行されていない: ' + ocrText);
+    await page.click('#tx-save').catch(() => {});
+    await ctx.setOffline(false);
+  });
+
+  await step('5. ネットワークを完全に遮断しても起動できる（再読み込み）', async () => {
+    await ctx.setOffline(true);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    const status = await page.evaluate(() => Store.st.status);
+    assert.strictEqual(status, 'ready');
+    const n = await page.evaluate(() => Store.txs().length);
+    assert.ok(n > 0, 'オフライン再読み込み後にデータが読めていない');
+    await ctx.setOffline(false);
+  });
+
+  await step('10. 同期の失敗（到達不能なSupabase設定）があってもデータが消えない・起動を妨げない', async () => {
+    await page.evaluate(() => { localStorage.setItem('sb_url', 'https://nonexistent-project-e2e-test.supabase.co'); localStorage.setItem('sb_key', 'invalid_anon_key_for_test'); });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#app:not([hidden])', { timeout: 15000 });
+    const status = await page.evaluate(() => Store.st.status);
+    assert.strictEqual(status, 'ready', '到達不能なSupabase設定があると起動できない');
+    const before = await page.evaluate(() => Store.txs().length);
+    await page.click('#q-exp');
+    await page.waitForSelector('#f-amount');
+    await page.fill('#f-amount', '777');
+    await page.fill('#f-payee', '同期失敗テスト');
+    await page.selectOption('#f-cat', { index: 1 });
+    await page.click('#tx-save');
+    await page.waitForTimeout(500);
+    const after = await page.evaluate(() => Store.txs().length);
+    assert.strictEqual(after, before + 1, '同期失敗時にローカル保存ができていない');
+    await page.evaluate(() => { localStorage.removeItem('sb_url'); localStorage.removeItem('sb_key'); });
+  });
+
+  let n9before = 0;
+  await step('9. アップデート（再読み込み・SW更新相当）しても既存データが消えない', async () => {
+    n9before = await page.evaluate(() => Store.txs().length);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    const after = await page.evaluate(() => Store.txs().length);
+    assert.strictEqual(after, n9before, '再読み込みでデータ件数が変化した');
+  });
+
+  await ctx.close();
+
+  // ---- シナリオ4: ブラウザを閉じて再起動してもデータが残る（同じプロファイルを再度開く） ----
+  await step('4. ブラウザを閉じて再起動してもデータが残る（同一プロファイル再起動）', async () => {
+    const ctx2 = await chromium.launchPersistentContext(profileDir1, { viewport: { width: 420, height: 800 }, executablePath: '/opt/pw-browsers/chromium' });
+    const page2 = await ctx2.newPage();
+    await page2.goto(BASE, { waitUntil: 'networkidle' });
+    await page2.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    const n = await page2.evaluate(() => Store.txs().length);
+    assert.ok(n >= n9before && n > 0, '再起動後にデータが残っていない（件数: ' + n + '）');
+    const found = await page2.evaluate(() => Store.txs().some(t => t.payee === 'テスト商店'));
+    assert.ok(found, '再起動後に以前登録した取引が見つからない');
+    await ctx2.close();
+  });
+
+  // ---- シナリオ8: 暗号化バックアップを作成し、別の環境（別プロファイル=別IndexedDB）で復元できる ----
+  await step('8. 暗号化バックアップ（領収書画像含む）を作成し、別環境で復元できる', async () => {
+    const ctxA = await chromium.launchPersistentContext(profileDir1, { viewport: { width: 420, height: 800 }, executablePath: '/opt/pw-browsers/chromium' });
+    const pageA = await ctxA.newPage();
+    await pageA.goto(BASE + '#export', { waitUntil: 'networkidle' });
+    await pageA.waitForSelector('#app:not([hidden])');
+    const bytesB64 = await pageA.evaluate(async () => {
+      const bytes = await Store.exportEncryptedBackup('TestPassw0rd!');
+      let bin = ''; for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin);
+    });
+    const origCount = await pageA.evaluate(() => Store.txs().length);
+    await ctxA.close();
+    assert.ok(bytesB64.length > 100, '暗号化バックアップの生成に失敗');
+
+    // 別環境 = 全く新しいプロファイル（別デバイス相当）
+    const profileDir2 = path.join(OUT, 'profile-restore');
+    fs.rmSync(profileDir2, { recursive: true, force: true });
+    const ctxB = await chromium.launchPersistentContext(profileDir2, { viewport: { width: 420, height: 800 }, executablePath: '/opt/pw-browsers/chromium' });
+    const pageB = await ctxB.newPage();
+    await pageB.goto(BASE, { waitUntil: 'networkidle' });
+    await pageB.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    const before = await pageB.evaluate(() => Store.txs().length);
+    assert.strictEqual(before, 0, '新しい環境なのにすでにデータがある（テスト前提が崩れている）');
+    const result = await pageB.evaluate(async (b64) => {
+      const bin = atob(b64); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const prepared = await Store.planEncryptedRestore(bytes, 'TestPassw0rd!');
+      const n = await Store.applyEncryptedRestore(prepared);
+      return { addPlan: prepared.plan.add.length, images: n };
+    }, bytesB64);
+    assert.ok(result.addPlan > 0, '復元プランに追加項目がない');
+    await pageB.waitForTimeout(300);
+    const afterCount = await pageB.evaluate(() => Store.txs().length);
+    assert.strictEqual(afterCount, origCount, '復元後の取引件数が一致しない（期待 ' + origCount + ', 実際 ' + afterCount + '）');
+    const found = await pageB.evaluate(() => Store.txs().some(t => t.payee === 'テスト商店'));
+    assert.ok(found, '復元後に元の取引が見つからない');
+    // パスワード間違いは復元できないこと
+    let badPwRejected = false;
+    try {
+      await pageB.evaluate(async (b64) => {
+        const bin = atob(b64); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        await Store.planEncryptedRestore(bytes, 'WrongPassword!!');
+      });
+    } catch (e) { badPwRejected = true; }
+    assert.ok(badPwRejected, '誤ったパスワードでも復元できてしまう（暗号化が機能していない）');
+    await ctxB.close();
+  });
+
+  stopServer();
+
+  console.log('\n=== 結果 ===');
+  const pass = results.filter(r => r[0] === 'PASS').length, fail = results.filter(r => r[0] === 'FAIL');
+  console.log(pass + '/' + results.length + ' PASS');
+  if (fail.length) { console.log('FAILED:'); fail.forEach(f => console.log(' - ' + f[1] + ': ' + f[2])); process.exitCode = 1; }
+  fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
+})().catch(e => { console.error('FATAL', e); stopServer(); process.exit(1); });

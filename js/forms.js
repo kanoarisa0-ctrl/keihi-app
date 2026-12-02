@@ -41,14 +41,14 @@ const Receipts = {
     }
     return out;
   },
-  runOcr(id, useClaude) {
+  runOcr(id) {
     Receipts.queue = Receipts.queue.then(async () => {
       const rc0 = Store.st.rc.get(id); if (!rc0) return;
       let patch;
       try {
         const blob = Receipts.blobs.get(id) || await Store.imageBlob(rc0);
         if (!blob) throw new Error('画像を取得できません');
-        const r = useClaude ? await Ocr.recognizeWithClaude(blob) : await Ocr.recognize(blob);
+        const r = await Ocr.recognize(blob);
         patch = { ocr: { text: (r.text || '').slice(0, 3000), fields: r.fields, via: r.via, at: nowIso() }, ocrErr: null };
       } catch (e) {
         console.error('OCR', e);
@@ -208,7 +208,6 @@ function openTxForm(kind, existing, pre) {
         h('button', { type: 'button', class: 'rc-open', 'aria-label': '領収書を表示', onclick: () => Receipts.view(Store.st.rc.get(rid) || rc) }, Receipts.thumb(rc)),
         h('div', { class: 'rc-acts' },
           btn('再読み取り', { cls: 'sm', onclick: () => { ocrState.textContent = '読み取り中…'; touched.clear(); Receipts.onOcr(rid, applyOcr); Receipts.runOcr(rid); } }),
-          S.useClaudeOcr && Store.st.caps.sample ? btn('Claudeで読み取る', { cls: 'sm', icon: 'spark', onclick: () => { ocrState.textContent = 'Claudeで読み取り中…（画像をClaudeに送信します）'; Receipts.onOcr(rid, applyOcr); Receipts.runOcr(rid, true); } }) : null,
           btn('外す', { cls: 'sm', onclick: () => { t.receiptIds = t.receiptIds.filter(x => x !== rid); drawRc(); } }))));
     }
     rcPanel.appendChild(h('div', { class: 'rc-add' },

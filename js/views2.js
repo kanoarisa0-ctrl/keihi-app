@@ -225,17 +225,52 @@ App.views.export = root => {
       btn('取引CSV（全期間）', { icon: 'down', onclick: () => IO.saveCsv('取引_全期間.csv', IO.txRows([...txs].sort((a, b) => (a.date || '').localeCompare(b.date || '')))) }),
       btn('確定申告用Excel', { icon: 'down', onclick: () => IO.saveXlsx('確定申告用_' + y + '.xlsx', IO.taxWorkbook(+y)) }))));
     out.append(section('バックアップ', null,
-      h('p', { class: 'note', text: 'データはクラウドに保存されていますが、月に一度はバックアップファイルを手元に保存しておくと安心です。' }),
+      h('p', { class: 'note', text: 'データはこの端末のブラウザ内（IndexedDB）に保存されています。機種変更・誤削除・故障に備えて、定期的にバックアップファイルを保存してください。' }),
       h('div', { class: 'btn-row' },
-        btn('全データをバックアップ（JSON）', { icon: 'down', cls: 'primary', id: 'bk-json', onclick: () => IO.save('経費アプリ_バックアップ_' + today() + '.json', JSON.stringify(Store.exportAll())) }),
+        btn('全データをバックアップ（JSON・画像は含まない）', { icon: 'down', id: 'bk-json', onclick: () => IO.save('経費アプリ_バックアップ_' + today() + '.json', JSON.stringify(Store.exportAll())) }),
         btn('領収書画像（' + y + '年・ZIP）', { icon: 'down', id: 'bk-zip', onclick: () => IO.receiptsZip(y) }), btn('領収書画像（全期間・ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(null) }))));
+    out.append(section('暗号化バックアップ（推奨・領収書画像/PDFを含む）', null,
+      h('p', { class: 'note', text: '取引データと領収書の画像・PDFをすべて1つのファイルにまとめ、パスワードで暗号化します（AES-GCM）。他の端末やブラウザでそのまま復元できます。' }),
+      h('div', { class: 'btn-row' },
+        btn('暗号化バックアップを作成', { icon: 'down', cls: 'primary', id: 'bk-enc-make', onclick: async () => {
+          const pw = await passwordDialog('暗号化バックアップのパスワード', { confirm: true });
+          if (!pw) return;
+          const btnEl = $('#bk-enc-make'); if (btnEl) btnEl.disabled = true;
+          toast('バックアップを作成しています…（領収書 ' + Store.rcs().length + '件）');
+          try {
+            const bytes = await Store.exportEncryptedBackup(pw);
+            await Store.download('経費アプリ_暗号化バックアップ_' + today() + '.keihibackup', new Blob([bytes], { type: 'application/octet-stream' }));
+            toast('暗号化バックアップを保存しました', 'ok');
+          } catch (e) { console.error(e); toast('バックアップの作成に失敗しました（' + ((e && e.message) || '不明') + '）', 'err'); }
+          finally { if (btnEl) btnEl.disabled = false; }
+        } }))));
     const doRestore = async data => {
       const plan = Store.planRestore(data);
       if (!plan) { toast('このアプリのバックアップファイルではありません', 'err'); return; }
       if (!plan.add.length && !plan.update.length) { toast('復元するデータはありません（すべて最新です）'); return; }
       if (await confirmDlg('バックアップから復元しますか？', { detail: '追加 ' + plan.add.length + '件 / 新しい内容で更新 ' + plan.update.length + '件 / 変更なし ' + plan.skip + '件。現在のデータが削除されることはありません。', ok: '復元する' })) { Store.applyRestore(plan); toast('復元しました', 'ok'); }
     };
-    out.append(section('復元', null, h('div', { class: 'btn-row' }, btn('バックアップファイルから復元', { icon: 'up', id: 'bk-restore', onclick: async () => { const f = await pickFile('.json'); if (!f.length) return; try { await doRestore(JSON.parse(await f[0].text())); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); } } })),
+    const doEncRestore = async file => {
+      const pw = await passwordDialog('バックアップのパスワードを入力', { confirm: false, hint: 'バックアップ作成時に設定したパスワードを入力してください。' });
+      if (!pw) return;
+      toast('復元の準備をしています…');
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const prepared = await Store.planEncryptedRestore(bytes, pw);
+        const { plan, imageFiles } = prepared;
+        if (!plan.add.length && !plan.update.length && !imageFiles.length) { toast('復元するデータはありません（すべて最新です）'); return; }
+        if (await confirmDlg('暗号化バックアップから復元しますか？', { detail: '取引・データ: 追加 ' + plan.add.length + '件 / 更新 ' + plan.update.length + '件・領収書画像 ' + imageFiles.length + '件。現在のデータが削除されることはありません。', ok: '復元する' })) {
+          const n = await Store.applyEncryptedRestore(prepared);
+          toast('復元しました（画像 ' + n + '件）', 'ok');
+        }
+      } catch (e) {
+        console.error(e);
+        toast(e && e.code === 'bad_password' ? 'パスワードが違うか、ファイルが壊れています' : 'ファイルを読み込めませんでした（' + ((e && e.message) || '不明') + '）', 'err');
+      }
+    };
+    out.append(section('復元', null, h('div', { class: 'btn-row' },
+      btn('暗号化バックアップから復元', { icon: 'up', cls: 'primary', id: 'bk-enc-restore', onclick: async () => { const f = await pickFile('.keihibackup'); if (!f.length) return; await doEncRestore(f[0]); } }),
+      btn('JSONバックアップから復元', { icon: 'up', id: 'bk-restore', onclick: async () => { const f = await pickFile('.json'); if (!f.length) return; try { await doRestore(JSON.parse(await f[0].text())); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); } } })),
       snaps.length ? h('details', { class: 'more' }, h('summary', { text: 'この端末の自動スナップショット（' + snaps.length + '日分）' }), h('p', { class: 'note', text: 'アプリを開いた日ごとに、この端末内へ自動保存された控えです（最大14日分）。' }),
         h('div', { class: 'tx-list' }, snaps.map(k => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: String(k).split(':').pop() })), h('button', { type: 'button', class: 'btn sm', text: 'この日の状態から復元', onclick: async () => doRestore(await Store.readSnapshot(k)) }))))) : null));
   };
@@ -335,15 +370,15 @@ App.views.config = root => {
   const out = h('div', { class: 'stack' });
   const refresh = async () => {
     const S = Store.st.settings, st = Store.st;
-    let usage = null; try { if (st.caps.assets) usage = (await st.caps.assets.list()).usage; } catch (e) { /* ignore */ }
+    let usage = null; try { if (navigator.storage && navigator.storage.estimate) usage = await navigator.storage.estimate(); } catch (e) { /* ignore */ }
+    const supaOn = typeof Auth !== 'undefined' && Auth.isSupabaseConnected && Auth.isSupabaseConnected();
     if (document.activeElement && out.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
     clear(out);
-    const failed = Store.failed();
-    out.append(section('同期の状態', null, h('div', { class: 'stats' },
-      stat('クラウド同期', st.synced ? (st.offline ? 'オフライン' : '同期済み') : '接続中…', { tone: st.synced && !st.offline ? 'ok' : 'warn' }), stat('未送信', Store.pendingCount() + '件'),
-      stat('取引', Store.txs().length + '件'), stat('領収書', Store.rcs().length + '件', { sub: usage ? '画像 ' + (usage.bytes / 1048576).toFixed(1) + 'MB / ' + Math.round(usage.maxBytes / 1048576) + 'MB' : '' })),
-      failed.length ? h('p', { class: 'note warn-note' }, failed.length + '件のデータを保存できませんでした。 ', h('button', { type: 'button', class: 'link', text: '再送信する', onclick: () => Store.retryFailed() })) : null,
-      !st.caps.assets ? h('p', { class: 'note warn-note', text: 'この表示環境では画像ストレージが使えないため、領収書は縮小してデータベースに保存されます（PDFは保存不可）。' }) : null));
+    out.append(section('保存状態', null, h('div', { class: 'stats' },
+      stat('保存先', 'この端末（オフライン）', { tone: 'ok' }),
+      stat('複数端末同期', supaOn ? (st.offline ? 'オフライン' : '有効') : '未設定', { tone: supaOn && !st.offline ? 'ok' : undefined }),
+      stat('取引', Store.txs().length + '件'), stat('領収書', Store.rcs().length + '件', { sub: usage && usage.usage != null ? 'この端末の使用量 ' + (usage.usage / 1048576).toFixed(1) + 'MB' : '' })),
+      h('p', { class: 'note', text: 'すべてのデータはこの端末のブラウザ内（IndexedDB）に保存され、オフラインでも読み書きできます。' + (supaOn ? '' : '「設定」で Supabase を設定すると、他の端末ともデータを同期できます。') })));
     out.append(section('カテゴリーなどのマスタ', null,
       listEditor('支出カテゴリー', S.expCats, [{ key: 'sport', label: '競技活動費', type: 'check' }], rows => { renameCats('exp', rows); Store.saveSettings({ expCats: rows.map(r => ({ name: r.name, sport: !!r.sport })) }); }),
       listEditor('収入カテゴリー', S.incCats, [{ key: 'cls', label: '所得の区分', options: INC_CLS }], rows => { renameCats('inc', rows); Store.saveSettings({ incCats: rows.map(r => ({ name: r.name, cls: r.cls || 'misc' })) }); }),
@@ -359,9 +394,18 @@ App.views.config = root => {
       h('p', { class: 'note', text: 'ルールは新しく登録する支援の初期値にだけ使われます。登録済みの支援の枚数・期限は変わりません。' })));
     const co = inp('cf-company', 'text', S.company || '', { placeholder: '例: ○○株式会社 人事部' });
     out.append(section('その他', null, field('所属企業名（精算メール文面に使用・任意）', co), btn('保存', { cls: 'sm', onclick: () => { Store.saveSettings({ company: co.value.trim() }); toast('保存しました', 'ok'); } }),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'cf-claude', checked: !!S.useClaudeOcr, disabled: !st.caps.sample, onchange: e => { Store.saveSettings({ useClaudeOcr: e.target.checked }); } }), h('span', { text: '領収書の「Claudeで読み取る」ボタンを表示する' })),
-      h('p', { class: 'note', text: '通常の読み取りは端末内で行われ、画像は外部に送信されません。この設定をONにしても自動送信はされず、ボタンを押した領収書の画像だけがClaudeに送られます（ご利用中のClaudeプランの使用量を消費します）。' + (st.caps.sample ? '' : ' ※この表示環境では利用できません。') })));
-    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + ' / データ形式 v' + SCHEMA_VERSION + '。データは本人のClaudeアカウントでのみ読み書きできる領域に保存されています。' })));
+      h('p', { class: 'note', text: '領収書の読み取り（OCR）は常に端末内で行われ、画像が外部に送信されることはありません。' })));
+    out.append(section('複数端末での同期（任意・Supabase）', null,
+      h('p', { class: 'note', text: 'Supabase（無料枠あり）のプロジェクトを作成し、URLと匿名キーを設定すると、iPhoneとMacなど複数端末でデータを同期できます。設定しない場合もアプリは通常どおりこの端末単体で利用できます。' }),
+      h('div', { class: 'btn-row' }, btn(supaOn ? 'Supabase設定を変更' : 'Supabaseを設定する', { cls: 'sm', onclick: async () => {
+        const url = prompt('Supabase Project URL（例: https://xxxx.supabase.co）', localStorage.getItem('sb_url') || '');
+        if (url == null) return;
+        const key = prompt('Supabase anon key', localStorage.getItem('sb_key') || '');
+        if (key == null) return;
+        if (url.trim() && key.trim()) { Auth.setConfig(url.trim(), key.trim()); toast('保存しました。ページを再読み込みして同期を開始します', 'ok'); setTimeout(() => location.reload(), 1200); }
+      } }),
+      supaOn ? btn('同期を無効にする', { cls: 'sm danger-text', onclick: () => { Auth.clearConfig(); toast('設定を削除しました。再読み込みします'); setTimeout(() => location.reload(), 800); } }) : null)));
+    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' })));
   };
   root.append(out);
   return refresh;

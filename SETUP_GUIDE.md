@@ -43,19 +43,21 @@ git push -u origin main
 
 ## ステップ 3: GitHub Pages を有効化（3分）
 
+このリポジトリには `.github/workflows/deploy.yml`（GitHub Actions によるビルド・公開）が
+あらかじめ含まれています。**「Deploy from a branch」ではなく「GitHub Actions」を選んでください。**
+
 ### iPhone Safari で実施:
 
 1. GitHub リポジトリを開く（`https://github.com/YOUR_USERNAME/keihi-app`）
 2. **Settings** タブをタップ
 3. 左メニュー "Pages" をタップ
 4. **Build and deployment**:
-   - Source: `Deploy from a branch` を選択
-   - Branch: `main` / folder: `/` を選択
-5. **Save** をクリック
+   - Source: **`GitHub Actions`** を選択（「Deploy from a branch」は選ばない）
+5. `main` ブランチに push 済みであれば、Actions タブで自動的にワークフローが実行されます
 
-**完了後**（3-5分待機後）:
-- ページが表示されます: `https://YOUR_USERNAME.github.io/keihi-app`
-- 緑のチェックマーク ✓ が表示されたら準備完了
+**完了後**（数分待機後）:
+- ページが表示されます: `https://YOUR_USERNAME.github.io/keihi-app/`
+- リポジトリの "Actions" タブで緑のチェックマーク ✓ が表示されたら準備完了
 
 ---
 

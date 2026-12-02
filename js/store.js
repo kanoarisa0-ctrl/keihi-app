@@ -1,142 +1,72 @@
-/* store.js — データ保存・同期層
-   保存先: Claude Artifact の db（本人だけが読める data/users/<本人ID>/ 配下）と assets（領収書画像）。
-   書き込みは必ず「送信待ちキュー」を経由し、通信できない間は端末に一時保存して回復後に送信する。 */
+/* store.js — データ保存層
+   保存先: この端末の IndexedDB（js/db.js）。ネットワークや特定の実行環境に一切依存しない。
+   Supabase が設定されている場合のみ、sync.js が背後で複数端末同期を行う（任意機能）。 */
 'use strict';
 const Store = (() => {
   const st = {
-    status: 'loading',   // loading | ready | nohost | nodb | noid
-    synced: false, slow: false, offline: false, error: null,
-    uid: null, isOwner: true, caps: { db: null, assets: null, downloads: null, sample: null },
+    status: 'loading',   // loading | ready | error
+    synced: true, slow: false, offline: typeof navigator !== 'undefined' && 'onLine' in navigator ? !navigator.onLine : false, error: null,
+    uid: 'local', isOwner: true,
     tx: new Map(), rc: new Map(), misc: new Map(), settings: structuredClone(DEFAULT_SETTINGS),
   };
-  const raw = {};          // コレクション名 -> Map(id -> サーバー上のドキュメント)
-  let outbox = [];         // {c, id, op:'set'|'del', data, err}
-  let inflight = null, flushing = false, base = null, txCache = null;
-  const subs = new Set();
-  const FIRST_YY = 26;
-  const yyNow = () => +String(new Date().getFullYear()).slice(2);
-
+  let txCache = null;
+  const subs = new Set();       // 画面更新の購読者
+  const writeSubs = new Set();  // 書き込みの購読者（sync.js が利用: Supabase への反映用）
   let notifyT = null;
-  /* 連続した変更は40msごとにまとめて画面へ通知（大量書き込み中も表示が止まらないよう、タイマーは延長しない） */
-  const notify = () => { txCache = null; if (notifyT) return; notifyT = setTimeout(() => { notifyT = null; txCache = null; subs.forEach(f => { try { f(); } catch (e) { console.error(e); } }); }, 40); };
+  const notify = () => { txCache = null; if (notifyT) return; notifyT = setTimeout(() => { notifyT = null; subs.forEach(f => { try { f(); } catch (e) { console.error(e); } }); }, 40); };
   function onChange(f) { subs.add(f); return () => subs.delete(f); }
+  function onWrite(f) { writeSubs.add(f); return () => writeSubs.delete(f); }
 
-  /* ---- コレクションの振り分け：ID先頭の年(yy)で年ごとに分割し、1コレクションを小さく保つ ---- */
-  function collOf(kind, id) {
-    if (kind === 'misc') return 'misc';
-    const m = /^[a-z]+(\d\d)_/.exec(id);
-    return kind + '_' + (m ? m[1] : FIRST_YY);
-  }
-  const kindOf = c => c === 'misc' ? 'misc' : c.split('_')[0];
-
-  function withTimeout(p, ms) {
-    return new Promise((res, rej) => {
-      const t = setTimeout(() => rej({ code: 'timeout', message: 'timeout' }), ms);
-      p.then(v => { clearTimeout(t); res(v); }, e => { clearTimeout(t); rej(e); });
-    });
-  }
-
-  /* ---- 送信待ちキュー ---- */
-  const obKey = () => 'kh_outbox_' + st.uid;
-  function loadOutbox() { try { outbox = JSON.parse(localStorage.getItem(obKey()) || '[]'); } catch (e) { outbox = []; } }
-  function saveOutbox() { try { localStorage.setItem(obKey(), JSON.stringify(outbox)); } catch (e) { st.error = '端末の一時保存領域がいっぱいです。通信できる場所でアプリを開いたままにしてください。'; } }
-  function enqueue(c, id, op, data) {
-    outbox = outbox.filter(o => o === inflight || !(o.c === c && o.id === id));
-    outbox.push({ c, id, op, data });
-    saveOutbox(); rebuild(kindOf(c)); notify(); flush();
-  }
-  async function flush() {
-    if (flushing || !base) return;
-    flushing = true;
-    const before = outbox.length + ':' + st.offline + ':' + st.error;
-    try {
-      for (;;) {
-        const op = outbox.find(o => !o.err);
-        if (!op) break;
-        inflight = op;
-        try {
-          const ref = base.collection(op.c).doc(op.id);
-          await withTimeout(op.op === 'del' ? ref.delete() : ref.set(op.data), 20000);
-          st.offline = false;
-        } catch (e) {
-          const code = e && e.code;
-          if (code === 'invalid_argument' || code === 'quota_exceeded' || code === 'transform_error') {
-            op.err = code;
-            st.error = code === 'quota_exceeded' ? '保存容量の上限に達しました。不要なデータを整理してください。' : '保存できないデータがありました（' + op.id + '）。';
-            inflight = null; saveOutbox(); continue;
-          }
-          st.offline = true; inflight = null; break;   // 通信不良。キューに残して後で再送
-        }
-        const i = outbox.indexOf(op); if (i >= 0) outbox.splice(i, 1);
-        inflight = null; saveOutbox();
-      }
-    } finally { flushing = false; if (before !== outbox.length + ':' + st.offline + ':' + st.error) notify(); }
-    flushBlobs();
-  }
-  const pendingCount = () => outbox.filter(o => !o.err).length;
-
-  /* ---- サーバー状態 + 送信待ち を合成して画面用の Map を作る ---- */
-  function rebuild(kind) {
-    const m = new Map();
-    for (const c in raw) if (kindOf(c) === kind) for (const [id, d] of raw[c]) m.set(id, d);
-    for (const o of outbox) if (kindOf(o.c) === kind && !o.err) { if (o.op === 'del') m.delete(o.id); else m.set(o.id, o.data); }
-    if (kind === 'tx') st.tx = m; else if (kind === 'rc') st.rc = m;
-    else if (kind === 'misc') {
-      st.misc = m;
-      const s = m.get('settings');
-      st.settings = Object.assign(structuredClone(DEFAULT_SETTINGS), s || {});
-      st.settings.ticket = Object.assign({}, DEFAULT_SETTINGS.ticket, (s && s.ticket) || {});
-    }
-  }
-
-  /* ---- 起動 ---- */
+  /* ---- 起動: IndexedDB を開いて全データをメモリへ読み込む。ネットワーク・外部環境は一切不要 ---- */
   async function init() {
-    if (!window.claude || !window.claude.use) { st.status = 'nohost'; notify(); return; }
-    const get = n => window.claude.use(n).catch(() => null);
-    const [db, user, assets, downloads, sample] = await Promise.all(['db', 'user', 'assets', 'downloads', 'sample'].map(get));
-    st.caps = { db, assets, downloads, sample };
-    if (!db || !user) { st.status = 'nodb'; notify(); return; }
-    let id = null;
-    try { id = await user.id(); st.isOwner = (await user.isOwner()) !== false; } catch (e) { /* ignore */ }
-    if (!id) { st.status = 'noid'; notify(); return; }
-    st.uid = id;
-    base = db.doc('data/users/' + id + '/main');
-    loadOutbox();
-    const names = ['misc'];
-    for (let y = FIRST_YY; y <= yyNow() + 1; y++) names.push('tx_' + y, 'rc_' + y);
-    let waiting = names.length, confirmed = new Set();
-    const slowTimer = setTimeout(() => { if (!st.synced) { st.slow = true; st.status = 'ready'; notify(); } }, 10000);
-    for (const c of names) {
-      raw[c] = new Map();
-      base.collection(c).onSnapshot(snap => {
-        const m = new Map();
-        for (const d of snap.docs) m.set(d.id, d.data());
-        raw[c] = m; rebuild(kindOf(c));
-        if (!confirmed.has(c)) { confirmed.add(c); waiting--; }
-        if (waiting <= 0 && !st.synced) { st.synced = true; st.slow = false; st.status = 'ready'; clearTimeout(slowTimer); dailySnapshot(); }
-        notify();
-      }, err => {
-        st.error = 'データの読み込みに失敗しました（' + ((err && err.code) || 'unknown') + '）。ページを開き直してください。';
-        if (!confirmed.has(c)) { confirmed.add(c); waiting--; }
-        if (waiting <= 0) { st.status = 'ready'; clearTimeout(slowTimer); }
-        notify();
-      });
+    try {
+      await DB.init();
+      try {
+        const a = (typeof Auth !== 'undefined' && await Auth.init()) || null;
+        st.uid = (a && a.userId) || (typeof Auth !== 'undefined' && Auth.getUserId()) || 'local';
+      } catch (e) { st.uid = 'local'; }
+      const [txs, rcs, misc] = await Promise.all([DB.getAll('tx'), DB.getAll('rc'), DB.getAll('misc')]);
+      for (const d of txs) st.tx.set(d.id, d);
+      for (const d of rcs) st.rc.set(d.id, d);
+      for (const d of misc) st.misc.set(d.id, d);
+      const s = st.misc.get('settings');
+      if (s) { st.settings = Object.assign(structuredClone(DEFAULT_SETTINGS), s); st.settings.ticket = Object.assign({}, DEFAULT_SETTINGS.ticket, s.ticket || {}); }
+      st.status = 'ready';
+      notify();
+      window.addEventListener('online', () => { st.offline = false; notify(); if (typeof Sync !== 'undefined') Sync.flushQueue(window.supabaseClient, st.uid).catch(() => {}); });
+      window.addEventListener('offline', () => { st.offline = true; notify(); });
+      dailySnapshot();
+      // Supabase 同期は任意。設定されていて、かつオンラインの場合のみ裏で試みる（失敗してもローカル動作には影響しない）
+      if (typeof Auth !== 'undefined' && typeof Sync !== 'undefined') {
+        Auth.connectSupabaseIfConfigured && Auth.connectSupabaseIfConfigured().then(client => {
+          if (client) Sync.init(client, st.uid).catch(e => console.warn('[Store] Supabase 同期を開始できませんでした（ローカル動作には影響しません）', e));
+        }).catch(() => {});
+      }
+    } catch (e) {
+      console.error('[Store] 初期化エラー', e);
+      st.status = 'error';
+      st.error = 'この端末でデータベースを開けませんでした（プライベートブラウズモードでは利用できない場合があります）。';
+      notify();
     }
-    ['tx', 'rc', 'misc'].forEach(rebuild);
-    window.addEventListener('online', flush);
-    setInterval(flush, 20000);
-    flush();
   }
 
-  /* ---- 読み書きAPI ---- */
+  /* ---- 読み書きAPI（即座にメモリへ反映し、非同期で IndexedDB へ永続化） ---- */
   function put(kind, obj) {
     const o = Object.assign({}, obj);
     if (!o.created) o.created = nowIso();
     o.updated = nowIso();
-    enqueue(collOf(kind, o.id), o.id, 'set', o);
+    st[kind].set(o.id, o);
+    notify();
+    DB.put(kind, o).catch(e => { console.error('[Store] 保存失敗', kind, o.id, e); st.error = 'この端末への保存に失敗しました（' + o.id + '）。'; notify(); });
+    writeSubs.forEach(f => { try { f(kind, o, false); } catch (e) { console.error(e); } });
     return o;
   }
-  function hardDelete(kind, id) { enqueue(collOf(kind, id), id, 'del'); }
+  function hardDelete(kind, id) {
+    st[kind].delete(id);
+    notify();
+    DB.delete(kind, id).catch(e => console.error('[Store] 削除失敗', kind, id, e));
+    writeSubs.forEach(f => { try { f(kind, { id }, true); } catch (e) { console.error(e); } });
+  }
   function trash(kind, id) { const o = st[kind].get(id); if (o) put(kind, Object.assign({}, o, { del: nowIso() })); }
   function restore(kind, id) { const o = st[kind].get(id); if (o) { const c = Object.assign({}, o); delete c.del; put(kind, c); } }
   function txs() { if (!txCache) txCache = [...st.tx.values()].filter(t => !t.del); return txCache; }
@@ -152,90 +82,116 @@ const Store = (() => {
     put('misc', cur);
   }
 
-  /* ---- IndexedDB（未送信の画像・日次スナップショット） ---- */
-  let idbP = null;
-  function idb() {
-    if (!idbP) idbP = new Promise((res, rej) => {
-      const r = indexedDB.open('kh_local', 1);
-      r.onupgradeneeded = () => { r.result.createObjectStore('blobs'); r.result.createObjectStore('snaps'); };
-      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
-    });
-    return idbP;
-  }
-  async function idbOp(store, mode, fn) {
-    const d = await idb();
-    return new Promise((res, rej) => { const t = d.transaction(store, mode); const q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); });
-  }
-  const bkey = id => st.uid + ':' + id;
-
-  /* ---- 領収書画像 ---- */
-  const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
-  /* 戻り値を領収書ドキュメントにマージする: {assetId} | {inline:true} | {pendingBlob:true} */
+  /* ---- 領収書画像・PDF（IndexedDB に実体を保存。サイズ上限は実質ブラウザのストレージ上限のみ） ---- */
   async function saveImage(rcId, blob) {
-    const assets = st.caps.assets;
-    if (assets) {
-      try { const r = await withTimeout(assets.upload(blob, { type: blob.type }), 60000); return { assetId: r.id, mime: blob.type }; }
-      catch (e) {
-        if (e && (e.code === 'too_large' || e.code === 'unsupported_type')) throw e;
-        try { await idbOp('blobs', 'readwrite', s => s.put(blob, bkey(rcId))); return { pendingBlob: true, mime: blob.type }; }
-        catch (e2) { throw e; }
-      }
+    let toSave = blob;
+    if (/^image\//.test(blob.type) && blob.size > 6 * 1024 * 1024) {
+      try { toSave = await Img.compress(blob, 2200, 0.82); } catch (e) { /* 圧縮できなければ原本のまま保存 */ }
     }
-    // assets が使えない表示環境: 小さく圧縮して db に直接保存（256KB上限のため画像のみ）
-    if (!/^image\//.test(blob.type)) throw { code: 'no_assets', message: 'この表示環境ではPDFを保存できません' };
-    let small = blob;
-    for (const [dim, q] of [[1100, 0.6], [900, 0.5], [700, 0.45]]) { small = await Img.compress(blob, dim, q); if (small.size < 170000) break; }
-    if (small.size >= 185000) throw { code: 'too_large', message: '画像が大きすぎます' };
-    put('im', { id: 'i' + rcId.slice(1), data: await b64(small) });
-    return { inline: true, mime: 'image/jpeg' };
+    await DB.put('images', { id: rcId, blob: toSave, mime: blob.type, size: toSave.size });
+    return { mime: blob.type };
   }
-  async function flushBlobs() {
-    const assets = st.caps.assets; if (!assets || st.offline) return;
-    for (const r of st.rc.values()) {
-      if (!r.pendingBlob || r.del) continue;
-      try {
-        const blob = await idbOp('blobs', 'readonly', s => s.get(bkey(r.id)));
-        if (!blob) continue;
-        const up = await withTimeout(assets.upload(blob, { type: blob.type }), 60000);
-        const cur = Object.assign({}, st.rc.get(r.id), { assetId: up.id }); delete cur.pendingBlob;
-        put('rc', cur);
-        await idbOp('blobs', 'readwrite', s => s.delete(bkey(r.id)));
-      } catch (e) { return; }
-    }
+  async function imageBlob(rc) {
+    try { const rec = await DB.get('images', rc.id); return rec ? rec.blob : null; }
+    catch (e) { return null; }
   }
   const urlCache = new Map();
   async function imageUrl(rc) {
-    if (rc.assetId) return '/_blob/' + rc.assetId;
     if (urlCache.has(rc.id)) return urlCache.get(rc.id);
-    let url = null;
-    if (rc.inline) {
-      const iid = 'i' + rc.id.slice(1), c = collOf('im', iid);
-      const pend = outbox.find(o => o.c === c && o.id === iid && o.op === 'set');
-      if (pend) url = pend.data.data;
-      else { const s = await base.collection(c).doc(iid).get(); url = s.exists ? s.data().data : null; }
-    } else if (rc.pendingBlob) {
-      const blob = await idbOp('blobs', 'readonly', s => s.get(bkey(rc.id)));
-      if (blob) url = URL.createObjectURL(blob);
-    }
-    if (url) urlCache.set(rc.id, url);
+    const blob = await imageBlob(rc);
+    if (!blob) return null;
+    const url = URL.createObjectURL(blob);
+    urlCache.set(rc.id, url);
     return url;
   }
-  async function imageBlob(rc) {
-    const url = await imageUrl(rc); if (!url) return null;
-    const r = await fetch(url); if (!r.ok) return null; return r.blob();
-  }
   async function deleteImage(rc) {
-    if (rc.assetId && st.caps.assets) { try { await st.caps.assets.delete(rc.assetId); } catch (e) { /* 残っても害はない */ } }
-    if (rc.inline) hardDelete('im', 'i' + rc.id.slice(1));
-    if (rc.pendingBlob) { try { await idbOp('blobs', 'readwrite', s => s.delete(bkey(rc.id))); } catch (e) { /* ignore */ } }
+    const u = urlCache.get(rc.id); if (u) { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } urlCache.delete(rc.id); }
+    try { await DB.delete('images', rc.id); } catch (e) { /* ignore */ }
   }
 
-  /* ---- バックアップ ---- */
+  /* ---- バックアップ（通常のJSON） ---- */
   function exportAll() {
     return {
       app: 'keihi', version: APP_VERSION, schema: SCHEMA_VERSION, exported: nowIso(),
-      tx: [...st.tx.values()], rc: [...st.rc.values()], misc: [...st.misc.values()],
+      tx: [...st.tx.values()], rc: [...st.rc.values()], misc: [...st.misc.values()], settings: st.settings,
     };
+  }
+  /* ---- 暗号化（AES-GCM + PBKDF2 100,000回）。バイト列を暗号化・復号する基本関数 ---- */
+  async function encryptBytes(bytes, password) {
+    const encoder = new TextEncoder();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+    const keyBits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, keyMaterial, 256);
+    const key = await crypto.subtle.importKey('raw', keyBits, 'AES-GCM', false, ['encrypt']);
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes);
+    const result = new Uint8Array(4 + salt.length + iv.length + ciphertext.byteLength);
+    result.set(encoder.encode('KHB1'), 0); // マジックナンバー（形式確認用）
+    result.set(salt, 4);
+    result.set(iv, 4 + salt.length);
+    result.set(new Uint8Array(ciphertext), 4 + salt.length + iv.length);
+    return result;
+  }
+  async function decryptBytes(encryptedData, password) {
+    const bytes = encryptedData instanceof Uint8Array ? encryptedData : new Uint8Array(encryptedData);
+    const decoder = new TextDecoder();
+    const hasMagic = decoder.decode(bytes.slice(0, 4)) === 'KHB1';
+    const off = hasMagic ? 4 : 0;
+    const salt = bytes.slice(off, off + 16);
+    const iv = bytes.slice(off + 16, off + 28);
+    const ciphertext = bytes.slice(off + 28);
+    const encoder = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+    const keyBits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, keyMaterial, 256);
+    const key = await crypto.subtle.importKey('raw', keyBits, 'AES-GCM', false, ['decrypt']);
+    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+    return new Uint8Array(plaintext);
+  }
+  /* 旧形式互換（JSONのみを暗号化。画像は含まない） */
+  async function encryptBackup(data, password) { return encryptBytes(new TextEncoder().encode(JSON.stringify(data)), password); }
+  async function decryptBackup(encryptedData, password) { return JSON.parse(new TextDecoder().decode(await decryptBytes(encryptedData, password))); }
+
+  /* ---- 暗号化バックアップ（領収書画像・PDFを含む、ZIP + AES-GCM） ---- */
+  async function exportEncryptedBackup(password, onProgress) {
+    const zip = new JSZip();
+    zip.file('data.json', JSON.stringify(exportAll()));
+    const imgFolder = zip.folder('images');
+    const list = rcs();
+    let n = 0;
+    for (const rc of list) {
+      const blob = await imageBlob(rc);
+      if (blob) imgFolder.file(rc.id + ((rc.mime || '').includes('pdf') ? '.pdf' : '.jpg'), blob);
+      n++; if (onProgress) onProgress(n, list.length);
+    }
+    const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+    const zipBytes = new Uint8Array(await zipBlob.arrayBuffer());
+    return encryptBytes(zipBytes, password);
+  }
+  /* 復元プラン: {plan, imagesZip} を返す。適用は confirm 後に applyRestore + 画像展開 で行う */
+  async function planEncryptedRestore(encryptedBytes, password) {
+    let zipBytes;
+    try { zipBytes = await decryptBytes(encryptedBytes, password); }
+    catch (e) { throw { code: 'bad_password', message: 'パスワードが違うか、ファイルが壊れています' }; }
+    const zip = await JSZip.loadAsync(zipBytes);
+    const dataFile = zip.file('data.json');
+    if (!dataFile) throw { code: 'bad_format', message: 'バックアップファイルの形式が正しくありません' };
+    const data = JSON.parse(await dataFile.async('string'));
+    const plan = planRestore(data);
+    if (!plan) throw { code: 'bad_app', message: 'このアプリのバックアップファイルではありません' };
+    const imageFiles = Object.keys(zip.files).filter(p => p.startsWith('images/') && !zip.files[p].dir);
+    return { plan, zip, imageFiles };
+  }
+  async function applyEncryptedRestore({ plan, zip, imageFiles }) {
+    applyRestore(plan);
+    let n = 0;
+    for (const path of imageFiles) {
+      const id = path.replace(/^images\//, '').replace(/\.(jpg|pdf)$/i, '');
+      const mime = /\.pdf$/i.test(path) ? 'application/pdf' : 'image/jpeg';
+      const blob = await zip.files[path].async('blob');
+      await DB.put('images', { id, blob: blob.type ? blob : new Blob([blob], { type: mime }), mime, size: blob.size });
+      n++;
+    }
+    return n;
   }
   /* 復元は「追加・新しい方を採用」のみ。既存データを消すことはない */
   function planRestore(data) {
@@ -251,32 +207,53 @@ const Store = (() => {
     return plan;
   }
   function applyRestore(plan) {
-    for (const [k, d] of [...plan.add, ...plan.update]) enqueue(collOf(k, d.id), d.id, 'set', d);
+    for (const [k, d] of [...plan.add, ...plan.update]) put(k, d);
   }
   async function dailySnapshot() {
     try {
       const day = today(), key = st.uid + ':' + day;
       if (!st.tx.size && !st.misc.size) return;
-      await idbOp('snaps', 'readwrite', s => s.put(JSON.stringify(exportAll()), key));
-      const keys = await idbOp('snaps', 'readonly', s => s.getAllKeys());
+      await DB.put('snaps', { id: key, data: JSON.stringify(exportAll()) });
+      const keys = await DB.getAllKeys('snaps');
       const mine = keys.filter(k => String(k).startsWith(st.uid + ':')).sort();
-      for (const k of mine.slice(0, Math.max(0, mine.length - 14))) await idbOp('snaps', 'readwrite', s => s.delete(k));
+      for (const k of mine.slice(0, Math.max(0, mine.length - 14))) await DB.delete('snaps', k);
     } catch (e) { /* 端末内スナップショットは補助機能 */ }
   }
   async function listSnapshots() {
-    try { const keys = await idbOp('snaps', 'readonly', s => s.getAllKeys()); return keys.filter(k => String(k).startsWith(st.uid + ':')).sort().reverse(); }
+    try { const keys = await DB.getAllKeys('snaps'); return keys.filter(k => String(k).startsWith(st.uid + ':')).sort().reverse(); }
     catch (e) { return []; }
   }
-  async function readSnapshot(key) { return JSON.parse(await idbOp('snaps', 'readonly', s => s.get(key))); }
+  async function readSnapshot(key) { const r = await DB.get('snaps', key); return r ? JSON.parse(r.data) : null; }
 
-  /* ---- ファイル保存 ---- */
+  /* ---- ファイル保存（通常のブラウザのダウンロード機能） ---- */
+  function guessMime(filename) {
+    const ext = (String(filename).split('.').pop() || '').toLowerCase();
+    return { json: 'application/json', csv: 'text/csv;charset=utf-8', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', zip: 'application/zip', keihibackup: 'application/octet-stream' }[ext] || 'application/octet-stream';
+  }
   async function download(filename, data) {
-    const dl = st.caps.downloads;
-    if (!dl) throw { code: 'unavailable', message: 'この表示環境ではファイルを保存できません' };
-    return dl.save({ filename, data });
+    const blob = data instanceof Blob ? data : new Blob([data], { type: guessMime(filename) });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return { status: 'saved' };
   }
 
-  return { st, init, onChange, put, hardDelete, trash, restore, txs, rcs, all, trashed, saveSettings, saveImage, imageUrl, imageBlob, deleteImage, exportAll, planRestore, applyRestore, listSnapshots, readSnapshot, download, pendingCount, flush, failed: () => outbox.filter(o => o.err), retryFailed() { outbox.forEach(o => delete o.err); st.error = null; saveOutbox(); flush(); } };
+  /* ---- Supabase 同期（任意）用の軽量インターフェース。常に no-op でも動作する ---- */
+  function pendingCount() { return 0; }
+  function failed() { return []; }
+  function retryFailed() { if (typeof Sync !== 'undefined') Sync.flushQueue(window.supabaseClient, st.uid).catch(() => {}); }
+  function flush() { /* IndexedDB への保存は put() 時点で即実行されるため何もしない（互換用） */ }
+
+  return {
+    st, init, onChange, onWrite, put, hardDelete, trash, restore, txs, rcs, all, trashed, saveSettings,
+    saveImage, imageUrl, imageBlob, deleteImage,
+    exportAll, encryptBackup, decryptBackup, encryptBytes, decryptBytes,
+    exportEncryptedBackup, planEncryptedRestore, applyEncryptedRestore,
+    planRestore, applyRestore, listSnapshots, readSnapshot, download,
+    pendingCount, flush, failed, retryFailed,
+  };
 })();
 
 /* ---- 画像ユーティリティ ---- */

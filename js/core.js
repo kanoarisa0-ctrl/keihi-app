@@ -101,7 +101,6 @@ const DEFAULT_SETTINGS = {
   projTypes: ['個人レッスン', '出張指導', 'フェンシングキャンプ', 'ベテラン向け練習会', '応援プロジェクト', 'スポンサー活動', 'その他'],
   scopes: ['個人', 'TEAM TOHOKU PROJECT', 'MFJ'],   // 管理区分。「個人」以外は個人収支に含めない
   ticket: { unitPrice: 10000, perUnit: 1, bonusEvery: 0, bonusTickets: 0, expiryMonths: 0 },
-  useClaudeOcr: false,  // true のときだけ「Claudeで読み取る」ボタンを表示
   company: '',          // 所属企業名（精算メール文面用。任意）
 };
 const BURDENS = [

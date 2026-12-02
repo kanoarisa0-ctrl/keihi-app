@@ -48,9 +48,9 @@ function boot() {
   Store.onChange(() => {
     const st = Store.st, splash = $('#splash');
     if (st.status === 'loading') return;
-    if (st.status !== 'ready') {
-      const msg = { nohost: 'このページはClaudeのアーティファクトとして開いたときにだけ動作します。', nodb: 'データ保存機能を利用できません。claude.ai にログインした状態で、このアーティファクトを開き直してください。', noid: 'ログイン情報を確認できません。claude.ai にログインしてから開き直してください。' }[st.status];
-      clear(splash).append(h('p', { class: 'splash-t', text: '開けませんでした' }), h('p', { class: 'splash-s', text: msg }));
+    if (st.status === 'error') {
+      clear(splash).append(h('p', { class: 'splash-t', text: '開けませんでした' }), h('p', { class: 'splash-s', text: st.error || '不明なエラーが発生しました。ページを再読み込みしてください。' }),
+        h('button', { type: 'button', class: 'btn primary', text: '再読み込み', onclick: () => location.reload() }));
       return;
     }
     if (!shellReady) { buildShell(); splash.hidden = true; $('#app').hidden = false; route(true); }

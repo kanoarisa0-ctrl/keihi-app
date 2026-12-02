@@ -69,6 +69,33 @@ function confirmDlg(message, opts) {
   });
 }
 
+/* パスワード入力ダイアログ。confirm:true なら確認入力欄も表示し、一致しないと進めない */
+function passwordDialog(title, opts) {
+  opts = opts || {};
+  return new Promise(res => {
+    let done = false;
+    const fin = v => { if (done) return; done = true; api.close(); res(v); };
+    const p1 = inp('pwd-1', 'password', '', { autocomplete: 'new-password', placeholder: 'パスワード' });
+    const p2 = opts.confirm ? inp('pwd-2', 'password', '', { autocomplete: 'new-password', placeholder: 'パスワード（確認）' }) : null;
+    const errEl = h('p', { class: 'note warn-note', hidden: true });
+    const body = h('div', { class: 'form' },
+      h('p', { class: 'note', text: opts.hint || 'このパスワードを忘れると復元できません。安全な場所に控えてください。' }),
+      field('パスワード（8文字以上）', p1), p2 ? field('パスワード（確認）', p2) : null, errEl);
+    const submit = () => {
+      if ((p1.value || '').length < 8) { errEl.textContent = 'パスワードは8文字以上にしてください'; errEl.hidden = false; return; }
+      if (p2 && p1.value !== p2.value) { errEl.textContent = 'パスワードが一致しません'; errEl.hidden = false; return; }
+      fin(p1.value);
+    };
+    const footer = h('div', { class: 'btn-row' },
+      h('button', { type: 'button', class: 'btn', text: 'キャンセル', onclick: () => fin(null) }),
+      h('button', { type: 'button', class: 'btn primary', text: 'OK', onclick: submit }));
+    const api = Sheet.open({ title, body, footer, onClose: () => fin(null) });
+    setTimeout(() => p1.focus(), 50);
+    p1.addEventListener('keydown', e => { if (e.key === 'Enter' && !p2) submit(); });
+    if (p2) p2.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+  });
+}
+
 /* ---- フォーム部品 ---- */
 function field(label, control, hint) {
   return h('label', { class: 'field' }, h('span', { class: 'field-label', text: label }), control, hint ? h('span', { class: 'field-hint', text: hint }) : null);
