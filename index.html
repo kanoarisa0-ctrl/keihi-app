@@ -318,6 +318,12 @@ button.stat:hover{border-color:var(--line-2)}
   .hero-v{font-size:2.25rem}
   #view>.hero-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 }
+/* ---- backup ---- */
+.bk-status{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg)}
+.bk-status .bk-remind{margin-bottom:4px}
+.bk-row{display:flex;justify-content:space-between;gap:12px;font-size:.875rem}
+.bk-l{color:var(--ink2);flex:none} .bk-v{text-align:right;font-weight:600;color:var(--ink)}
+.bk-progress{font-weight:700;font-size:1rem;color:var(--ink)}
   </style>
 </head>
 <body>
@@ -363,6 +369,7 @@ button.stat:hover{border-color:var(--line-2)}
   <script src="./js/views2.js"></script>
   <script src="./js/io.js"></script>
   <script src="./js/ai.js"></script>
+  <script src="./js/backup.js"></script>
   <script src="./js/main.js"></script>
 
   <!-- Service Worker登録（オフライン対応・更新管理。アプリ本体の起動には影響しない） -->

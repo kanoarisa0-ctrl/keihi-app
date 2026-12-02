@@ -247,4 +247,61 @@ t('マニフェスト: ホーム画面のアプリを継続利用できる（sta
   assert.ok(refs.some(r => /apple-touch-icon/.test(html) && /icon-180\.png$/.test(r)));
   for (const r of refs) assert.ok(fs.existsSync(path.join(root, r)), 'アイコンが無い: ' + r);
 });
+const Backup = require('../js/backup.js');
+t('バックアップ: 画像をサイズ・枚数の上限でファイルに分け、1ファイル目にデータ分の容量を見込む', () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({ id: 'r' + i, size: 100 }));
+  const p = Backup.planParts(items, { maxBytes: 350, maxImages: 3, firstReserve: 120 });
+  assert.deepStrictEqual(p.map(x => x.length), [2, 3, 3, 2]); // 1ファイル目は 120 + 200 で満杯
+  assert.deepStrictEqual(p.flat().map(x => x.id), items.map(x => x.id)); // 漏れ・重複なし
+  assert.deepStrictEqual(Backup.planParts([], { maxBytes: 10, maxImages: 2, firstReserve: 50 }), [[]]); // 画像なしでもデータのファイルは作る
+  const big = Backup.planParts([{ id: 'a', size: 5 }, { id: 'b', size: 999 }, { id: 'c', size: 5 }], { maxBytes: 100, maxImages: 80 });
+  assert.deepStrictEqual(big.map(x => x.map(y => y.id)), [['a'], ['b'], ['c']]); // 上限超えの1枚は単独
+  // データだけで上限を超える場合も画像は2ファイル目以降へ
+  assert.deepStrictEqual(Backup.planParts([{ id: 'a', size: 5 }], { maxBytes: 100, maxImages: 80, firstReserve: 200 }).map(x => x.length), [0, 1]);
+  assert.strictEqual(Backup.fileName(new Date(2026, 11, 2, 9, 5), 3, 12), 'MYFINANCE_backup_20261202_0905_part03-of-12.keihibackup');
+});
+t('バックアップ: 復元の統合は id ごとに updated の新しい方を採用し、何度復元しても重複しない', () => {
+  const local = { tx: new Map([['a', { id: 'a', updated: '2026-02-01' }], ['b', { id: 'b', updated: '2026-03-01' }]]), rc: new Map(), misc: new Map() };
+  const data = { app: 'keihi', tx: [{ id: 'a', updated: '2026-01-01' }, { id: 'b', updated: '2026-04-01' }, { id: 'c', updated: '2026-01-01', del: '2026-01-02' }, { foo: 1 }], rc: [{ id: 'r1', updated: '2026-01-01' }], misc: [] };
+  const get = (k, id) => local[k].get(id);
+  const p = Backup.planRecords(data, get);
+  assert.deepStrictEqual(p.add.map(x => x[1].id), ['c', 'r1']); // ごみ箱のデータも復元対象
+  assert.deepStrictEqual(p.update.map(x => x[1].id), ['b']);
+  assert.strictEqual(p.skip, 1); assert.strictEqual(p.bad, 1);
+  for (const [k, d] of [...p.add, ...p.update]) local[k].set(d.id, d);
+  const p2 = Backup.planRecords(data, get);
+  assert.strictEqual(p2.add.length + p2.update.length, 0);
+  assert.strictEqual(Backup.planRecords({ app: 'other' }, get), null);
+});
+t('バックアップ: 端末の設定から秘密情報（ログイン情報・トークン）を除き、ファイルの組み合わせを検査する', () => {
+  const out = Backup.sanitizeLocal({ kh_ai_cfg: JSON.stringify({ mode: 'api', proxyUrl: 'https://x', session: { token: 'SECRET' }, apiToken: 'T' }), kh_last: '{"method":"cash"}', sb_key: 'k', kh_ocrspace_key: 'k2' });
+  assert.deepStrictEqual(JSON.parse(out.kh_ai_cfg), { mode: 'api', proxyUrl: 'https://x' });
+  assert.ok(!('sb_key' in out) && !('kh_ocrspace_key' in out));
+  assert.ok(!JSON.stringify(out).includes('SECRET'));
+  const c = Backup.checkParts([{ backupId: 'x', index: 1, total: 4 }, { backupId: 'x', index: 3, total: 4 }, { backupId: 'x', index: 3, total: 4 }]);
+  assert.deepStrictEqual(c.missing, [2, 4]); assert.deepStrictEqual(c.present, [1, 3]); assert.deepStrictEqual(c.dup, [3]);
+  assert.strictEqual(Backup.checkParts([{ backupId: 'x', index: 1, total: 1 }, { backupId: 'y', index: 1, total: 1 }]).error, 'mixed');
+  assert.strictEqual(Backup.extFor('image/png'), 'png'); assert.strictEqual(Backup.extFor('application/pdf'), 'pdf');
+  assert.strictEqual(Backup.sniffMime(Uint8Array.from([0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10, 0, 0, 0, 13])), 'image/png');
+  assert.strictEqual(Backup.sniffMime(Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34, 0, 0, 0, 0])), 'application/pdf');
+});
+t('バックアップ状況: 未実施→必要、直後→不要、14日超→必要、30件超の変更→必要、通知は3日に1回', () => {
+  const now = Date.parse('2026-12-02T12:00:00Z');
+  const rec = n => Array.from({ length: n }, (_, i) => ['tx', { id: 't' + i, updated: '2026-12-01T00:00:00Z' }]);
+  assert.strictEqual(Backup.computeStatus(null, [], now).needed, false); // データが無ければ不要
+  const s0 = Backup.computeStatus(null, rec(3), now);
+  assert.strictEqual(s0.needed, true); assert.strictEqual(s0.lastAt, null); assert.strictEqual(s0.ageDays, null); assert.strictEqual(s0.itemsSinceBackup, 3); assert.ok(/一度も/.test(s0.reason));
+  const s1 = Backup.computeStatus('2026-12-02T00:00:00Z', rec(40).concat([['misc', { id: 'settings', updated: '2026-12-02T01:00:00Z' }]]), now);
+  assert.deepStrictEqual([s1.needed, s1.ageDays, s1.itemsSinceBackup, s1.reason], [false, 0, 0, '']);
+  const s2 = Backup.computeStatus('2026-11-10T00:00:00Z', rec(2), now);
+  assert.strictEqual(s2.needed, true); assert.strictEqual(s2.ageDays, 22); assert.ok(/22日/.test(s2.reason));
+  const many = rec(31).map(([k, r]) => [k, Object.assign({}, r, { updated: '2026-12-02T06:00:00Z' })]);
+  const s3 = Backup.computeStatus('2026-12-01T00:00:00Z', many, now);
+  assert.strictEqual(s3.needed, true); assert.strictEqual(s3.itemsSinceBackup, 31); assert.strictEqual(s3.changes.tx, 31);
+  assert.strictEqual(Backup.computeStatus('2026-12-01T00:00:00Z', many.slice(0, 30), now).needed, false);
+  assert.strictEqual(Backup.shouldRemindAt(s3, null, now), true);
+  assert.strictEqual(Backup.shouldRemindAt(s3, '2026-11-30T13:00:00Z', now), false);
+  assert.strictEqual(Backup.shouldRemindAt(s3, '2026-11-29T11:00:00Z', now), true);
+  assert.strictEqual(Backup.shouldRemindAt(s1, null, now), false);
+});
 console.log('\n' + n + ' unit tests passed');
