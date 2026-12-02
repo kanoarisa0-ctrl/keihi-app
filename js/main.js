@@ -33,7 +33,10 @@ function drawBanner() {
     sync.textContent = st.offline ? 'オフライン' : '同期済み';
   }
   if (window.__updateReady) b.append(h('div', { class: 'banner info', id: 'update-banner' }, h('span', { text: '新しいバージョンがあります（保存データはそのまま引き継がれます）' }),
-    h('button', { type: 'button', class: 'link', id: 'update-now', text: '今すぐ更新', onclick: () => { if (typeof window.__updateReady === 'function') window.__updateReady(); else location.reload(); } })));
+    h('button', { type: 'button', class: 'link', id: 'update-now', text: '今すぐ更新', onclick: () => {
+      const go = () => { if (typeof window.__updateReady === 'function') window.__updateReady(); else location.reload(); };
+      if (typeof Backup !== 'undefined' && Backup.beforeUpdate) Backup.beforeUpdate(go); else go();
+    } })));
   if (typeof AI !== 'undefined') { try { AI.banners().forEach(x => b.append(x)); } catch (e) { console.warn('[AI] banner', e); } }
   if (st.error) b.append(h('div', { class: 'banner err' }, h('span', { text: st.error }), h('button', { type: 'button', class: 'link', text: '閉じる', onclick: () => { st.error = null; drawBanner(); } })));
 }

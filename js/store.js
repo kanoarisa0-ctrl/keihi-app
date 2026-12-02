@@ -61,6 +61,16 @@ const Store = (() => {
     const o = Object.assign({}, obj);
     if (!o.created) o.created = nowIso();
     o.updated = nowIso();
+    return write(kind, o);
+  }
+  /* 作成・更新日時をそのまま保つ保存（バックアップからの復元・将来の同期用。updated を今に変えると、古い内容が新しい扱いになるため） */
+  function putRaw(kind, obj) {
+    const o = Object.assign({}, obj);
+    if (!o.created) o.created = o.updated || nowIso();
+    if (!o.updated) o.updated = o.created;
+    return write(kind, o);
+  }
+  function write(kind, o) {
     st[kind].set(o.id, o);
     if (kind === 'misc' && o.id === 'settings') applySettings(o); // 復元・取り込みで設定が書き換わった場合も画面側に反映
     notify();
@@ -131,6 +141,7 @@ const Store = (() => {
     urlCache.set(rc.id, url);
     return url;
   }
+  function dropImageUrl(id) { const u = urlCache.get(id); if (u) { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } urlCache.delete(id); } }
   async function deleteImage(rc) {
     const u = urlCache.get(rc.id); if (u) { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } urlCache.delete(rc.id); }
     try { await DB.delete('images', rc.id); } catch (e) { /* ignore */ }
@@ -212,16 +223,21 @@ const Store = (() => {
     applyRestore(plan);
     let n = 0;
     for (const path of imageFiles) {
-      const id = path.replace(/^images\//, '').replace(/\.(jpg|pdf)$/i, '');
-      const mime = /\.pdf$/i.test(path) ? 'application/pdf' : 'image/jpeg';
-      const blob = await zip.files[path].async('blob');
-      await DB.put('images', { id, blob: blob.type ? blob : new Blob([blob], { type: mime }), mime, size: blob.size });
+      const id = path.replace(/^images\//, '').replace(/\.[a-z0-9]+$/i, '');
+      const bytes = await zip.files[path].async('uint8array');
+      const cur = await DB.get('images', id).catch(() => null);
+      if (cur && cur.blob && cur.blob.size === bytes.length) continue; // 同じ画像を重複して書かない
+      // 旧形式は PDF 以外がすべて .jpg 名のため、中身から実際の形式を判定する
+      const mime = (typeof Backup !== 'undefined' && Backup.sniffMime(bytes)) || (/\.pdf$/i.test(path) ? 'application/pdf' : 'image/jpeg');
+      await DB.put('images', { id, blob: new Blob([bytes], { type: mime }), mime, size: bytes.length });
+      dropImageUrl(id);
       n++;
     }
     return n;
   }
   /* 復元は「追加・新しい方を採用」のみ。既存データを消すことはない */
   function planRestore(data) {
+    if (typeof Backup !== 'undefined') return Backup.planRecords(data, (k, id) => st[k].get(id));
     const plan = { add: [], update: [], skip: 0, bad: 0 };
     if (!data || data.app !== 'keihi') return null;
     for (const k of ['tx', 'rc', 'misc']) for (const d of (data[k] || [])) {
@@ -234,7 +250,7 @@ const Store = (() => {
     return plan;
   }
   function applyRestore(plan) {
-    for (const [k, d] of [...plan.add, ...plan.update]) put(k, d);
+    for (const [k, d] of [...plan.add, ...plan.update]) putRaw(k, d);
   }
   async function dailySnapshot() {
     try {
@@ -274,8 +290,8 @@ const Store = (() => {
   function flush() { /* IndexedDB への保存は put() 時点で即実行されるため何もしない（互換用） */ }
 
   return {
-    st, init, onChange, onWrite, put, written, hardDelete, trash, restore, txs, rcs, all, trashed, saveSettings,
-    saveImage, imageUrl, imageBlob, deleteImage,
+    st, init, onChange, onWrite, put, putRaw, written, hardDelete, trash, restore, txs, rcs, all, trashed, saveSettings,
+    saveImage, imageUrl, imageBlob, deleteImage, dropImageUrl,
     exportAll, encryptBackup, decryptBackup, encryptBytes, decryptBytes,
     exportEncryptedBackup, planEncryptedRestore, applyEncryptedRestore,
     planRestore, applyRestore, listSnapshots, readSnapshot, download,

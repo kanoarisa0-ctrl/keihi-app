@@ -69,8 +69,8 @@ async function importSupCsv() {
   if (!(await confirmDlg('支援者データを取り込みますか？', { detail: '新規 ' + add + '件 / 更新 ' + upd + '件 / スキップ ' + skip + '件', ok: '取り込む' }))) return;
   plan.forEach(d => Store.put('misc', d)); toast('取り込みました', 'ok');
 }
-function pickFile(accept) {
-  return new Promise(res => { const i = h('input', { type: 'file', accept, style: { display: 'none' } }); i.addEventListener('change', () => { res([...i.files]); i.remove(); }); i.addEventListener('cancel', () => { setTimeout(() => { if (!i.files.length) { res([]); i.remove(); } }, 400); }); document.body.appendChild(i); i.click(); });
+function pickFile(accept, multiple) {
+  return new Promise(res => { const i = h('input', { type: 'file', accept, multiple: !!multiple, style: { display: 'none' } }); i.addEventListener('change', () => { res([...i.files]); i.remove(); }); i.addEventListener('cancel', () => { setTimeout(() => { if (!i.files.length) { res([]); i.remove(); } }, 400); }); document.body.appendChild(i); i.click(); });
 }
 App.views.tickets = root => {
   const out = h('div', { class: 'stack' });
@@ -230,19 +230,12 @@ App.views.export = root => {
         btn('全データをバックアップ（JSON・画像は含まない）', { icon: 'down', id: 'bk-json', onclick: () => IO.save('経費アプリ_バックアップ_' + today() + '.json', JSON.stringify(Store.exportAll())) }),
         btn('領収書画像（' + y + '年・ZIP）', { icon: 'down', id: 'bk-zip', onclick: () => IO.receiptsZip(y) }), btn('領収書画像（全期間・ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(null) }))));
     out.append(section('暗号化バックアップ（推奨・領収書画像/PDFを含む）', null,
-      h('p', { class: 'note', text: '取引データと領収書の画像・PDFをすべて1つのファイルにまとめ、パスワードで暗号化します（AES-GCM）。他の端末やブラウザでそのまま復元できます。' }),
+      Backup.statusCard(),
+      h('p', { class: 'note', text: '取引データと領収書の画像・PDF（ごみ箱の分も含む）をパスワードで暗号化して保存します（AES-GCM）。画像が多い場合は複数のファイルに分かれます。他の端末やブラウザでそのまま復元できます。' }),
       h('div', { class: 'btn-row' },
         btn('暗号化バックアップを作成', { icon: 'down', cls: 'primary', id: 'bk-enc-make', onclick: async () => {
-          const pw = await passwordDialog('暗号化バックアップのパスワード', { confirm: true });
-          if (!pw) return;
           const btnEl = $('#bk-enc-make'); if (btnEl) btnEl.disabled = true;
-          toast('バックアップを作成しています…（領収書 ' + Store.rcs().length + '件）');
-          try {
-            const bytes = await Store.exportEncryptedBackup(pw);
-            await Store.download('経費アプリ_暗号化バックアップ_' + today() + '.keihibackup', new Blob([bytes], { type: 'application/octet-stream' }));
-            toast('暗号化バックアップを保存しました', 'ok');
-          } catch (e) { console.error(e); toast('バックアップの作成に失敗しました（' + ((e && e.message) || '不明') + '）', 'err'); }
-          finally { if (btnEl) btnEl.disabled = false; }
+          try { await Backup.runCreateUI(); } finally { if (btnEl) btnEl.disabled = false; refresh(); }
         } }))));
     const doRestore = async data => {
       const plan = Store.planRestore(data);
@@ -250,26 +243,8 @@ App.views.export = root => {
       if (!plan.add.length && !plan.update.length) { toast('復元するデータはありません（すべて最新です）'); return; }
       if (await confirmDlg('バックアップから復元しますか？', { detail: '追加 ' + plan.add.length + '件 / 新しい内容で更新 ' + plan.update.length + '件 / 変更なし ' + plan.skip + '件。現在のデータが削除されることはありません。', ok: '復元する' })) { Store.applyRestore(plan); toast('復元しました', 'ok'); }
     };
-    const doEncRestore = async file => {
-      const pw = await passwordDialog('バックアップのパスワードを入力', { confirm: false, hint: 'バックアップ作成時に設定したパスワードを入力してください。' });
-      if (!pw) return;
-      toast('復元の準備をしています…');
-      try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const prepared = await Store.planEncryptedRestore(bytes, pw);
-        const { plan, imageFiles } = prepared;
-        if (!plan.add.length && !plan.update.length && !imageFiles.length) { toast('復元するデータはありません（すべて最新です）'); return; }
-        if (await confirmDlg('暗号化バックアップから復元しますか？', { detail: '取引・データ: 追加 ' + plan.add.length + '件 / 更新 ' + plan.update.length + '件・領収書画像 ' + imageFiles.length + '件。現在のデータが削除されることはありません。', ok: '復元する' })) {
-          const n = await Store.applyEncryptedRestore(prepared);
-          toast('復元しました（画像 ' + n + '件）', 'ok');
-        }
-      } catch (e) {
-        console.error(e);
-        toast(e && e.code === 'bad_password' ? 'パスワードが違うか、ファイルが壊れています' : 'ファイルを読み込めませんでした（' + ((e && e.message) || '不明') + '）', 'err');
-      }
-    };
     out.append(section('復元', null, h('div', { class: 'btn-row' },
-      btn('暗号化バックアップから復元', { icon: 'up', cls: 'primary', id: 'bk-enc-restore', onclick: async () => { const f = await pickFile('.keihibackup'); if (!f.length) return; await doEncRestore(f[0]); } }),
+      btn('暗号化バックアップから復元', { icon: 'up', cls: 'primary', id: 'bk-enc-restore', onclick: async () => { const f = await pickFile('.keihibackup', true); if (!f.length) return; await Backup.runRestoreUI(f); } }),
       btn('JSONバックアップから復元', { icon: 'up', id: 'bk-restore', onclick: async () => { const f = await pickFile('.json'); if (!f.length) return; try { await doRestore(JSON.parse(await f[0].text())); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); } } })),
       snaps.length ? h('details', { class: 'more' }, h('summary', { text: 'この端末の自動スナップショット（' + snaps.length + '日分）' }), h('p', { class: 'note', text: 'アプリを開いた日ごとに、この端末内へ自動保存された控えです（最大14日分）。' }),
         h('div', { class: 'tx-list' }, snaps.map(k => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: String(k).split(':').pop() })), h('button', { type: 'button', class: 'btn sm', text: 'この日の状態から復元', onclick: async () => doRestore(await Store.readSnapshot(k)) }))))) : null));
