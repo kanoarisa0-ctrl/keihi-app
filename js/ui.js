@@ -122,6 +122,45 @@ function seg(id, options, value, onChange) {
   draw(); el.set = v => { el.value = v; draw(); };
   return el;
 }
+/* タップ選択式のボタングリッド（プルダウンの代替）。よく使う項目を優先表示し、残りは「その他」展開で選べる。
+   選択中は seg() と同じ配色（濃いネイビー）。value が '' の場合はどのボタンも選択状態にならない。
+   options: [[value,label], ...]  opts: { priority:[value,...], headCount, extra:[htmlEl,...], onChange, noneLabel } */
+function pickGrid(id, options, value, opts) {
+  opts = opts || {};
+  let allOptions = options, priority = opts.priority || [], head = [], rest = [];
+  function recompute() {
+    const prioritySet = new Set(priority);
+    const byValue = new Map(allOptions.map(o => [o[0], o]));
+    const ordered = [...priority.map(v => byValue.get(v)).filter(Boolean), ...allOptions.filter(o => !prioritySet.has(o[0]))];
+    const headCount = opts.headCount || (priority.length || ordered.length);
+    head = ordered.slice(0, headCount); rest = ordered.slice(headCount);
+  }
+  recompute();
+  const el = h('div', { class: 'pick-grid', id, role: 'radiogroup' });
+  el.value = value == null ? '' : value;
+  let expanded = !!(el.value && rest.some(o => o[0] === el.value));
+  const mk = ([v, l]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(v === el.value),
+    class: 'pick-btn' + (v === el.value ? ' on' : ''), onclick: () => { el.value = v; draw(); if (opts.onChange) opts.onChange(v); } }, l);
+  function draw() {
+    clear(el);
+    if (opts.noneLabel) el.appendChild(mk(['', opts.noneLabel]));
+    head.forEach(o => el.appendChild(mk(o)));
+    if (opts.extra) opts.extra.forEach(b => el.appendChild(b));
+    if (rest.length) {
+      if (!expanded) el.appendChild(h('button', { type: 'button', class: 'pick-btn more', onclick: () => { expanded = true; draw(); } }, 'その他（' + rest.length + '）'));
+      else rest.forEach(o => el.appendChild(mk(o)));
+    }
+  }
+  draw();
+  el.set = v => { el.value = v; expanded = rest.some(o => o[0] === v); draw(); };
+  /* 新規作成したばかりの項目をその場で選べるようにする（optionsを差し替えて選択済み状態で再描画） */
+  el.addOption = (pair, selectIt) => {
+    allOptions = [pair, ...allOptions]; priority = [pair[0], ...priority]; recompute();
+    if (selectIt) { el.value = pair[0]; expanded = rest.some(o => o[0] === pair[0]); }
+    draw();
+  };
+  return el;
+}
 function datalist(id, values) {
   const d = h('datalist', { id });
   [...new Set(values.filter(Boolean))].slice(0, 200).forEach(v => d.appendChild(h('option', { value: v })));

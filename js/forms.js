@@ -59,7 +59,7 @@ const Receipts = {
       try {
         const blob = Receipts.blobs.get(id) || await Store.imageBlob(rc0);
         if (!blob) throw new Error('画像を取得できません');
-        const r = await Ocr.recognize(blob);
+        const r = await Ocr.recognizeBest(blob);
         patch = { ocr: { text: (r.text || '').slice(0, 3000), fields: r.fields, via: r.via, at: nowIso() }, ocrErr: null };
       } catch (e) {
         console.error('OCR', e);
@@ -117,44 +117,89 @@ const Receipts = {
   },
 };
 
+/* ---- 国名から通貨を推測する（遠征を選んだ時の通貨初期値に使う、あくまで提案で確定はしない） ---- */
+function guessCountryCurrency(country) {
+  const c = String(country || '').trim();
+  if (!c) return null;
+  const rules = [
+    [/香港|hong\s*kong/i, 'HKD'], [/台湾|taiwan/i, 'TWD'], [/中国|china/i, 'CNY'],
+    [/シンガポール|singapore/i, 'SGD'], [/韓国|korea/i, 'KRW'], [/タイ|thailand/i, 'THB'],
+    [/アメリカ|米国|usa|united states/i, 'USD'], [/イギリス|英国|^uk$|united kingdom/i, 'GBP'],
+    [/フランス|ドイツ|イタリア|スペイン|オランダ|ベルギー|オーストリア|ポルトガル|ギリシャ|france|germany|italy|spain/i, 'EUR'],
+    [/オーストラリア|australia/i, 'AUD'], [/カナダ|canada/i, 'CAD'], [/スイス|switzerland/i, 'CHF'],
+  ];
+  for (const [re, cur] of rules) if (re.test(c)) return cur;
+  return null;
+}
+/* 指定日時点で開催期間中の遠征を1件返す（複数ある場合は開始日が新しい方を優先） */
+function tripActiveOn(trips, date) {
+  const d = date || today();
+  const hit = trips.filter(tr => tr.start && tr.end && tr.start <= d && d <= tr.end);
+  return hit.sort((a, b) => (b.start || '').localeCompare(a.start || ''))[0] || null;
+}
+/* 利用頻度順に並べ替える（よく使う項目を先頭に出すため） */
+function byUsage(values, txs, keyFn, kindFilter) {
+  const cnt = new Map();
+  for (const t of txs) { if (kindFilter && t.kind !== kindFilter) continue; const k = keyFn(t); if (k) cnt.set(k, (cnt.get(k) || 0) + 1); }
+  return [...values].sort((a, b) => (cnt.get(b) || 0) - (cnt.get(a) || 0));
+}
+
 function txDefaults(kind) {
   const p = Prefs.get(), S = Store.st.settings;
-  if (kind === 'exp') return { kind, date: today(), cur: (p.cur && p.curAt && Date.now() - p.curAt < 86400000) ? p.cur : 'JPY', rate: 1, method: p.method || S.methods[0], burden: 'self', tax: 'review', taxRatio: 100, cat: '', receiptIds: [] };
+  if (kind === 'exp') return { kind, date: today(), cur: (p.cur && p.curAt && Date.now() - p.curAt < 86400000) ? p.cur : 'JPY', rate: 1, method: p.method || '', burden: 'self', tax: 'review', taxRatio: 100, cat: '', receiptIds: [] };
   return { kind, date: today(), cur: 'JPY', rate: 1, payStatus: 'unpaid', incType: 'cash', incCls: 'misc', tax: 'review', cat: '', receiptIds: [] };
 }
 
 function openTxForm(kind, existing, pre) {
   pre = pre || {};
   const S = Store.st.settings, isNew = !existing, isExp = kind === 'exp';
+  const fromReceipt = !!pre.fromReceipt;
   const t = Object.assign(txDefaults(kind), existing || {}, pre.values || {});
   t.receiptIds = [...(t.receiptIds || [])];
   if (isNew) t.id = uid('t');
   if (pre.fromReceipt && !t.receiptIds.includes(pre.fromReceipt.id)) t.receiptIds.push(pre.fromReceipt.id);
+  // 領収書撮影を起点にした新規登録では、OCRでまだ分かっていない日付・支払い方法を勝手に確定しない。
+  // 「撮影日をそのまま利用日にする」「前回の支払い方法を鵜呑みにする」ことを避けるため、ここでは空にしておく
+  if (isNew && fromReceipt) { t.date = ''; if (isExp) t.method = ''; }
+
   const touched = new Set();
   const txs = Store.txs();
-  const trips = Store.all('trip').sort((a, b) => (b.start || '').localeCompare(a.start || ''));
-  const projs = Store.all('proj');
+  const allTrips = Store.all('trip').sort((a, b) => (b.start || '').localeCompare(a.start || ''));
+  const allProjs = Store.all('proj');
   const cats = (isExp ? S.expCats : S.incCats).map(c => c.name);
+  const catPriority = byUsage(cats, txs, x => x.cat, kind);
+  const methodPriority = isExp ? byUsage(S.methods, txs, x => x.method, 'exp') : [];
+  const tripPriority = [...tripActiveOn(allTrips, today()) ? [tripActiveOn(allTrips, today()).id] : [], ...byUsage(allTrips.map(x => x.id), txs, x => x.tripId)];
+  const projPriority = byUsage(allProjs.map(x => x.id), txs, x => x.projId);
+
+  // 新規登録かつ未指定なら、今日時点で開催中の遠征を自動選択する（通貨の初期値にも反映する）
+  if (isNew && !t.tripId) {
+    const auto = tripActiveOn(allTrips, t.date || today());
+    if (auto) {
+      t.tripId = auto.id;
+      if (!fromReceipt) { const cur = guessCountryCurrency(auto.country); if (cur && S.currencies.includes(cur) && t.cur === 'JPY') t.cur = cur; }
+    }
+  }
 
   const fAmount = inp('f-amount', 'text', t.amount || '', { inputmode: 'decimal', placeholder: '0', class: 'inp amount-inp', 'aria-label': '金額' });
-  const fCur = sel('f-cur', S.currencies, t.cur, { 'aria-label': '通貨', class: 'inp cur-sel' });
   const fRate = inp('f-rate', 'text', t.cur !== 'JPY' ? (t.rate || '') : '', { inputmode: 'decimal', placeholder: '例 155.2' });
   const fJpy = inp('f-jpy', 'text', t.cur !== 'JPY' ? (t.jpy || '') : '', { inputmode: 'numeric' });
   const fBilled = inp('f-billed', 'text', t.billed || '', { inputmode: 'numeric', placeholder: '明細が届いたら入力' });
   const fDate = inp('f-date', 'date', t.date);
   const fPayee = inp('f-payee', 'text', t.payee || '', { list: 'dl-payee', placeholder: isExp ? '店舗名・支払先' : '支払元' });
-  const fCat = sel('f-cat', [['', '選択してください'], ...cats], t.cat || '');
   const fDesc = inp('f-desc', 'text', t.desc || '', { list: 'dl-desc' });
   const fMemo = h('textarea', { id: 'f-memo', class: 'inp', rows: 2 }); fMemo.value = t.memo || '';
-  const fTrip = sel('f-trip', [['', 'なし'], ...trips.map(x => [x.id, x.name])], t.tripId || '');
-  const fProj = sel('f-proj', [['', 'なし'], ...projs.map(x => [x.id, x.name + (x.scope && x.scope !== '個人' ? '〔' + x.scope + '〕' : '')])], t.projId || '');
-  const fTax = sel('f-tax', TAX, t.tax || 'review');
+  const fTax = pickGrid('f-tax', TAX, t.tax || 'review');
   const catHint = h('span', { class: 'field-hint', id: 'cat-hint' });
   const fxBox = h('div', { class: 'fx-box', hidden: t.cur === 'JPY' });
   const fxNote = h('p', { class: 'note', text: '為替レートはこの取引に保存され、後からレートが変わっても金額は変動しません。' });
+  const curLabel = h('span', { class: 'cur-label', text: t.cur });
+  const fCur = pickGrid('f-cur', S.currencies.map(c => [c, c]), t.cur, { priority: S.currencies, onChange: () => onCurChange() });
+  const fCat = pickGrid('f-cat', cats.map(c => [c, c]), t.cat || '', { priority: catPriority, headCount: 6, onChange: () => { touched.add('cat'); catHint.textContent = ''; if (!isExp) { const c = S.incCats.find(x => x.name === fCat.value); if (c && fCls) fCls.value = c.cls || 'misc'; } } });
 
   const amt = () => num(fAmount.value);
   function recalc(from) {
+    curLabel.textContent = fCur.value;
     const fx = fCur.value !== 'JPY';
     fxBox.hidden = !fx;
     if (!fx) return;
@@ -191,24 +236,22 @@ function openTxForm(kind, existing, pre) {
     if (result.provisional) { fxNote.textContent = '暫定レート（' + fmtDate(result.asOf) + '時点・オフラインのため最後に取得できた値）です。通信が回復すると自動で更新されます。'; fxNote.classList.add('warn-note'); }
     else { fxNote.textContent = fmtDate(date) + ' 時点のレートを自動取得しました（frankfurter.app）。カードの確定請求額が分かったら修正できます。'; fxNote.classList.remove('warn-note'); }
   }
-  fAmount.addEventListener('input', () => { touched.add('amount'); recalc(); });
-  fRate.addEventListener('input', () => { touched.add('rate'); recalc(); fxNote.classList.remove('warn-note'); });
-  fJpy.addEventListener('input', () => { touched.add('jpy'); recalc('jpy'); });
-  fCur.addEventListener('change', () => {
+  function onCurChange() {
     touched.add('cur');
-    // 通貨を切り替えたら、まだ手入力していないレート・円換算額は一旦クリアしてから取得し直す（前の通貨の値の混入防止）
     if (!touched.has('rate')) fRate.value = '';
     if (!touched.has('jpy')) fJpy.value = '';
     recalc();
     autoFetchRate();
-  });
+  }
+  fAmount.addEventListener('input', () => { touched.add('amount'); recalc(); });
+  fRate.addEventListener('input', () => { touched.add('rate'); recalc(); fxNote.classList.remove('warn-note'); });
+  fJpy.addEventListener('input', () => { touched.add('jpy'); recalc('jpy'); });
   fBilled.addEventListener('input', () => { if (fCur.value !== 'JPY' && num(fBilled.value) > 0 && amt() > 0) { touched.add('rate'); fRate.value = String(Math.round(num(fBilled.value) / amt() * 10000) / 10000); recalc(); fxNote.textContent = 'カードの確定請求額から為替レートを計算しました。'; fxNote.classList.remove('warn-note'); } });
-  fDate.addEventListener('input', () => { touched.add('date'); autoFetchRate(); });
-  fCat.addEventListener('change', () => { touched.add('cat'); catHint.textContent = ''; if (!isExp) { const c = S.incCats.find(x => x.name === fCat.value); if (c && fCls) fCls.value = c.cls || 'misc'; } });
+  fDate.addEventListener('input', () => { touched.add('date'); fDate.classList.remove('needs-review'); autoFetchRate(); applyTripForDate(); });
   function suggest(text) {
     if (touched.has('cat') || (!isNew && t.cat)) return;
     const s = Ocr.suggestCat(fPayee.value, text || '', txs, kind);
-    if (s && cats.includes(s.cat)) { fCat.value = s.cat; catHint.textContent = '候補（' + s.why + '）— 変更できます'; if (!isExp) { const c = S.incCats.find(x => x.name === s.cat); if (c && fCls) fCls.value = c.cls || 'misc'; } }
+    if (s && cats.includes(s.cat)) { fCat.set(s.cat); catHint.textContent = '候補（' + s.why + '）— 変更できます'; if (!isExp) { const c = S.incCats.find(x => x.name === s.cat); if (c && fCls) fCls.value = c.cls || 'misc'; } }
   }
   fPayee.addEventListener('input', () => { touched.add('payee'); fPayee.classList.remove('needs-review'); });
   fPayee.addEventListener('change', () => suggest());
@@ -218,12 +261,11 @@ function openTxForm(kind, existing, pre) {
   let fBurden, fMethod, fSettle, fSelf, fRatio, settleField, fSettleDate, fSettleAmt, settleExtra;
   let fDue, fPaid, fPayStatus, fType, fCls;
   if (isExp) {
-    fMethod = sel('f-method', S.methods, t.method);
-    fSettle = sel('f-settle', SETTLE, (t.settle && t.settle.status) || 'unfiled');
+    fMethod = pickGrid('f-method', S.methods.map(m => [m, m]), t.method || '', { priority: methodPriority, noneLabel: null });
     fSettleDate = inp('f-settle-date', 'date', (t.settle && t.settle.date) || '');
     fSettleAmt = inp('f-settle-amt', 'text', t.settle && t.settle.amount != null ? t.settle.amount : '', { inputmode: 'numeric', placeholder: '空欄なら支払額と同額' });
     settleExtra = h('div', { class: 'grid2', hidden: !(t.settle && t.settle.status === 'settled') }, field('精算日', fSettleDate), field('精算金額（円）', fSettleAmt));
-    fSettle.addEventListener('change', () => { settleExtra.hidden = fSettle.value !== 'settled'; if (fSettle.value === 'settled' && !fSettleDate.value) fSettleDate.value = today(); });
+    fSettle = pickGrid('f-settle', SETTLE, (t.settle && t.settle.status) || 'unfiled', { onChange: v => { settleExtra.hidden = v !== 'settled'; if (v === 'settled' && !fSettleDate.value) fSettleDate.value = today(); } });
     settleField = h('div', { hidden: !Calc.isAdv(t) }, field('精算状況', fSettle), settleExtra);
     fBurden = seg('f-burden', BURDENS.map(([v, l]) => [v, l.replace('その他団体への立替', '他団体立替').replace('会社への立替', '会社立替')]), t.burden, v => { settleField.hidden = !(v === 'adv_company' || v === 'adv_other'); });
     fSelf = inp('f-self', 'text', t.selfJpy != null ? t.selfJpy : '', { inputmode: 'numeric', placeholder: '自動計算' });
@@ -236,29 +278,51 @@ function openTxForm(kind, existing, pre) {
     fCls = sel('f-cls', INC_CLS, t.incCls || 'misc');
   }
 
+  /* 大会・遠征／プロジェクト（ボタン選択＋その場で新規作成） */
+  const tripAddBtn = h('button', { type: 'button', class: 'pick-btn add', onclick: () => openTripForm(null, tr => { fTrip.addOption([tr.id, tr.name], true); allTrips.unshift(tr); applyTripForDate(true); }) }, '＋ 新規遠征');
+  const fTrip = pickGrid('f-trip', allTrips.map(x => [x.id, x.name]), t.tripId || '', { priority: tripPriority, headCount: Math.max(3, tripPriority.filter(id => allTrips.find(x => x.id === id && x.start && x.end && x.start <= today() && today() <= x.end)).length || 3), noneLabel: 'なし', extra: [tripAddBtn], onChange: () => { touched.add('trip'); applyTripForDate(true); } });
+  function applyTripForDate(userPicked) {
+    const tr = allTrips.find(x => x.id === fTrip.value); if (!tr) return;
+    if (userPicked && !touched.has('cur')) {
+      const cur = guessCountryCurrency(tr.country);
+      if (cur && S.currencies.includes(cur) && cur !== fCur.value) { fCur.value = cur; fCur.set && fCur.set(cur); onCurChange(); }
+    }
+  }
+  const projAddBtn = h('button', { type: 'button', class: 'pick-btn add', onclick: () => openProjForm(null, p => { fProj.addOption([p.id, p.name + (p.scope && p.scope !== '個人' ? '〔' + p.scope + '〕' : '')], true); }) }, '＋ 新規プロジェクト');
+  const fProj = pickGrid('f-proj', allProjs.map(x => [x.id, x.name + (x.scope && x.scope !== '個人' ? '〔' + x.scope + '〕' : '')]), t.projId || '', { priority: projPriority, headCount: 3, noneLabel: 'なし', extra: [projAddBtn] });
+
   /* 領収書パネル */
   const rcPanel = h('div', { class: 'rc-panel' });
   const ocrState = h('p', { class: 'note', id: 'ocr-state' });
   function applyOcr(rc) {
-    const f = rc.ocr && rc.ocr.fields; if (!f) { if (rc.ocrErr) ocrState.textContent = '自動読み取りはできませんでした。画像は保存済みです。手入力してください。'; fDate.classList.add('needs-review'); fPayee.classList.add('needs-review'); return; }
+    const f = rc.ocr && rc.ocr.fields;
+    if (!f) { if (rc.ocrErr) ocrState.textContent = '自動読み取りはできませんでした（' + rc.ocrErr + '）。画像は保存済みです。手入力してください。'; fDate.classList.add('needs-review'); fPayee.classList.add('needs-review'); return; }
     const filled = [], unsure = [];
     if (f.amount != null && !touched.has('amount') && !amt()) { fAmount.value = String(f.amount); filled.push('金額'); }
-    if (f.cur && !touched.has('cur') && S.currencies.includes(f.cur) && fCur.value !== f.cur) { fCur.value = f.cur; recalc(); }
-    if (f.date && !touched.has('date')) { fDate.value = f.date; filled.push('日付'); fDate.classList.remove('needs-review'); }
-    else if (!touched.has('date')) { fDate.classList.add('needs-review'); unsure.push('日付'); }
+    if (f.cur && !touched.has('cur') && S.currencies.includes(f.cur) && fCur.value !== f.cur) { fCur.value = f.cur; fCur.set(f.cur); recalc(); }
+    if (f.date && !touched.has('date')) {
+      fDate.value = f.date; filled.push('日付'); fDate.classList.toggle('needs-review', f.dateConfident === false);
+      if (f.dateConfident === false) unsure.push('日付（月日のみ判読・年は推定）');
+      applyTripForDate();
+    } else if (!touched.has('date')) { fDate.classList.add('needs-review'); unsure.push('日付'); }
     if (!touched.has('payee') && !fPayee.value) {
       const corrected = Ocr.correctPayee(f.payee, txs);
       if (corrected && corrected.payee) {
         fPayee.value = corrected.payee; filled.push('支払先');
-        if (!corrected.confident) { fPayee.classList.add('needs-review'); unsure.push('支払先'); }
+        if (!corrected.confident || f.lowQuality) { fPayee.classList.add('needs-review'); unsure.push('支払先'); }
       } else if (f.payee) { fPayee.classList.add('needs-review'); unsure.push('支払先（読み取り結果が不確かです）'); }
+    }
+    if (isExp && f.method && !touched.has('method') && !fMethod.value) {
+      const map = { cash: '現金', card: 'クレジットカード', emoney: '電子決済' };
+      const label = map[f.method];
+      if (label && S.methods.includes(label)) { fMethod.value = label; fMethod.set(label); filled.push('支払い方法'); }
     }
     if (f.desc && !fDesc.value) fDesc.value = f.desc;
     recalc(); suggest(rc.ocr.text);
     if (f.cur && f.cur !== 'JPY') autoFetchRate();
     const extra = [f.tax != null ? '税額 ' + f.tax : '', f.number ? '番号 ' + f.number : '', f.regNo ? '登録番号 ' + f.regNo : ''].filter(Boolean).join(' / ');
     ocrState.textContent = (filled.length ? '読み取り結果を入力しました（' + filled.join('・') + '）。' : '読み取れた項目がありませんでした。手入力してください。') +
-      (unsure.length ? ' ⚠ ' + unsure.join('・') + ' は読み取りに自信がありません。必ず確認してください。' : '内容を確認してください。') + (extra ? ' ' + extra : '');
+      (unsure.length ? ' ⚠ ' + unsure.join('・') + ' は確認してください。' : '内容を確認してください。') + (f.lowQuality ? ' 画像が不鮮明なため、他の項目もあわせてご確認ください。' : '') + (extra ? ' ' + extra : '');
     if (f.number) { const d = Store.rcs().find(o => o.id !== rc.id && o.ocr && o.ocr.fields && o.ocr.fields.number === f.number && o.ocr.fields.amount === f.amount); if (d) ocrState.textContent += ' ※同じ領収書番号・金額の領収書が登録済みです。'; }
   }
   function drawRc() {
@@ -268,7 +332,7 @@ function openTxForm(kind, existing, pre) {
       rcPanel.appendChild(h('div', { class: 'rc-item' },
         h('button', { type: 'button', class: 'rc-open', 'aria-label': '領収書を表示', onclick: () => Receipts.view(Store.st.rc.get(rid) || rc) }, Receipts.thumb(rc)),
         h('div', { class: 'rc-acts' },
-          btn('再読み取り', { cls: 'sm', onclick: () => { ocrState.textContent = '読み取り中…'; touched.clear(); Receipts.onOcr(rid, applyOcr); Receipts.runOcr(rid); } }),
+          btn('再読み取り', { cls: 'sm', onclick: () => { ocrState.textContent = '読み取り中…'; touched.delete('date'); touched.delete('payee'); touched.delete('method'); Receipts.onOcr(rid, applyOcr); Receipts.runOcr(rid); } }),
           btn('外す', { cls: 'sm', onclick: () => { t.receiptIds = t.receiptIds.filter(x => x !== rid); drawRc(); } }))));
     }
     rcPanel.appendChild(h('div', { class: 'rc-add' },
@@ -295,36 +359,41 @@ function openTxForm(kind, existing, pre) {
   const body = h('form', { class: 'form', id: 'tx-form', onsubmit: e => { e.preventDefault(); save(); } },
     datalist('dl-payee', txs.filter(x => x.kind === kind).sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(x => x.payee)),
     datalist('dl-desc', txs.filter(x => x.kind === kind).map(x => x.desc)),
-    h('div', { class: 'amount-row' }, fAmount, fCur),
-    h('div', { class: 'fx-box-wrap' }, (fxBox.append(h('div', { class: 'grid2' }, field('為替レート（1' + '通貨あたり円）', fRate), field('日本円換算額', fJpy)), fxNote), fxBox)),
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: isExp ? '領収書' : '関連書類' }), rcPanel, ocrState),
+    h('div', { class: 'amount-row' }, fAmount, curLabel),
+    h('label', { class: 'field' }, h('span', { class: 'field-label', text: '通貨' }), fCur),
+    h('div', { class: 'fx-box-wrap' }, (fxBox.append(h('div', { class: 'grid2' }, field('為替レート（1通貨あたり円）', fRate), field('日本円換算額', fJpy)), fxNote), fxBox)),
     h('div', { class: 'grid-date-payee' }, field(isExp ? '利用日' : '発生日', fDate), field(isExp ? '支払先' : '支払元', fPayee)),
     h('label', { class: 'field' }, h('span', { class: 'field-label', text: 'カテゴリー' }), fCat, catHint),
     isExp ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: '負担区分' }), fBurden) : h('div', { class: 'field' }, h('span', { class: 'field-label', text: '入金状況' }), fPayStatus),
     isExp ? settleField : null,
-    h('div', { class: 'field' }, h('span', { class: 'field-label', text: isExp ? '領収書' : '関連書類' }), rcPanel, ocrState),
-    h('details', { class: 'more', open: !isNew && !pre.fromReceipt },
-      h('summary', { text: '詳細項目' }),
+    isExp ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: '支払い方法' }), fMethod) : null,
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: '大会・遠征' }), fTrip),
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'プロジェクト' }), fProj),
+    h('details', { class: 'more' },
+      h('summary', { text: '詳細設定（通常は開かなくて登録できます）' }),
       field('内容', fDesc),
-      isExp ? h('div', { class: 'grid2' }, field('支払い方法', fMethod), field('実際のカード請求額（円）', fBilled)) : h('div', { class: 'grid2' }, field('入金予定日', fDue), field('実際の入金日', fPaid)),
-      h('div', { class: 'grid2' }, field('大会・遠征', fTrip), field('プロジェクト', fProj)),
+      isExp ? field('実際のカード請求額（円）', fBilled) : h('div', { class: 'grid2' }, field('入金予定日', fDue), field('実際の入金日', fPaid)),
       isExp ? null : h('div', { class: 'field' }, h('span', { class: 'field-label', text: '収入の種類' }), fType),
       isExp ? null : field('所得の区分', fCls, '給与は副業収入・雑所得の集計に含めません'),
       isExp ? field('最終的な自己負担額（円）', fSelf, '空欄なら負担区分から自動計算。一部だけ補助が出た場合などに入力') : null,
-      h('div', { class: 'grid2' }, field('確定申告上の取り扱い', fTax, 'アプリは判断しません。ご自身で設定してください'), isExp ? field('経費算入割合（%）', fRatio, '家事按分する場合') : null),
+      h('div', { class: 'field' }, h('span', { class: 'field-label', text: '確定申告上の取り扱い' }), fTax, h('span', { class: 'field-hint', text: 'アプリは判断しません。ご自身で設定してください' })),
+      isExp ? field('経費算入割合（%）', fRatio, '家事按分する場合') : null,
       field('メモ', fMemo)));
 
   const saveBtn = h('button', { type: 'submit', form: 'tx-form', class: 'btn primary big', id: 'tx-save', text: isNew ? '保存' : '変更を保存' });
   const foot = [saveBtn];
+  if (isNew && isExp) foot.unshift(h('button', { type: 'button', class: 'btn big', id: 'tx-save-next', text: '保存して次を撮影', onclick: async () => { if (await save(true)) Receipts.capture(true); } }));
   if (!isNew) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', id: 'tx-delete', text: '削除', onclick: async () => {
     if (await confirmDlg('この取引を削除しますか？', { detail: 'ごみ箱に移動します。メニュー「ごみ箱」から元に戻せます。', ok: '削除', danger: true })) { Store.trash('tx', t.id); sheet.close(); toast('ごみ箱に移動しました'); }
   } }));
   const sheet = Sheet.open({ title: (isNew ? '新規' : '') + (isExp ? '支出' : '収入') + (isNew ? '' : 'の編集'), body, footer: foot });
   if (isNew && !pre.fromReceipt) setTimeout(() => fAmount.focus(), 50);
 
-  async function save() {
+  async function save(keepGoing) {
     const amount = amt();
-    if (!(amount > 0)) { toast('金額を入力してください', 'err'); fAmount.focus(); return; }
-    if (!fDate.value) { toast('日付を入力してください', 'err'); return; }
+    if (!(amount > 0)) { toast('金額を入力してください', 'err'); fAmount.focus(); return false; }
+    if (!fDate.value) { toast('利用日を入力してください', 'err'); return false; }
     const cur = fCur.value, fx = cur !== 'JPY';
     let rate = fx ? num(fRate.value) : 1, jpy = fx ? num(fJpy.value) : amount;
     if (fx && !(jpy > 0) && isExp && num(fBilled.value) > 0) { jpy = num(fBilled.value); rate = Math.round(jpy / amount * 10000) / 10000; }
@@ -344,7 +413,7 @@ function openTxForm(kind, existing, pre) {
         o.settle = Object.assign({}, prev, { status: fSettle.value });
         if (fSettle.value === 'settled') { o.settle.date = fSettleDate.value || today(); o.settle.amount = fSettleAmt.value.trim() === '' ? null : num(fSettleAmt.value); }
       } else o.settle = null;
-      Prefs.set({ method: o.method, cur, curAt: Date.now() });   // 外貨は24時間だけ次回の初期値にする（遠征中の連続入力用）
+      if (o.method) Prefs.set({ method: o.method, cur, curAt: Date.now() });   // 外貨は24時間だけ次回の初期値にする（遠征中の連続入力用）
     } else {
       o.dueDate = fDue.value || null; o.paidDate = fPaid.value || null; o.payStatus = fPayStatus.value; o.incType = fType.value; o.incCls = fCls.value;
       if (o.payStatus === 'paid' && !o.paidDate) o.paidDate = today();
@@ -352,7 +421,7 @@ function openTxForm(kind, existing, pre) {
     const dups = Calc.findDuplicates(o, Store.txs());
     if (dups.length && (isNew || existing.date !== o.date || existing.amount !== o.amount)) {
       const d = dups[0];
-      if (!(await confirmDlg('同じ日付・金額の取引がすでに登録されています。重複していませんか？', { detail: fmtDate(d.date) + ' ' + (d.payee || '') + ' ' + money(d.amount, d.cur), ok: 'このまま保存' }))) return;
+      if (!(await confirmDlg('同じ日付・金額の取引がすでに登録されています。重複していませんか？', { detail: fmtDate(d.date) + ' ' + (d.payee || '') + ' ' + money(d.amount, d.cur), ok: 'このまま保存' }))) return false;
     }
     Store.put('tx', o);
     for (const rid of t.receiptIds) { const rc = Store.st.rc.get(rid); if (rc && rc.txId !== o.id) Store.put('rc', Object.assign({}, rc, { txId: o.id, status: 'review' })); }
@@ -360,6 +429,7 @@ function openTxForm(kind, existing, pre) {
     if (fx && rate > 0 && S.rates[cur] !== rate) Store.saveSettings({ rates: Object.assign({}, S.rates, { [cur]: rate }) });
     sheet.close();
     toast((isNew ? '保存しました' : '変更を保存しました') + (rateMissing ? '（為替レート未確定。後で修正してください）' : ''), rateMissing ? 'warn' : 'ok');
+    return true;
   }
   return sheet;
 }

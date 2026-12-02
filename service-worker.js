@@ -53,7 +53,7 @@ self.addEventListener('fetch', e => {
 
   const urlObj = new URL(url);
   // Supabase API・為替レートAPI・認証情報付きリクエストはキャッシュしない（独自のフォールバックを別途持つため）
-  const isApi = urlObj.hostname.includes('supabase') || urlObj.hostname.includes('frankfurter.app') || urlObj.pathname.startsWith('/api');
+  const isApi = urlObj.hostname.includes('supabase') || urlObj.hostname.includes('frankfurter.app') || urlObj.hostname.includes('ocr.space') || urlObj.pathname.startsWith('/api');
   const isVendor = url.includes('/vendor/') || url.includes('vendor%2F');
   const isLanguage = LANGUAGE_DATA.some(p => url.endsWith(p) || url.includes(p.replace(/^\.\//,'')));
 

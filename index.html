@@ -99,13 +99,18 @@ textarea.inp{resize:vertical}
 .grid-date-payee{display:grid;grid-template-columns:minmax(128px,auto) 1fr;gap:10px;min-width:0}
 .grid-date-payee .field{min-width:0}
 .inp.needs-review{border-color:var(--neg);background:var(--err-bg)}
-.amount-row{display:grid;grid-template-columns:1fr 104px;gap:8px}
+.amount-row{display:grid;grid-template-columns:1fr 64px;gap:8px}
 .amount-inp{font-size:1.75rem;font-weight:700;min-height:60px;font-variant-numeric:tabular-nums}
-.cur-sel{min-height:60px;font-weight:600}
+.cur-label{min-height:60px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.0625rem;color:var(--ink2);background:var(--surface);border-radius:var(--r)}
 .fx-box{background:var(--surface);border-radius:var(--r);padding:12px;display:flex;flex-direction:column;gap:8px}
 .seg{display:flex;flex-wrap:wrap;gap:6px}
 .seg button{min-height:42px;padding:6px 14px;border-radius:99px;border:1px solid var(--line);font-size:.875rem;font-weight:600;color:var(--ink2);background:var(--bg)}
 .seg button.on{background:var(--btn-bg);color:var(--btn-fg);border-color:var(--btn-bg)}
+.pick-grid{display:flex;flex-wrap:wrap;gap:8px}
+.pick-btn{min-height:44px;padding:9px 16px;border-radius:10px;border:1px solid var(--line);font-size:.9375rem;font-weight:600;color:var(--ink2);background:var(--bg);touch-action:manipulation}
+.pick-btn.on{background:var(--btn-bg);color:var(--btn-fg);border-color:var(--btn-bg)}
+.pick-btn.more{color:var(--accent);border-style:dashed}
+.pick-btn.add{color:var(--accent);border-style:dashed}
 .check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:.9375rem}
 .check input,.chk{width:22px;height:22px;accent-color:var(--accent);flex:none}
 .check.sm{font-size:.8125rem;white-space:nowrap;min-height:36px}
@@ -246,7 +251,8 @@ button.stat{border:1px solid transparent} button.stat:hover{border-color:var(--l
 .sheet-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:calc(env(safe-area-inset-top,0px) + 8px) max(8px,env(safe-area-inset-right,0px)) 8px max(16px,env(safe-area-inset-left,0px));border-bottom:1px solid var(--line)}
 .sheet-head h2{font-size:1.125rem}
 .sheet-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:16px max(16px,env(safe-area-inset-right,0px)) 24px max(16px,env(safe-area-inset-left,0px))}
-.sheet-foot{display:flex;gap:10px;align-items:center;padding:10px max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 12px) max(16px,env(safe-area-inset-left,0px));border-top:1px solid var(--line);background:var(--bg)}
+.sheet-foot{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 12px) max(16px,env(safe-area-inset-left,0px));border-top:1px solid var(--line);background:var(--bg)}
+.sheet-foot .btn.big{flex:1 1 150px}
 .dlg{position:relative;background:var(--bg);border-radius:16px;padding:20px;max-width:420px;width:100%;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
 .dlg-msg{font-weight:700}.dlg-detail{font-size:.875rem;color:var(--ink2);overflow-wrap:anywhere}
 .dlg-btns{display:flex;gap:8px;justify-content:flex-end;margin-top:6px} .dlg-btns .btn{flex:1}

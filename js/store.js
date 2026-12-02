@@ -273,6 +273,39 @@ const Img = {
     const c = await Img.toCanvas(blob, maxDim);
     return new Promise(res => c.toBlob(b => res(b), 'image/jpeg', q));
   },
+  /* OCR用の前処理（保存する画像そのものには手を加えない。読み取り精度を上げるための一時的な変換のみ）
+     グレースケール化 + パーセンタイル基準のコントラスト強調。
+     スマホで斜めに撮影した薄い色の感熱紙レシートは、これだけでTesseractの認識率が大きく改善する。
+     小さすぎる画像は適度に拡大する（LSTMモデルは極端な低解像度では文字を拾いにくいため）。 */
+  async preprocessForOcr(blob, targetDim) {
+    const im = await Img.load(blob);
+    const longSide = Math.max(im.width, im.height);
+    const scale = longSide < targetDim * 0.7 ? Math.min(2, targetDim / longSide) : Math.min(1, targetDim / longSide);
+    const w = Math.max(1, Math.round(im.width * scale)), h = Math.max(1, Math.round(im.height * scale));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(im, 0, 0, w, h);
+    let data;
+    try { data = g.getImageData(0, 0, w, h); } catch (e) { return c; } // CORS等で読めない場合は無加工のまま返す
+    const d = data.data, n = w * h;
+    const gray = new Float32Array(n);
+    for (let i = 0; i < n; i++) gray[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    const sorted = Float32Array.from(gray).sort();
+    const lo = sorted[Math.floor(n * 0.02)], hi = sorted[Math.floor(n * 0.98)];
+    const span = hi - lo;
+    // すでに十分なコントラストがある画像（きれいにスキャンした・画面表示されたレシートなど）まで
+    // 無理に引き伸ばすと、かえって文字のエッジが歪んで認識率が下がることがあるため、
+    // 低コントラストな画像（スマホで斜め・薄暗く撮った感熱紙レシートなど）の場合だけ補正する
+    if (span < 170) {
+      const range = Math.max(1, span);
+      for (let i = 0; i < n; i++) {
+        const v = Math.max(0, Math.min(255, (gray[i] - lo) / range * 255));
+        d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
+      }
+      g.putImageData(data, 0, 0);
+    }
+    return c;
+  },
   async hash(blob) {
     try {
       const d = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());

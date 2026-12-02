@@ -31,20 +31,55 @@ const Ocr = (() => {
   const NOT_TOTAL = /小計|小计|SUBTOTAL|SUB-TOTAL|お預|お釣|釣銭|找零|找續|折扣|CHANGE|TENDER|点数|ポイント|POINT|対象|税率|稅率|内税|外税|消費税|消费税|稅額|税额|VAT|GST|TAX/i;
   const TAX_RE = /消費税|消费税|内税|外税|税額|稅額|税额|VAT|GST|\bTAX\b|TVA|MWST|IVA/i;
   const TITLE_RE = /^(領収[書証]|レシート|RECEIPT|INVOICE|TAXINVOICE|お買上げ?明細|ご利用明細|納品書|請求書|明細書|毎度ありがとうございます.*|THANKYOU.*)$/i;
+  const PAY_CASH = /現金|げんきん|CASH\b/i;
+  const PAY_CARD = /クレジット|credit\s*card|\bVISA\b|MASTER\s*CARD|\bJCB\b|\bAMEX\b|American\s*Express|\bDINERS\b|IC\s*カード決済|カード払い/i;
+  const PAY_EMONEY = /電子マネー|QR決済|QRコード決済|PayPay|交通系電子マネー|\bSuica\b|\bPASMO\b|楽天Pay|d払い|au\s*PAY|LINE\s*Pay|WAON|nanaco/i;
+
+  /* OCR全体の文字品質を粗く推定する。記号・ノイズだらけの行が多いほど低く、各項目の信頼度判定に使う */
+  function estimateQuality(lines) {
+    if (!lines.length) return 0;
+    const clean = lines.filter(l => {
+      const letters = (l.match(/[A-Za-zぁ-んァ-ヶ一-龠0-9]/g) || []).length;
+      return l.length >= 2 && letters / l.length >= 0.6;
+    });
+    return clean.length / lines.length;
+  }
 
   /* OCRテキスト → 入力候補。確定はせず、必ず本人が確認・修正する */
   function parse(textRaw) {
     const text = z2h(String(textRaw || ''));
     const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const compact = lines.map(l => l.replace(/[\s　]+/g, ''));
-    const res = { date: '', payee: '', amount: null, cur: '', tax: null, number: '', desc: '', regNo: '' };
+    const res = { date: '', dateConfident: true, payee: '', amount: null, cur: '', tax: null, number: '', desc: '', regNo: '', method: '', lowQuality: false };
     res.cur = detectCurrency(text);
-    // 日付
+    res.lowQuality = estimateQuality(compact) < 0.5;
+    // 日付（まず厳密な形式。見つからなければ「月・日」だけでも時刻表記が近くにあれば低信頼度で採用する。
+    //  年が読み取れない／誤読されている場合でも「撮影日をそのまま確定」しないよう、必ず dateConfident で区別する）
     for (const l of compact) {
       let d = normDate(l);
       if (!d) { const m = l.match(/(?:^|[^\d])(\d{2})[\/.](\d{1,2})[\/.](\d{1,2})(?:[^\d]|$)/); if (m && +m[1] >= 20 && +m[1] <= 40 && +m[2] <= 12 && +m[3] <= 31) d = '20' + m[1] + '-' + pad2(+m[2]) + '-' + pad2(+m[3]); }
       if (d && d >= '2015-01-01' && d <= '2040-12-31') { res.date = d; break; }
     }
+    if (!res.date) {
+      for (let i = 0; i < compact.length; i++) {
+        const l = compact[i];
+        const m = l.match(/(\d{1,2})月(\d{1,2})日/);
+        if (!m) continue;
+        const mo = +m[1], da = +m[2];
+        if (mo < 1 || mo > 12 || da < 1 || da > 31) continue;
+        const hasTimeNearby = /\d{1,2}:\d{2}/.test(l) || (compact[i + 1] && /\d{1,2}:\d{2}/.test(compact[i + 1]));
+        if (!hasTimeNearby) continue; // 時刻などの裏付けがない月日だけの一致は誤検出が多いため採用しない
+        const y = new Date().getFullYear();
+        let cand = y + '-' + pad2(mo) + '-' + pad2(da);
+        if (cand > today()) cand = (y - 1) + '-' + pad2(mo) + '-' + pad2(da); // 未来日になる場合は前年と推定
+        res.date = cand; res.dateConfident = false;
+        break;
+      }
+    }
+    // 支払い方法（手がかりがなければ空のままにし、前回の方法などを勝手に引き継がせない）
+    if (PAY_CASH.test(text)) res.method = 'cash';
+    else if (PAY_CARD.test(text)) res.method = 'card';
+    else if (PAY_EMONEY.test(text)) res.method = 'emoney';
     // 合計金額
     const cur = res.cur || 'JPY';
     const valueAt = i => {
@@ -245,20 +280,35 @@ const Ocr = (() => {
     await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
     return { text: text.trim(), canvas };
   }
+  /* 読み取り結果の良し悪しをざっくり採点する（前処理の有無でどちらが良かったかを選ぶため） */
+  function scoreResult(fields) {
+    return (fields.date ? 1 : 0) + (fields.payee ? 1 : 0) + (fields.amount != null ? 1 : 0) + (fields.tax != null ? 1 : 0) + (fields.method ? 1 : 0) + (!fields.lowQuality ? 2 : 0);
+  }
   /* blob(画像/PDF) → {text, fields}。各段階にタイムアウトを設け、WASM/Workerが応答しなくなっても
      「保存したまま無反応」にはならず、一定時間で必ずエラーとして確定する（再試行できる状態になる） */
   async function recognize(blob) {
-    let source, text = '';
     if (blob.type === 'application/pdf') {
       const p = await withTimeout(pdfFirstPage(blob), 20000, 'PDFの読み込みがタイムアウトしました。');
       if (p.text.replace(/\s/g, '').length >= 20) return { text: p.text, fields: parse(p.text), via: 'pdf-text' };
-      source = p.canvas;
-    } else source = await withTimeout(Img.toCanvas(blob, 2200), 15000, '画像の読み込みがタイムアウトしました。');
+      try {
+        const w = await withTimeout(getWorker(), 30000, 'OCRエンジンの準備がタイムアウトしました（端末内に保存されたデータを読み込めない可能性があります）。');
+        const r = await withTimeout(w.recognize(p.canvas), 45000, '文字の読み取りがタイムアウトしました。');
+        const text = (r.data && r.data.text) || '';
+        return { text, fields: parse(text), via: 'tesseract' };
+      } catch (e) { resetWorker(); throw e; }
+    }
     try {
       const w = await withTimeout(getWorker(), 30000, 'OCRエンジンの準備がタイムアウトしました（端末内に保存されたデータを読み込めない可能性があります）。');
-      const r = await withTimeout(w.recognize(source), 45000, '文字の読み取りがタイムアウトしました。');
-      text = (r.data && r.data.text) || '';
-      return { text, fields: parse(text), via: 'tesseract' };
+      // 無加工・コントラスト補正の両方で読み取り、実際に日付・金額などの項目をいくつ拾えたかで良い方を採用する。
+      // 「文字として自然に見えるか」だけでは、実機の斜め・低コントラスト写真での誤読（それらしい別の文字に
+      // 化けるだけで、記号だらけにはならない）を判定できないため、両方試す方式にしている。
+      const orig = await withTimeout(Img.toCanvas(blob, 2200), 15000, '画像の読み込みがタイムアウトしました。');
+      const r1 = await withTimeout(w.recognize(orig), 45000, '文字の読み取りがタイムアウトしました。');
+      const text1 = (r1.data && r1.data.text) || '', fields1 = parse(text1);
+      const pre = await withTimeout(Img.preprocessForOcr(blob, 2200), 15000, '画像の読み込みがタイムアウトしました。');
+      const r2 = await withTimeout(w.recognize(pre), 45000, '文字の読み取りがタイムアウトしました。');
+      const text2 = (r2.data && r2.data.text) || '', fields2 = parse(text2);
+      return scoreResult(fields2) > scoreResult(fields1) ? { text: text2, fields: fields2, via: 'tesseract' } : { text: text1, fields: fields1, via: 'tesseract' };
     } catch (e) {
       resetWorker();
       throw e;
@@ -266,6 +316,40 @@ const Ocr = (() => {
   }
   /* 「再試行」操作からの明示的なリセット用 */
   function resetOcrEngine() { resetWorker(); }
-  return { parse, parseAmt, suggestCat, recognize, correctPayee, looksSanePayee, normalizeChainName, resetOcrEngine, detectCurrency, onProgress: null };
+
+  /* ---- オンラインの高精度OCR（任意・オプトイン。OCR.space 無料枠、本人のAPIキーを使用） ----
+     設定でONにして自分のAPIキーを登録した場合だけ使われる。画像は設定した時だけ・オンライン時だけ送信される。
+     失敗時・未設定時・オフライン時は常に端末内Tesseractにフォールバックする（無料運用・個人情報保護を維持）。 */
+  const ONLINE_KEY = 'kh_ocr_online', ONLINE_APIKEY = 'kh_ocrspace_key';
+  function getOnlineConfig() { return { enabled: localStorage.getItem(ONLINE_KEY) === '1', apiKey: localStorage.getItem(ONLINE_APIKEY) || '' }; }
+  function setOnlineConfig(enabled, apiKey) {
+    if (enabled !== undefined) localStorage.setItem(ONLINE_KEY, enabled ? '1' : '0');
+    if (apiKey != null) localStorage.setItem(ONLINE_APIKEY, apiKey.trim());
+  }
+  async function recognizeOnline(blob, apiKey) {
+    const form = new FormData();
+    form.append('apikey', apiKey);
+    form.append('language', 'jpn');
+    form.append('OCREngine', '2');
+    form.append('scale', 'true');
+    form.append('file', blob, blob.type === 'application/pdf' ? 'receipt.pdf' : 'receipt.jpg');
+    const res = await fetch('https://api.ocr.space/parse/image', { method: 'POST', body: form });
+    if (!res.ok) throw new Error('OCR.spaceへの接続に失敗しました（HTTP ' + res.status + '）');
+    const j = await res.json();
+    if (j.IsErroredOnProcessing) throw new Error('OCR.spaceでの読み取りに失敗しました: ' + (j.ErrorMessage || j.ErrorDetails || '不明なエラー'));
+    const text = (j.ParsedResults || []).map(r => r.ParsedText).join('\n');
+    if (!text.trim()) throw new Error('OCR.spaceから結果を取得できませんでした');
+    return { text, fields: parse(text), via: 'ocrspace' };
+  }
+  /* オンライン高精度OCRが有効・設定済み・オンラインならまずそちらを試み、失敗や未設定時は端末内OCRにフォールバックする */
+  async function recognizeBest(blob) {
+    const { enabled, apiKey } = getOnlineConfig();
+    if (enabled && apiKey && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+      try { return await withTimeout(recognizeOnline(blob, apiKey), 20000, 'オンラインOCRがタイムアウトしました。'); }
+      catch (e) { console.warn('[OCR] オンライン読み取りに失敗。端末内OCRに切り替えます', e); }
+    }
+    return recognize(blob);
+  }
+  return { parse, parseAmt, suggestCat, recognize, recognizeBest, getOnlineConfig, setOnlineConfig, correctPayee, looksSanePayee, normalizeChainName, resetOcrEngine, detectCurrency, onProgress: null };
 })();
 if (typeof module !== 'undefined') module.exports = Ocr;

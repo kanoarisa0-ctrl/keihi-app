@@ -26,6 +26,11 @@ async function step(name, f) {
   try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
   catch (e) { results.push(['FAIL', name, e.message]); console.log('FAIL', name, '\n    ', String(e.message).split('\n').slice(0, 20).join('\n     ')); }
 }
+/* タップ選択式のボタングリッド(pick-grid)用ヘルパー。label省略時は先頭の実項目ボタンを押す */
+async function tapPick(pg, gridId, label) {
+  const loc = label ? pg.locator('#' + gridId + ' .pick-btn', { hasText: label }).first() : pg.locator('#' + gridId + ' .pick-btn:not(.more):not(.add)').first();
+  await loc.click();
+}
 
 function makeReceiptPng(dir) {
   return dir; // プレースホルダ（下で生成）
@@ -92,7 +97,7 @@ function makeReceiptPng(dir) {
     await page.waitForSelector('#f-amount');
     await page.fill('#f-amount', '12345');
     await page.fill('#f-payee', 'テスト商店');
-    await page.selectOption('#f-cat', { index: 1 });
+    await tapPick(page, 'f-cat');
     await page.click('#tx-save');
     await page.waitForTimeout(300);
     const afterAdd = await page.evaluate(() => Store.txs().length);
@@ -116,7 +121,7 @@ function makeReceiptPng(dir) {
     await page.waitForSelector('#f-amount');
     await page.fill('#f-amount', '50000');
     await page.fill('#f-payee', 'テストスポンサー');
-    await page.selectOption('#f-cat', { index: 1 });
+    await tapPick(page, 'f-cat');
     await page.click('#tx-save');
     await page.waitForTimeout(300);
     const inc = await page.evaluate(() => Store.txs().find(t => t.payee === 'テストスポンサー'));
@@ -213,7 +218,7 @@ function makeReceiptPng(dir) {
     await page.waitForSelector('#f-amount');
     await page.fill('#f-amount', '777');
     await page.fill('#f-payee', '同期失敗テスト');
-    await page.selectOption('#f-cat', { index: 1 });
+    await tapPick(page, 'f-cat');
     await page.click('#tx-save');
     await page.waitForTimeout(500);
     const after = await page.evaluate(() => Store.txs().length);
@@ -319,7 +324,7 @@ function makeReceiptPng(dir) {
     await pageC.click('#q-exp');
     await pageC.waitForSelector('#f-amount');
     await pageC.fill('#f-amount', '100');
-    await pageC.selectOption('#f-cur', 'USD');
+    await tapPick(pageC, 'f-cur', 'USD');
     await pageC.waitForFunction(() => document.getElementById('f-rate').value === '150', { timeout: 10000 });
     const jpy = await pageC.inputValue('#f-jpy');
     assert.strictEqual(jpy, '15000', '日本円換算額が自動計算されていない: ' + jpy);
@@ -342,8 +347,8 @@ function makeReceiptPng(dir) {
     await pageC.waitForFunction(() => !/自動取得しています/.test(document.querySelector('.fx-box-wrap .note').textContent), { timeout: 10000 });
     await pageC.fill('#f-amount', '200');
     await pageC.fill('#f-payee', 'レート不明テスト');
-    await pageC.selectOption('#f-cat', { index: 1 });
-    await pageC.selectOption('#f-cur', 'EUR');
+    await tapPick(pageC, 'f-cat');
+    await tapPick(pageC, 'f-cur', 'EUR');
     await pageC.waitForFunction(() => /自動取得できませんでした|暫定レート/.test(document.querySelector('.fx-box-wrap .note').textContent), { timeout: 10000 });
     await pageC.click('#tx-save'); // レート未入力のまま保存 -> ブロックされないこと
     await pageC.waitForTimeout(300);
@@ -427,7 +432,7 @@ function makeReceiptPng(dir) {
       .catch(async () => { throw new Error('支払先欄にチェーン名の表記ゆれ正規化（7-ELEVEN→セブンイレブン）が反映されていない。読み取り結果: ' + JSON.stringify(rcAfterOcr.ocr.fields) + ' / 現在の入力値: ' + await pageD.inputValue('#f-payee')); });
 
     await pageD.fill('#f-amount', '540');
-    await pageD.selectOption('#f-cat', { index: 1 });
+    await tapPick(pageD, 'f-cat');
     await pageD.click('#tx-save');
     await pageD.waitForTimeout(300);
     rcIdD = rcId;
@@ -498,6 +503,142 @@ function makeReceiptPng(dir) {
     assert.ok(rc2.ocr && !rc2.ocrErr, '再読み取り後もOCRが成功していない');
   });
   await ctxE.close();
+
+  // ---- オンライン高精度OCR（任意・オプトイン）: 有効時はそちらを使い、失敗時は端末内OCRにフォールバックする ----
+  const profileDir6 = path.join(OUT, 'profile-online-ocr');
+  fs.rmSync(profileDir6, { recursive: true, force: true });
+  const ctxF = await chromium.launchPersistentContext(profileDir6, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  const pageF = await ctxF.newPage();
+  let ocrSpaceMode = 'success';
+  await ctxF.route(url => url.hostname.includes('ocr.space'), route => {
+    if (ocrSpaceMode === 'fail') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ IsErroredOnProcessing: true, ErrorMessage: ['test failure'] }) });
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ IsErroredOnProcessing: false, ParsedResults: [{ ParsedText: 'オンラインOCRテスト店\n2026年05月01日\n合計 ¥777' }] }) });
+  });
+  await step('17. オンライン高精度OCRが有効な場合はそちらを使い、失敗時は端末内OCRにフォールバックする', async () => {
+    await pageF.goto(BASE, { waitUntil: 'networkidle' });
+    await pageF.waitForSelector('#app:not([hidden])');
+    await pageF.evaluate(() => { localStorage.setItem('kh_ocr_online', '1'); localStorage.setItem('kh_ocrspace_key', 'test-key'); });
+
+    const shotPage = await ctxF.newPage();
+    await shotPage.setContent('<body>テスト領収書（オンラインOCR）</body>');
+    const png = path.join(OUT, 'receipt_online.png');
+    await shotPage.screenshot({ path: png });
+    await shotPage.close();
+
+    await pageF.goto(BASE + '#receipts');
+    await pageF.waitForSelector('#rc-file');
+    let [chooser] = await Promise.all([pageF.waitForEvent('filechooser'), pageF.click('#rc-file')]);
+    await chooser.setFiles(png);
+    await pageF.waitForSelector('.rc-card', { timeout: 10000 });
+    let rcId = await pageF.evaluate(() => Store.rcs()[0].id);
+    await pageF.waitForFunction(id => { const rc = Store.st.rc.get(id); return rc && rc.ocr; }, rcId, { timeout: 15000 });
+    let rc = await pageF.evaluate(id => Store.st.rc.get(id), rcId);
+    assert.strictEqual(rc.ocr.via, 'ocrspace', 'オンラインOCRが有効なのに使われていない: ' + JSON.stringify(rc.ocr));
+    assert.strictEqual(rc.ocr.fields.amount, 777, 'オンラインOCRの読み取り結果が反映されていない');
+
+    // オンラインOCRが失敗したら、自動的に端末内OCRにフォールバックすること
+    // （同じ画像だと「重複登録の確認」ダイアログが出て止まってしまうため、別内容の画像を使う）
+    ocrSpaceMode = 'fail';
+    const shotPage2 = await ctxF.newPage();
+    await shotPage2.setContent('<body>別のテスト領収書（フォールバック確認用）</body>');
+    const png2 = path.join(OUT, 'receipt_online_2.png');
+    await shotPage2.screenshot({ path: png2 });
+    await shotPage2.close();
+    await pageF.evaluate(() => Sheet.closeAll());
+    await pageF.goto(BASE + '#receipts');
+    await pageF.waitForSelector('#rc-file');
+    [chooser] = await Promise.all([pageF.waitForEvent('filechooser'), pageF.click('#rc-file')]);
+    await chooser.setFiles(png2);
+    await pageF.waitForFunction(() => Store.rcs().length >= 2, { timeout: 10000 });
+    rcId = await pageF.evaluate(() => Store.rcs().sort((a, b) => b.created.localeCompare(a.created))[0].id);
+    await pageF.waitForFunction(id => { const rc = Store.st.rc.get(id); return rc && (rc.ocr || rc.ocrErr); }, rcId, { timeout: 60000 });
+    rc = await pageF.evaluate(id => Store.st.rc.get(id), rcId);
+    assert.ok(rc.ocr, 'オンラインOCR失敗時に端末内OCRへフォールバックしていない: ' + JSON.stringify(rc.ocrErr));
+    assert.strictEqual(rc.ocr.via, 'tesseract', 'フォールバック先が端末内OCRになっていない: ' + rc.ocr.via);
+  });
+  await ctxF.close();
+
+  // ---- 新しいボタンタップ式UI: 通貨・カテゴリー・支払い方法・遠征の新規作成と自動選択、連続登録 ----
+  const profileDir7 = path.join(OUT, 'profile-tap-ui');
+  fs.rmSync(profileDir7, { recursive: true, force: true });
+  const ctxG = await chromium.launchPersistentContext(profileDir7, { viewport: { width: 375, height: 812 }, executablePath: '/opt/pw-browsers/chromium' });
+  const pageG = await ctxG.newPage();
+  await step('18. ボタンタップだけで通貨・カテゴリー・支払い方法・遠征（その場で新規作成）を選んで登録できる', async () => {
+    await pageG.goto(BASE, { waitUntil: 'networkidle' });
+    await pageG.waitForSelector('#app:not([hidden])');
+    await pageG.click('#q-exp');
+    await pageG.waitForSelector('#f-amount');
+    await pageG.fill('#f-amount', '3000');
+    await tapPick(pageG, 'f-cat'); // プルダウンではなくボタンでカテゴリーを選ぶ
+    const pickedCat = await pageG.evaluate(() => document.getElementById('f-cat').value);
+    assert.ok(pickedCat, 'カテゴリーがボタンタップで選択されていない');
+
+    // 遠征をその場で新規作成 -> 自動的にその遠征が選択され、国（香港）から通貨がHKDに初期設定される
+    await pageG.locator('#f-trip .pick-btn.add').click();
+    await pageG.waitForSelector('#tr-name');
+    await pageG.fill('#tr-name', 'E2Eテスト遠征（香港）');
+    await pageG.fill('#tr-country', '香港');
+    const todayStr = new Date().toISOString().slice(0, 10);
+    await pageG.fill('#tr-start', todayStr);
+    await pageG.fill('#tr-end', todayStr);
+    await pageG.click('#tr-save');
+    await pageG.waitForFunction(() => document.getElementById('f-trip').value !== '', { timeout: 5000 });
+    await pageG.waitForFunction(() => document.getElementById('f-cur').value === 'HKD', { timeout: 10000 });
+    const tripName = await pageG.locator('#f-trip .pick-btn.on').textContent();
+    assert.ok(tripName.includes('E2Eテスト遠征'), '新規作成した遠征がボタンとして選択状態になっていない: ' + tripName);
+
+    await tapPick(pageG, 'f-method'); // 支払い方法もボタンで選ぶ
+    const pickedMethod = await pageG.evaluate(() => document.getElementById('f-method').value);
+    assert.ok(pickedMethod, '支払い方法がボタンタップで選択されていない');
+
+    await pageG.click('#tx-save');
+    await pageG.waitForTimeout(300);
+    const saved = await pageG.evaluate(() => Store.txs().find(t => t.amount === 3000));
+    assert.ok(saved, 'ボタン操作だけで登録した取引が保存されていない');
+    assert.strictEqual(saved.cat, pickedCat);
+    assert.strictEqual(saved.method, pickedMethod);
+    assert.strictEqual(saved.cur, 'HKD', '新規遠征（香港）の通貨が自動設定されていない');
+    const trip = await pageG.evaluate(id => Store.st.misc.get(id), saved.tripId);
+    assert.ok(trip && trip.name.includes('E2Eテスト遠征'), '新規作成した遠征が取引に紐付いていない');
+  });
+
+  await step('19. 「保存して次を撮影」で、ホームに戻らず連続して領収書を登録できる', async () => {
+    const shotPage = await ctxG.newPage();
+    // 日付のないレシートだと「利用日を入力してください」で保存がブロックされる（意図した安全策）ため、
+    // このテストでは実際の利用シーンに合わせて日付入りの領収書にする
+    await shotPage.setContent('<body>連続登録テスト領収書1\n2026年03月01日</body>');
+    const png1 = path.join(OUT, 'continuous_1.png');
+    await shotPage.screenshot({ path: png1 });
+    await shotPage.close();
+
+    await pageG.goto(BASE + '#receipts');
+    await pageG.waitForSelector('#rc-file');
+    const [chooser] = await Promise.all([pageG.waitForEvent('filechooser'), pageG.click('#rc-file')]);
+    await chooser.setFiles(png1);
+    await pageG.waitForSelector('#f-amount', { timeout: 10000 });
+    await pageG.fill('#f-amount', '500');
+    await tapPick(pageG, 'f-cat');
+    if (!(await pageG.inputValue('#f-date'))) await pageG.fill('#f-date', '2026-03-01'); // OCRで拾えなかった場合の保険
+    assert.ok(await pageG.locator('#tx-save-next').count(), '「保存して次を撮影」ボタンが表示されていない');
+
+    // クリック後、ホーム画面に戻ることなく、すぐに次の撮影（ファイル選択ダイアログ）が開くこと
+    const [chooser2] = await Promise.all([
+      pageG.waitForEvent('filechooser', { timeout: 10000 }),
+      pageG.click('#tx-save-next'),
+    ]);
+    const shotPage2 = await ctxG.newPage();
+    await shotPage2.setContent('<body>連続登録テスト領収書2</body>');
+    const png2 = path.join(OUT, 'continuous_2.png');
+    await shotPage2.screenshot({ path: png2 });
+    await shotPage2.close();
+    await chooser2.setFiles(png2);
+    await pageG.waitForSelector('#f-amount', { timeout: 10000 });
+    const count = await pageG.evaluate(() => Store.txs().filter(t => t.amount === 500).length);
+    assert.strictEqual(count, 1, '1件目の取引が保存されていない');
+    const rcCount = await pageG.evaluate(() => Store.rcs().length);
+    assert.ok(rcCount >= 2, '2件目の領収書が取り込まれていない');
+  });
+  await ctxG.close();
 
   stopServer();
 

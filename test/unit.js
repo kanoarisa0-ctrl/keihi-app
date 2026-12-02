@@ -62,6 +62,38 @@ t('OCR: 中国語（繁体字・簡体字）の合計・日付キーワード検
   const r2 = Ocr.parse('香港茶餐廳\nHK$128\n應付金額 HK$128');
   assert.strictEqual(r2.amount, 128);
 });
+
+t('OCR: 支払い方法を本文から推測する（現金/クレジット/電子決済）。手がかりが無ければ空のまま', () => {
+  assert.strictEqual(Ocr.parse('現金 ¥1,960').method, 'cash');
+  assert.strictEqual(Ocr.parse('クレジットカード ¥1,960\nVISA').method, 'card');
+  assert.strictEqual(Ocr.parse('PayPayで支払い').method, 'emoney');
+  assert.strictEqual(Ocr.parse('合計 ¥1,960').method, '');
+});
+
+t('OCR: 年が読み取れない日付は「月日＋時刻」の裏付けがある場合のみ低信頼度で採用し、未来日にはしない', () => {
+  const r1 = Ocr.parse('レシート\n不明12月25日 12:35\n合計 ¥500');
+  assert.strictEqual(r1.date.slice(5), '12-25');
+  assert.strictEqual(r1.dateConfident, false);
+  // 時刻などの裏付けが一切ない「月日だけ」の数字の並びは誤検出が多いため採用しない
+  const r2 = Ocr.parse('部門01 3月15日\n金額 ¥500'); // 時刻の記載がない
+  assert.strictEqual(r2.date, '');
+  // 正しく年月日が読み取れた場合は dateConfident:true のまま
+  const r3 = Ocr.parse('2026年10月07日 12:35\n合計 ¥500');
+  assert.strictEqual(r3.date, '2026-10-07');
+  assert.strictEqual(r3.dateConfident, true);
+});
+
+t('OCR: 実際のレシート画像のOCR結果に近い、ノイズの多いテキストでも最低限の項目を拾う', () => {
+  // 実機で報告された領収書（インドレストラン、現金払い）をTesseractで読み取った際の実際の出力に近い例。
+  // 画像のスキュー・低コントラストにより文字化けが多いが、前処理後は住所・電話・日付・税額のキーワードの
+  // 一部が読み取れるようになることを確認済み（このテストはそのうち再現性のある部分のみを対象にする）
+  const text = 'Bhalrat バラ ト\nイン ド 外 スト ラン & バ ー\n東京 都 板橋 区 清水 町 29- 4\n電話 : 03-5248-3922\nn25 年 10 月 7 日 12:35\n部 門 01 ¥980\n合計 8.0% ¥1,960\n内税 ¥145\n現金 ¥1,960';
+  const r = Ocr.parse(text);
+  assert.strictEqual(r.date, '2026-10-07', 'ガタつきのある年表記でも月日と時刻の組み合わせで低信頼度の日付を推定できること');
+  assert.strictEqual(r.dateConfident, false);
+  assert.strictEqual(r.method, 'cash', '「現金」の文字列から支払い方法を推測できること');
+  assert.ok(r.tax === 145 || r.amount === 1960, '税額または合計金額のどちらかは正しく読み取れること');
+});
 const P = new Map([['pj1', { id: 'pj1', scope: '個人' }], ['pj2', { id: 'pj2', scope: 'TEAM TOHOKU PROJECT' }]]);
 const cats = [{ name: '航空券', sport: true }, { name: '通信費', sport: false }];
 const txs = [

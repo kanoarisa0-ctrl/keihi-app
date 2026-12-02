@@ -408,8 +408,15 @@ App.views.config = root => {
       btn('ルールを保存', { cls: 'sm primary', id: 'tk-save', onclick: () => { Store.saveSettings({ ticket: { unitPrice: num(up.value) || 10000, perUnit: num(pu.value) || 1, bonusEvery: num(be.value), bonusTickets: num(bt.value), expiryMonths: num(em.value) } }); toast('保存しました', 'ok'); } }),
       h('p', { class: 'note', text: 'ルールは新しく登録する支援の初期値にだけ使われます。登録済みの支援の枚数・期限は変わりません。' })));
     const co = inp('cf-company', 'text', S.company || '', { placeholder: '例: ○○株式会社 人事部' });
-    out.append(section('その他', null, field('所属企業名（精算メール文面に使用・任意）', co), btn('保存', { cls: 'sm', onclick: () => { Store.saveSettings({ company: co.value.trim() }); toast('保存しました', 'ok'); } }),
-      h('p', { class: 'note', text: '領収書の読み取り（OCR）は常に端末内で行われ、画像が外部に送信されることはありません。' })));
+    out.append(section('その他', null, field('所属企業名（精算メール文面に使用・任意）', co), btn('保存', { cls: 'sm', onclick: () => { Store.saveSettings({ company: co.value.trim() }); toast('保存しました', 'ok'); } })));
+    const ocrCfg = Ocr.getOnlineConfig();
+    out.append(section('領収書の読み取り精度（任意・オンライン高精度OCR）', null,
+      h('p', { class: 'note', text: '通常、領収書の読み取りはすべて端末内（Tesseract.js）で行われ、画像が外部に送信されることはありません。文字が不鮮明な領収書向けに、オンライン時だけ高精度なOCRサービス（OCR.space・無料枠）を使うこともできます。ONにして以下にご自身の無料APIキーを設定した場合のみ、オンライン時に画像をそのサービスへ送信します。未設定・オフライン時は自動的に端末内OCRにフォールバックします。' }),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'cf-ocr-online', checked: ocrCfg.enabled, onchange: e => { Ocr.setOnlineConfig(e.target.checked, null); toast(e.target.checked ? 'オンライン高精度OCRを有効にしました（画像を送信することに同意したものとして扱います）' : '端末内OCRのみに戻しました', 'ok'); } }),
+        h('span', { text: 'オンライン時に高精度なOCRを使う（画像を外部サービスへ送信することに同意します）' })),
+      field('OCR.space APIキー', inp('cf-ocr-key', 'text', ocrCfg.apiKey, { placeholder: '無料登録: https://ocr.space/ocrapi', onchange: e => { Ocr.setOnlineConfig(undefined, e.target.value); } })),
+      h('div', { class: 'btn-row' }, btn('APIキーを保存', { cls: 'sm', onclick: () => { const k = document.getElementById('cf-ocr-key').value; Ocr.setOnlineConfig(document.getElementById('cf-ocr-online').checked, k); toast('保存しました', 'ok'); } })),
+      h('p', { class: 'note', text: 'https://ocr.space/ocrapi で無料のAPIキーを取得できます（登録のみ、クレジットカード不要、月25,000回まで無料）。' })));
     out.append(section('複数端末での同期（任意・Supabase）', null,
       h('p', { class: 'note', text: 'Supabase（無料枠あり）のプロジェクトを作成し、URLと匿名キーを設定すると、iPhoneとMacなど複数端末でデータを同期できます。設定しない場合もアプリは通常どおりこの端末単体で利用できます。' }),
       h('div', { class: 'btn-row' }, btn(supaOn ? 'Supabase設定を変更' : 'Supabaseを設定する', { cls: 'sm', onclick: async () => {

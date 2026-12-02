@@ -310,15 +310,16 @@ App.views.settle = root => {
 };
 
 /* ================= 遠征・大会 ================= */
-function openTripForm(trip) {
+function openTripForm(trip, onSaved) {
   const t = trip || { id: uid('p'), _t: 'trip', kind: '大会' };
-  const name = inp('tr-name', 'text', t.name || '', { placeholder: '例: ワールドカップ ○○大会' }), kind = sel('tr-kind', ['大会', '合宿', 'その他'], t.kind || '大会');
+  const name = inp('tr-name', 'text', t.name || '', { placeholder: '例: ワールドカップ ○○大会' }), kind = seg('tr-kind', [['大会', '大会'], ['合宿', '合宿'], ['その他', 'その他']], t.kind || '大会');
   const country = inp('tr-country', 'text', t.country || ''), city = inp('tr-city', 'text', t.city || ''), s = inp('tr-start', 'date', t.start || ''), e = inp('tr-end', 'date', t.end || '');
   const memo = h('textarea', { id: 'tr-memo', class: 'inp', rows: 2 }); memo.value = t.memo || '';
   const foot = [h('button', { type: 'button', class: 'btn primary big', id: 'tr-save', text: '保存', onclick: () => {
     if (!name.value.trim()) { toast('名称を入力してください', 'err'); return; }
-    Store.put('misc', Object.assign({}, t, { name: name.value.trim(), kind: kind.value, country: country.value.trim(), city: city.value.trim(), start: s.value, end: e.value, memo: memo.value.trim() }));
+    const saved = Store.put('misc', Object.assign({}, t, { name: name.value.trim(), kind: kind.value, country: country.value.trim(), city: city.value.trim(), start: s.value, end: e.value, memo: memo.value.trim() }));
     sh.close(); toast('保存しました', 'ok');
+    if (onSaved) onSaved(saved);
   } })];
   if (trip) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この遠征を削除しますか？', { detail: '紐付いた取引は削除されません（遠征の指定だけが外れた状態で残ります）。', ok: '削除', danger: true })) { Store.trash('misc', t.id); Sheet.closeAll(); } } }));
   const sh = Sheet.open({ title: trip ? '遠征・大会の編集' : '遠征・大会を追加', body: h('div', { class: 'form' }, field('大会・合宿名', name), field('種別', kind), h('div', { class: 'grid2' }, field('国', country), field('都市', city)), h('div', { class: 'grid2' }, field('開始日', s), field('終了日', e)), field('メモ', memo)), footer: foot });
@@ -357,13 +358,14 @@ App.views.trips = root => {
 };
 
 /* ================= プロジェクト ================= */
-function openProjForm(proj) {
+function openProjForm(proj, onSaved) {
   const S = Store.st.settings, p = proj || { id: uid('p'), _t: 'proj', scope: '個人' };
-  const name = inp('pj-name', 'text', p.name || ''), type = sel('pj-type', S.projTypes, p.type || S.projTypes[0]), scope = sel('pj-scope', S.scopes, p.scope || '個人');
+  const name = inp('pj-name', 'text', p.name || ''), type = pickGrid('pj-type', S.projTypes.map(x => [x, x]), p.type || S.projTypes[0]), scope = pickGrid('pj-scope', S.scopes.map(x => [x, x]), p.scope || '個人');
   const memo = h('textarea', { id: 'pj-memo', class: 'inp', rows: 2 }); memo.value = p.memo || '';
   const foot = [h('button', { type: 'button', class: 'btn primary big', id: 'pj-save', text: '保存', onclick: () => {
     if (!name.value.trim()) { toast('名称を入力してください', 'err'); return; }
-    Store.put('misc', Object.assign({}, p, { name: name.value.trim(), type: type.value, scope: scope.value, memo: memo.value.trim() })); sh.close(); toast('保存しました', 'ok');
+    const saved = Store.put('misc', Object.assign({}, p, { name: name.value.trim(), type: type.value, scope: scope.value, memo: memo.value.trim() })); sh.close(); toast('保存しました', 'ok');
+    if (onSaved) onSaved(saved);
   } })];
   if (proj) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('このプロジェクトを削除しますか？', { detail: '紐付いた取引は削除されません。', ok: '削除', danger: true })) { Store.trash('misc', p.id); Sheet.closeAll(); } } }));
   const sh = Sheet.open({ title: proj ? 'プロジェクトの編集' : 'プロジェクトを追加', body: h('div', { class: 'form' }, field('プロジェクト名', name), field('種類', type), field('管理区分', scope, '「個人」以外を選ぶと、このプロジェクトの取引は個人の収支・確定申告集計に含めません'), field('メモ', memo)), footer: foot });
