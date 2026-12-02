@@ -30,6 +30,8 @@ function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return
 const pad2 = n => String(n).padStart(2, '0');
 function today() { const d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
 function nowIso() { return new Date().toISOString(); }
+/* ISO日時（UTC）→ 端末の現地日付 YYYY-MM-DD（UTCのまま切り出すと日本時間0〜9時に前日になるため） */
+function localDate(iso) { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? String(iso).slice(0, 10) : d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
 function uid(prefix) {
   const yy = String(new Date().getFullYear()).slice(2);
   return prefix + yy + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -117,4 +119,4 @@ const INC_CLS = [['misc', '副業・雑所得'], ['salary', '給与'], ['other',
 const INC_CLS_LABEL = Object.fromEntries(INC_CLS);
 const RC_STATUS = { new: '未処理', review: '確認待ち', done: '登録済み', wait: '精算待ち', settled: '精算済み' };
 
-if (typeof module !== 'undefined') module.exports = { num, normDate, norm, sum, groupBy, yen, today, uid, fmtDate, shortDate, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX };
+if (typeof module !== 'undefined') module.exports = { num, normDate, norm, localDate, sum, groupBy, yen, today, uid, fmtDate, shortDate, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX };

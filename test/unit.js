@@ -200,6 +200,16 @@ t('AI読み取り: 費用の目安（1枚あたり・月100/300/500枚）', () =
   assert.ok(AiPrompt.estimate('claude-opus-5-5').perReceiptUsd > e.perReceiptUsd);
   assert.strictEqual(AiPrompt.estimate('unknown-model'), null);
 });
+t('支払先の訂正: 本人の修正を学習して優先し、短い名前の置き換えは要確認にする', () => {
+  const hist = [{ kind: 'exp', payee: 'JR東日本' }, { kind: 'exp', payee: 'スーパーマーケット見本中央店' }];
+  const short = Ocr.correctPayee('JR西日本', hist);
+  assert.strictEqual(short.confident, false, '短い名前の1文字違いを確定扱いにしてはいけない');
+  const long = Ocr.correctPayee('スーパーマーケット見本中央居', hist);
+  assert.strictEqual(long.payee, 'スーパーマーケット見本中央店'); assert.strictEqual(long.confident, true);
+  const learned = { [core.norm('B4RAT 食堂')]: '見本食堂' };
+  const l = Ocr.correctPayee('B4RAT 食堂', hist, learned);
+  assert.deepStrictEqual([l.payee, l.confident, l.learned], ['見本食堂', true, true]);
+});
 t('更新管理: 版数表記が全ファイルで一致し、Service Worker が公開ファイルをすべてキャッシュ対象にしている', () => {
   const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..');
   const sw = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');

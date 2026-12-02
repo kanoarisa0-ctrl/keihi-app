@@ -242,7 +242,7 @@ function openSettleDone(batch) {
   const txs = batch.txIds.map(id => Store.st.tx.get(id)).filter(Boolean), total = sum(txs, Calc.eff);
   const d = inp('sd-date', 'date', today()), a = inp('sd-amt', 'text', total, { inputmode: 'numeric' });
   const s = Sheet.open({ title: '精算済みにする', body: h('div', { class: 'form' }, h('p', { class: 'note', text: batch.title + '（' + txs.length + '件・申請額 ' + yen(total) + '）' }), field('精算日', d), field('精算された金額（円）', a, '申請額と異なる場合は差額が自己負担として按分されます')),
-    footer: h('button', { type: 'button', class: 'btn primary big', id: 'sd-ok', text: '精算済みとして記録', onclick: () => { applyBatch(batch, { status: 'settled', settledDate: d.value || today(), amount: num(a.value) }); s.close(); toast('精算済みにしました', 'ok'); } }) });
+    footer: h('button', { type: 'button', class: 'btn primary big', id: 'sd-ok', text: '精算済みとして記録', onclick: () => { applyBatch(batch, { status: 'settled', settledDate: d.value || today(), amount: String(a.value).trim() === '' ? null : num(a.value) /* 空欄は「申請額どおり」（0円扱いにしない） */ }); s.close(); toast('精算済みにしました', 'ok'); } }) });
 }
 App.views.settle = root => {
   const f = V.settle, out = h('div', { class: 'stack' });

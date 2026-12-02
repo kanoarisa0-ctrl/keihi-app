@@ -163,7 +163,7 @@ App.views.import = root => {
   const drawHist = () => {
     clear(hist);
     const imps = Store.all('imp').sort((a, b) => (b.at || '').localeCompare(a.at || ''));
-    if (imps.length) hist.append(section('インポート履歴', null, h('div', { class: 'tx-list' }, imps.map(m => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: m.file }), h('span', { class: 'tx-sub', text: fmtDate((m.at || '').slice(0, 10)) + ' · ' + m.count + '件' + (m.undone ? ' · 取り消し済み' : '') })),
+    if (imps.length) hist.append(section('インポート履歴', null, h('div', { class: 'tx-list' }, imps.map(m => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: m.file }), h('span', { class: 'tx-sub', text: fmtDate(localDate(m.at)) + ' · ' + m.count + '件' + (m.undone ? ' · 取り消し済み' : '') })),
       m.undone ? null : h('button', { type: 'button', class: 'btn sm danger-text', text: '取り消す', onclick: async () => { if (await confirmDlg('このインポートを取り消しますか？', { detail: m.count + '件の取引をごみ箱に移動します。', ok: '取り消す', danger: true })) { const n = IO.undoImport(m.id); toast(n + '件を取り消しました', 'ok'); } } }))))));
   };
   const draw = () => {
@@ -376,9 +376,9 @@ App.views.config = root => {
     clear(out);
     out.append(section('保存状態', null, h('div', { class: 'stats' },
       stat('保存先', 'この端末（オフライン）', { tone: 'ok' }),
-      stat('複数端末同期', supaOn ? (st.offline ? 'オフライン' : '有効') : '未設定', { tone: supaOn && !st.offline ? 'ok' : undefined }),
+      stat('複数端末同期', '準備中'),
       stat('取引', Store.txs().length + '件'), stat('領収書', Store.rcs().length + '件', { sub: usage && usage.usage != null ? 'この端末の使用量 ' + (usage.usage / 1048576).toFixed(1) + 'MB' : '' })),
-      h('p', { class: 'note', text: 'すべてのデータはこの端末のブラウザ内（IndexedDB）に保存され、オフラインでも読み書きできます。' + (supaOn ? '' : '「設定」で Supabase を設定すると、他の端末ともデータを同期できます。') })));
+      h('p', { class: 'note', text: 'すべてのデータはこの端末のブラウザ内（IndexedDB）に保存され、オフラインでも読み書きできます。' + 'iPhone と Mac の自動同期は準備中です（それまでは暗号化バックアップで移動できます）。' })));
     out.append(section('オフライン利用の準備状況', null,
       h('p', { class: 'note', text: '領収書の撮影・自動読み取りを含め、通信なしで使えるようにするため、このアプリに必要なファイル（画面・OCRエンジン・言語データなど）がこの端末にすべて保存されているかを確認できます。' }),
       h('div', { class: 'btn-row' }, btn('確認する', { cls: 'sm primary', id: 'cf-offline-check', onclick: async () => {
@@ -418,16 +418,13 @@ App.views.config = root => {
       field('OCR.space APIキー', inp('cf-ocr-key', 'text', ocrCfg.apiKey, { placeholder: '無料登録: https://ocr.space/ocrapi', onchange: e => { Ocr.setOnlineConfig(undefined, e.target.value); } })),
       h('div', { class: 'btn-row' }, btn('APIキーを保存', { cls: 'sm', onclick: () => { const k = document.getElementById('cf-ocr-key').value; Ocr.setOnlineConfig(document.getElementById('cf-ocr-online').checked, k); toast('保存しました', 'ok'); } })),
       h('p', { class: 'note', text: 'https://ocr.space/ocrapi で無料のAPIキーを取得できます（登録のみ、クレジットカード不要、月25,000回まで無料）。' })));
-    out.append(section('複数端末での同期（任意・Supabase）', null,
-      h('p', { class: 'note', text: 'Supabase（無料枠あり）のプロジェクトを作成し、URLと匿名キーを設定すると、iPhoneとMacなど複数端末でデータを同期できます。設定しない場合もアプリは通常どおりこの端末単体で利用できます。' }),
-      h('div', { class: 'btn-row' }, btn(supaOn ? 'Supabase設定を変更' : 'Supabaseを設定する', { cls: 'sm', onclick: async () => {
-        const url = prompt('Supabase Project URL（例: https://xxxx.supabase.co）', localStorage.getItem('sb_url') || '');
-        if (url == null) return;
-        const key = prompt('Supabase anon key', localStorage.getItem('sb_key') || '');
-        if (key == null) return;
-        if (url.trim() && key.trim()) { Auth.setConfig(url.trim(), key.trim()); toast('保存しました。ページを再読み込みして同期を開始します', 'ok'); setTimeout(() => location.reload(), 1200); }
-      } }),
-      supaOn ? btn('同期を無効にする', { cls: 'sm danger-text', onclick: () => { Auth.clearConfig(); toast('設定を削除しました。再読み込みします'); setTimeout(() => location.reload(), 800); } }) : null)));
+    const hasSbCfg = !!(localStorage.getItem('sb_url') || localStorage.getItem('sb_key'));
+    const ps = Store.persistState && Store.persistState.persisted;
+    out.append(section('iPhone と Mac の同期', null,
+      h('p', { class: 'note', text: '自動同期（取引・領収書画像・PDF・各種設定）は、データを上書きしない安全な方式で作り直しています。完成までは、端末間のデータ移動は「出力・バックアップ」の暗号化バックアップ（画像込み）を使ってください。この端末のデータには影響しません。' }),
+      hasSbCfg ? btn('以前の同期設定を削除', { cls: 'sm', onclick: () => { Auth.clearConfig(); toast('以前の同期設定を削除しました', 'ok'); } }) : null));
+    out.append(section('データの保護', null,
+      h('p', { class: 'note', id: 'persist-state', text: ps === true ? 'この端末のデータは、ブラウザに自動削除されないよう保護されています。' : ps === false ? 'ブラウザがデータの保護（自動削除の防止）を許可していません。ホーム画面に追加したアプリから使い、定期的に暗号化バックアップを作成してください。' : 'データの保護状態を確認できませんでした。定期的に暗号化バックアップを作成してください。' })));
     out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' })));
   };
   root.append(out);
@@ -445,7 +442,7 @@ App.views.trash = root => {
     const items = Store.trashed();
     if (!items.length) { out.append(empty('ごみ箱は空です', '削除したデータはここに移動し、元に戻すことができます。')); return; }
     out.append(h('p', { class: 'note', text: 'ごみ箱のデータは集計に含まれません。完全に削除するまで保持されます。' }),
-      h('div', { class: 'tx-list' }, items.map(it => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: label(it) }), h('span', { class: 'tx-sub', text: '削除日 ' + fmtDate((it.doc.del || '').slice(0, 10)) })),
+      h('div', { class: 'tx-list' }, items.map(it => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: label(it) }), h('span', { class: 'tx-sub', text: '削除日 ' + fmtDate(localDate(it.doc.del)) })),
         h('span', { class: 'row-acts' }, btn('元に戻す', { cls: 'sm', icon: 'undo', onclick: () => { Store.restore(it.kind, it.doc.id); toast('元に戻しました', 'ok'); } }),
           btn('完全に削除', { cls: 'sm danger-text', onclick: async () => { if (await confirmDlg('完全に削除しますか？', { detail: 'この操作は取り消せません。', ok: '完全に削除', danger: true })) { await purge(it); } } }))))),
       btn('ごみ箱を空にする', { cls: 'danger-text', id: 'trash-empty', onclick: async () => { if (await confirmDlg('ごみ箱の ' + items.length + '件をすべて完全に削除しますか？', { detail: 'この操作は取り消せません。', ok: 'すべて完全に削除', danger: true })) { for (const it of items) await purge(it); toast('ごみ箱を空にしました'); } } }));

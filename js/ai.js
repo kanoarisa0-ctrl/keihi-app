@@ -9,7 +9,7 @@
 'use strict';
 const AI = (() => {
   const CFG_KEY = 'kh_ai_cfg', BATCH_KEY = 'kh_ai_batches';
-  const CHATGPT_MAX = 10, API_CHUNK = 5;
+  const CHATGPT_MAX = 10, API_CHUNK = 1; // 1回1枚（中継サーバーの無料枠のCPU時間制限内に収めるため）
   const METHOD_LABEL = { cash: '現金', card: 'クレジットカード', emoney: '電子決済' };
   const MODES = [['device', '端末内OCRのみ'], ['chatgpt', 'ChatGPT Plus（半自動）'], ['api', 'Claude API（自動）']];
 
@@ -17,12 +17,14 @@ const AI = (() => {
   function cfg() {
     let c = {};
     try { c = JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch (e) { /* 既定値 */ }
-    return Object.assign({ mode: 'device', proxyUrl: '', token: '', consentApi: null, consentChatgpt: null, autoOnCapture: true }, c);
+    return Object.assign({ mode: 'device', proxyUrl: '', session: null, consentApi: null, consentChatgpt: null, autoOnCapture: true }, c);
   }
   function setCfg(patch) { const c = Object.assign(cfg(), patch); localStorage.setItem(CFG_KEY, JSON.stringify(c)); return c; }
   const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
-  function apiConfigured(c) { c = c || cfg(); return c.mode === 'api' && !!c.proxyUrl && !!c.token && !!c.consentApi; }
-  function shouldAutoRead() { const c = cfg(); return apiConfigured(c) && c.autoOnCapture && online(); }
+  function apiConfigured(c) { c = c || cfg(); return c.mode === 'api' && !!c.proxyUrl && !!c.consentApi; }
+  /* 本人確認済み（ログイン中）か。ログインは AI 読み取りを使うときだけ必要で、アプリの通常利用には不要 */
+  function loggedIn(c) { c = c || cfg(); return !!(c.session && c.session.token && c.session.expires > Date.now()); }
+  function shouldAutoRead() { const c = cfg(); return apiConfigured(c) && loggedIn(c) && c.autoOnCapture && online(); }
 
   function ctx() {
     const S = Store.st.settings;
@@ -84,18 +86,102 @@ const AI = (() => {
   /* ---- Claude API（中継サーバー経由） ---- */
   async function call(path, body) {
     const c = cfg();
-    if (!c.proxyUrl || !c.token) throw new Error('中継サーバーのURLとアクセストークンを設定してください');
+    if (!c.proxyUrl) throw new Error('中継サーバーのURLを設定してください');
     const url = c.proxyUrl.replace(/\/+$/, '') + path;
     let res;
+    // 海外のローミング回線などで応答が返らない場合でも、読み取り待ちが続かないよう時間で打ち切る（画像は端末に残る）
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), path === '/v1/extract' ? 75000 : 20000) : null;
     try {
-      res = await fetch(url, { method: body ? 'POST' : 'GET', headers: Object.assign({ authorization: 'Bearer ' + c.token }, body ? { 'content-type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
-    } catch (e) { throw new Error('中継サーバーに接続できませんでした（通信状態・URLを確認してください）'); }
+      res = await fetch(url, { signal: ctl ? ctl.signal : undefined, method: body ? 'POST' : 'GET', headers: Object.assign(c.session && c.session.token ? { authorization: 'Bearer ' + c.session.token } : {}, body ? { 'content-type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
+    } catch (e) { clearTimeout(timer); throw new Error(e && e.name === 'AbortError' ? '中継サーバーからの応答がありませんでした（時間切れ）。通信状態の良い場所でもう一度お試しください' : '中継サーバーに接続できませんでした（通信状態・URLを確認してください）'); }
+    clearTimeout(timer);
     let j = null;
     try { j = await res.json(); } catch (e) { /* 下でエラー */ }
-    if (!res.ok) { const err = new Error((j && j.message) || ('中継サーバーのエラー（' + res.status + '）')); err.code = j && j.error; err.data = j; throw err; }
+    if (!res.ok) {
+      const err = new Error((j && j.message) || ('中継サーバーのエラー（' + res.status + '）')); err.code = j && j.error; err.data = j;
+      if (err.code === 'login_required') setCfg({ session: null });
+      throw err;
+    }
     return j || {};
   }
   const status = () => call('/v1/status');
+
+
+  /* ---- 本人認証（パスキー：Face ID / Touch ID）。AI読み取りを使うときだけ必要 ---- */
+  const bufToB64u = b => { const u = new Uint8Array(b); let s = ''; for (const x of u) s += String.fromCharCode(x); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+  const b64uToBuf = str => { const s = String(str).replace(/-/g, '+').replace(/_/g, '/'); const bin = atob(s + '='.repeat((4 - s.length % 4) % 4)); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out.buffer; };
+  const credJson = c => ({ id: c.id, rawId: bufToB64u(c.rawId), type: c.type, response: Object.assign({ clientDataJSON: bufToB64u(c.response.clientDataJSON) },
+    c.response.attestationObject ? { attestationObject: bufToB64u(c.response.attestationObject) } : {},
+    c.response.authenticatorData ? { authenticatorData: bufToB64u(c.response.authenticatorData), signature: bufToB64u(c.response.signature), userHandle: c.response.userHandle ? bufToB64u(c.response.userHandle) : null } : {}) });
+  const passkeyAvailable = () => typeof window !== 'undefined' && !!window.PublicKeyCredential && !!(navigator.credentials && navigator.credentials.create);
+  function saveSession(j) { setCfg({ session: { token: j.token, expires: j.expires } }); if (typeof drawBanner === 'function') drawBanner(); }
+  const deviceName = () => /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) ? 'iPad' : /Mac/.test(navigator.userAgent) ? 'Mac' : '端末';
+
+  /* 初回のみ: この端末のパスキーを登録（登録コードが必要）。iCloud キーチェーンで Mac にも同期される */
+  function openRegister() {
+    return new Promise(resolve => {
+      let opts = null, done = false;
+      const code = inp('ai-setup-code', 'password', '', { placeholder: '登録コード（中継サーバーに設定した値）', autocomplete: 'off' });
+      const msg = h('p', { class: 'note', id: 'ai-reg-msg' });
+      const finish = v => { if (done) return; done = true; s.close(); resolve(v); };
+      const stepBtn = btn('次へ', { cls: 'primary', id: 'ai-reg-next', onclick: async () => {
+        msg.textContent = '確認中…';
+        try { opts = await call('/v1/auth/register/options', { setupCode: code.value.trim() }); }
+        catch (e) { msg.textContent = e.message; return; }
+        msg.textContent = '「Face ID で登録」を押してください。';
+        stepBtn.hidden = true; regBtn.hidden = false;
+      } });
+      const regBtn = btn('Face ID / Touch ID で登録', { cls: 'primary big', id: 'ai-reg-go', onclick: async () => {
+        try {
+          const cred = await navigator.credentials.create({ publicKey: {
+            rp: { id: opts.rpId, name: 'MY FINANCE' }, user: { id: b64uToBuf(opts.userId), name: 'owner', displayName: 'MY FINANCE' },
+            challenge: b64uToBuf(opts.challenge), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 120000,
+            excludeCredentials: (opts.exclude || []).map(id => ({ type: 'public-key', id: b64uToBuf(id) })),
+            authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' }, attestation: 'none' } });
+          const j = await call('/v1/auth/register/verify', { setupCode: code.value.trim(), credential: credJson(cred), name: deviceName() });
+          saveSession(j); toast('この端末を登録し、ログインしました', 'ok'); finish(true);
+        } catch (e) { msg.textContent = 'パスキーを登録できませんでした（' + (e.message || e.name) + '）。下の「登録コードでログイン」もお使いいただけます。'; }
+      } });
+      regBtn.hidden = true;
+      const codeBtn = btn('登録コードでログイン（予備）', { cls: 'sm', id: 'ai-code-login', onclick: async () => {
+        try { saveSession(await call('/v1/auth/code-login', { setupCode: code.value.trim() })); toast('ログインしました', 'ok'); finish(true); }
+        catch (e) { msg.textContent = e.message; }
+      } });
+      const s = Sheet.open({ title: 'この端末を登録（初回のみ）', onClose: () => finish(false), body: h('div', { class: 'form' },
+        h('p', { class: 'note', text: 'AI読み取りは、あなた本人だけが使えるよう Face ID / Touch ID（パスキー）で確認します。初回だけ、中継サーバーに設定した登録コードを入力してください。登録したパスキーは iCloud キーチェーンで Mac にも同期されます。' }),
+        field('登録コード', code), msg, h('div', { class: 'btn-row' }, stepBtn, regBtn), codeBtn) });
+    });
+  }
+  /* ログイン（30日有効）。Safari は操作の直後でないと Face ID を開けないため、準備ができてからボタンを押してもらう */
+  function openLogin() {
+    return new Promise(resolve => {
+      let opts = null, done = false;
+      const msg = h('p', { class: 'note', id: 'ai-login-msg', text: '準備しています…' });
+      const finish = v => { if (done) return; done = true; s.close(); resolve(v); };
+      const go = btn('Face ID / Touch ID で本人確認', { cls: 'primary big', id: 'ai-login-go', disabled: true, onclick: async () => {
+        try {
+          const cred = await navigator.credentials.get({ publicKey: { challenge: b64uToBuf(opts.challenge), rpId: opts.rpId, timeout: 120000, userVerification: 'required',
+            allowCredentials: (opts.allow || []).map(id => ({ type: 'public-key', id: b64uToBuf(id) })) } });
+          saveSession(await call('/v1/auth/login/verify', { credential: credJson(cred) }));
+          toast('本人確認できました（30日間有効）', 'ok'); finish(true);
+        } catch (e) { msg.textContent = '本人確認できませんでした（' + (e.message || e.name) + '）。'; refresh(); }
+      } });
+      const refresh = () => call('/v1/auth/login/options', {}).then(o => { opts = o; go.disabled = false; msg.textContent = 'ボタンを押して本人確認してください。'; },
+        e => { msg.textContent = e.code === 'not_registered' ? 'この端末はまだ登録されていません。' : e.message; if (e.code === 'not_registered') regLink.hidden = false; });
+      const regLink = btn('この端末を登録する', { cls: 'sm', id: 'ai-login-register', onclick: async () => { const ok = await openRegister(); finish(ok); } });
+      regLink.hidden = true;
+      const s = Sheet.open({ title: 'AI読み取りの本人確認', onClose: () => finish(false), body: h('div', { class: 'stack' },
+        h('p', { class: 'note', text: 'AI読み取りはあなた本人だけが使えるようにしています（アプリの通常の利用にログインは不要です）。' }),
+        msg, go, h('div', { class: 'btn-row' }, regLink, btn('登録コードでログイン（予備）', { cls: 'sm', id: 'ai-login-code', onclick: async () => { const ok = await openRegister(); finish(ok); } }))) });
+      if (!passkeyAvailable()) msg.textContent = 'この環境ではパスキーを使えません。「登録コードでログイン」をお使いください。'; else refresh();
+    });
+  }
+  async function logoutAll() {
+    if (!(await confirmDlg('すべての端末のAI読み取りのログインを解除しますか？', { detail: '保存データには影響しません。次に使うときにもう一度本人確認が必要になります。', ok: '解除する' }))) return;
+    try { await call('/v1/auth/logout-all', {}); } catch (e) { /* 期限切れでも端末側は解除する */ }
+    setCfg({ session: null }); toast('ログインを解除しました', 'ok');
+  }
 
   /* 指定した領収書をAPIでまとめて読み取る。失敗しても画像はそのまま（未処理のまま残る） */
   async function readWithApi(rcIds, opts) {
@@ -125,7 +211,7 @@ const AI = (() => {
       } catch (e) {
         out.failed += chunk.length; out.errors.push(e.message);
         chunk.forEach(id => markErr(id, e.message));
-        if (['budget_exceeded', 'daily_limit', 'unauthorized', 'not_configured', 'upstream_auth', 'forbidden_origin'].includes(e.code)) break; // 続けても失敗するので止める
+        if (['budget_exceeded', 'daily_limit', 'login_required', 'locked', 'rate_limited', 'not_configured', 'upstream_auth', 'forbidden_origin'].includes(e.code)) break; // 続けても失敗するので止める
       }
     }
     return out;
@@ -137,6 +223,7 @@ const AI = (() => {
     const list = pending();
     if (!list.length) { toast('未処理の領収書はありません'); return; }
     if (!online()) { toast('オフラインです。通信が回復してから読み取れます（画像は端末に保存されています）', 'warn'); return; }
+    if (!loggedIn()) { const ok = await openLogin(); if (!ok) return; }
     const est = AiPrompt.estimate((cfg().lastModel) || 'claude-haiku-5-5');
     const ok = await confirmDlg('未処理の領収書 ' + list.length + ' 件を AI（Claude）で読み取りますか？', {
       detail: '領収書の画像を中継サーバー経由で Anthropic へ送信します。費用の目安: 約' + (est ? Math.max(1, Math.round(est.perReceiptJpy * list.length)) : '?') + '円（月の上限を超える場合は自動で止まります）', ok: '読み取る' });
@@ -234,6 +321,8 @@ const AI = (() => {
   function importChatgpt(text) {
     const pre = AiPrompt.extractJson(text);
     const list = batches();
+    // 回答にバッチIDがあるのに見つからない場合は、別の領収書に誤って紐付けないよう取り込まない
+    if (pre && pre.batch && !list.find(x => x.id === pre.batch)) return { ok: false, error: 'この回答（バッチ ' + pre.batch + '）に対応する読み取り依頼がこの端末にありません。送信した端末で取り込んでください。' };
     const b = (pre && pre.batch && list.find(x => x.id === pre.batch)) || openBatch();
     if (!b) return { ok: false, error: '対応する読み取り依頼（バッチ）が見つかりません。先に「ChatGPTでまとめて読み取る」から送ってください。' };
     const labels = b.items.map(x => x.label);
@@ -242,7 +331,8 @@ const AI = (() => {
     const rcIds = [];
     for (const it of r.items) {
       const m = b.items.find(x => x.label === it.label);
-      if (m && Store.st.rc.get(m.rcId)) { applyItem(m.rcId, it, 'chatgpt'); rcIds.push(m.rcId); }
+      const rc = m && Store.st.rc.get(m.rcId);
+      if (rc && !rc.del && !rc.txId) { applyItem(m.rcId, it, 'chatgpt'); rcIds.push(m.rcId); } // 削除済み・登録済みの領収書は上書きしない
     }
     saveBatches(list.map(x => x.id === b.id ? Object.assign(x, { imported: nowIso() }) : x));
     if (typeof drawBanner === 'function') drawBanner();
@@ -262,6 +352,7 @@ const AI = (() => {
     if (!list.length) { toast('確認待ちの読み取り結果はありません'); return; }
     const rows = list.map(rc => {
       const f = (rc.ai && rc.ai.fields) || (rc.ocr && rc.ocr.fields) || {};
+      if (f.payee) { const c = Ocr.correctPayee(f.payee, txs, S.payeeLearned); if (c && c.learned) f.payee = c.payee; } // 本人が以前に直した表記を反映
       const r = { rc, date: f.date || '', dateConfident: !!(f.date && f.dateConfident !== false), amount: f.amount != null ? f.amount : '', cur: f.cur && /^[A-Z]{3}$/.test(f.cur) ? f.cur : 'JPY', payee: f.payee || '', cat: cats.includes(f.cat) ? f.cat : '', method: METHOD_LABEL[f.method] && (S.methods || []).includes(METHOD_LABEL[f.method]) ? METHOD_LABEL[f.method] : '', desc: f.desc || '', notes: rc.ai && rc.ai.notes, isReceipt: !(rc.ai && rc.ai.isReceipt === false), on: true };
       if (!r.cat) { const sg = Ocr.suggestCat(r.payee, '', txs, 'exp'); if (sg && cats.includes(sg.cat)) r.cat = sg.cat; }
       return r;
@@ -320,6 +411,8 @@ const AI = (() => {
       for (const r of targets) {
         const amount = num(r.amount);
         if (!(amount > 0) || !r.date) continue;
+        const latest = Store.st.rc.get(r.rc.id);
+        if (!latest || latest.del || latest.txId) continue; // 別の画面ですでに登録済み（二重登録防止）
         let rate = 1, jpy = amount, missing = false;
         if (r.cur !== 'JPY') {
           const fx = await FX.getRate(r.date, r.cur).catch(() => null);
@@ -333,6 +426,7 @@ const AI = (() => {
           cat: r.cat, method: r.method, tripId: trip ? trip.id : null, projId: null, memo: '', receiptIds: [r.rc.id], billed: null, selfJpy: null, settle: null,
         });
         Store.put('tx', o);
+        if (typeof learnFromCorrection === 'function') learnFromCorrection([r.rc.id], o);
         const rc = Store.st.rc.get(r.rc.id);
         if (rc) Store.put('rc', Object.assign({}, rc, { txId: o.id, status: 'review' }));
         n++;
@@ -385,36 +479,40 @@ const AI = (() => {
         h('p', { class: 'note', text: 'おすすめ: ChatGPT の「設定 → データコントロール → すべての人のためにモデルを改善する」をオフにしてください。中国本土では ChatGPT を利用できません（画像は保存され、後でまとめて読み取れます）。' }));
       if (c.mode === 'api') {
         const url = inp('ai-proxy-url', 'url', c.proxyUrl, { placeholder: 'https://keihi-ai-proxy.xxxx.workers.dev' });
-        const tok = inp('ai-token', 'password', c.token, { placeholder: 'アクセストークン', autocomplete: 'off' });
         const stEl = h('div', { id: 'ai-status' });
         const est = AiPrompt.estimate('claude-haiku-5-5');
+        const loginState = loggedIn(c) ? 'ログイン中（' + fmtDate(new Date(c.session.expires).toISOString().slice(0, 10)) + ' まで有効）' : '未ログイン（AI読み取りを使うときに Face ID / Touch ID で本人確認します）';
         box.append(
-          h('p', { class: 'note', text: '撮影するだけで自動で読み取ります（Claude Haiku 5.5）。APIキーはこのアプリやGitHubには保存せず、あなた専用の中継サーバーにだけ保存します。中継サーバーの用意と Anthropic の有料（前払い）契約が必要です。設定しなくても他の機能はすべて使えます。手順: worker/README.md' }),
-          field('中継サーバーのURL', url), field('アクセストークン（APIキーではありません）', tok),
+          h('p', { class: 'note', text: '撮影するだけで自動で読み取ります（Claude Haiku 5.5）。APIキーはこのアプリやGitHubには保存せず、あなた専用の中継サーバーにだけ保存します。中継サーバーの用意と Anthropic の契約（前払い、または Claude の上位プランに含まれる API クレジット）が必要です。設定しなくても他の機能はすべて使えます。手順: worker/README.md' }),
+          field('中継サーバーのURL', url),
           h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-consent-api', checked: !!c.consentApi, onchange: e => setCfg({ consentApi: e.target.checked ? nowIso() : null }) }),
             h('span', { text: '領収書の画像を中継サーバー経由で Anthropic（Claude API）に送って読み取ることに同意します' })),
           h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-auto', checked: c.autoOnCapture, onchange: e => setCfg({ autoOnCapture: e.target.checked }) }),
             h('span', { text: 'オンライン時は撮影後すぐに読み取る（オフライン時の分は、通信回復後に確認してからまとめて読み取ります）' })),
+          h('p', { class: 'note', id: 'ai-login-state', text: '本人確認: ' + loginState }),
           h('div', { class: 'btn-row' },
-            btn('保存', { cls: 'sm primary', id: 'ai-save', onclick: () => { setCfg({ proxyUrl: url.value.trim(), token: tok.value.trim() }); toast('保存しました', 'ok'); draw(); } }),
-            btn('接続を確認', { cls: 'sm', id: 'ai-test', onclick: async () => {
-              setCfg({ proxyUrl: url.value.trim(), token: tok.value.trim() });
+            btn('保存', { cls: 'sm primary', id: 'ai-save', onclick: () => { setCfg({ proxyUrl: url.value.trim() }); toast('保存しました', 'ok'); draw(); } }),
+            btn(loggedIn(c) ? '本人確認をやり直す' : '本人確認（ログイン）', { cls: 'sm', id: 'ai-login', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openLogin()) draw(); } }),
+            btn('この端末を登録（初回）', { cls: 'sm', id: 'ai-register', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openRegister()) draw(); } }),
+            btn('接続・利用額を確認', { cls: 'sm', id: 'ai-test', onclick: async () => {
+              setCfg({ proxyUrl: url.value.trim() });
               stEl.textContent = '確認中…';
               try {
                 const j = await status(); setCfg({ lastModel: j.model });
                 clear(stEl).append(h('p', { class: 'note' + (j.ok ? '' : ' warn-note'), text: (j.ok ? '接続できました。' : '接続できましたが設定が不足しています: ' + (j.problems || []).join(' / ')) +
-                  ' モデル: ' + (j.modelName || j.model) + ' / 今月の利用額: $' + (j.spentUsd || 0).toFixed(4) + '（上限 $' + j.budgetUsd + '）/ 今月 ' + (j.monthReceipts || 0) + '枚' }));
-              } catch (e) { clear(stEl).append(h('p', { class: 'note warn-note', text: '接続できませんでした: ' + e.message })); }
-            } })),
+                  ' モデル: ' + (j.modelName || j.model) + ' / 今月の利用額: $' + (j.spentUsd || 0).toFixed(4) + '（上限 $' + j.budgetUsd + '）/ 今月 ' + (j.monthReceipts || 0) + '枚 / 登録端末 ' + ((j.devices || []).length) + '台' }));
+              } catch (e) { clear(stEl).append(h('p', { class: 'note warn-note', text: (e.code === 'login_required' ? '本人確認が必要です。「本人確認（ログイン）」を押してください。' : '接続できませんでした: ' + e.message) })); }
+            } }),
+            loggedIn(c) ? btn('すべての端末をログアウト', { cls: 'sm danger-text', id: 'ai-logout', onclick: async () => { await logoutAll(); draw(); } }) : null),
           stEl,
           est ? h('div', { class: 'note' }, h('p', { text: '費用の目安（' + est.name + '・1ドル＝' + est.usdJpy + '円換算）: 1枚 約' + est.perReceiptJpy.toFixed(2) + '円' }),
             h('p', { text: est.monthly.map(m => '月' + m.count + '枚 約' + m.jpy + '円（$' + m.usd.toFixed(2) + '）').join(' / ') }),
-            h('p', { text: '料金は前払い制で、自動チャージはオフのまま使います。中継サーバーの月上限（初期値1ドル）を超える読み取りは自動で止まります。' })) : null);
+            h('p', { text: '料金は前払い制（または上位プランの API クレジット）で、自動チャージはオフのまま使います。中継サーバーの月上限（初期値1ドル）を超える読み取りは、同時に送っても自動で止まります。中国本土・香港では Claude API を利用できないため、画像を保存して後でまとめて読み取ってください。' })) : null);
       }
     }
     draw();
     return section('領収書の読み取り方法（AI）', null, box);
   }
 
-  return { cfg, setCfg, apiConfigured, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
+  return { cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
 })();

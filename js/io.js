@@ -71,7 +71,7 @@ const IO = (() => {
   }
   async function receiptsZip(year) {
     const zip = new JSZip(); let n = 0, miss = 0;
-    const list = Store.rcs().filter(rc => { if (!year) return true; const t = rc.txId && Store.st.tx.get(rc.txId); return ((t && t.date) || rc.created || '').startsWith(String(year)); });
+    const list = Store.rcs().filter(rc => { if (!year) return true; const t = rc.txId && Store.st.tx.get(rc.txId); return ((t && t.date) || localDate(rc.created)).startsWith(String(year)); });
     for (const rc of list) {
       try {
         const b = await Store.imageBlob(rc); if (!b) { miss++; continue; }

@@ -204,9 +204,12 @@ const Ocr = (() => {
   /* OCRで読み取った支払先を、過去の登録履歴と照合して訂正する。
      近い名称が履歴にあればそちらを採用（OCRの誤認識を自動訂正・confident:true）。
      無ければ読み取り結果をそのまま使うが、文字列が不自然なら confident:false にして確認を促す。 */
-  function correctPayee(raw, history) {
+  function correctPayee(raw, history, learned) {
     raw = String(raw || '').trim();
     if (!raw) return null;
+    // 本人が以前に修正した表記（学習済み）を最優先で使う
+    const lk = norm(raw);
+    if (learned && lk && learned[lk]) return { payee: learned[lk], confident: true, learned: true };
     const aliased = normalizeChainName(raw);
     if (aliased !== raw) return { payee: aliased, confident: true }; // 既知チェーンの表記ゆれは確定的に正規化
     const names = [...new Set((history || []).map(t => t.payee).filter(Boolean))];
@@ -218,7 +221,8 @@ const Ocr = (() => {
     }
     if (best != null) {
       const maxLen = Math.max(norm(raw).length, norm(best).length) || 1;
-      if (bestDist > 0 && bestDist <= Math.max(1, Math.floor(maxLen * 0.3))) return { payee: best, confident: true };
+      // 短い名前（例: JR西日本 / JR東日本）は1文字違いでも別の店の可能性が高いため、置き換えても「要確認」にする
+      if (bestDist > 0 && bestDist <= Math.max(1, Math.floor(maxLen * 0.3))) return { payee: best, confident: maxLen >= 8 && bestDist <= Math.floor(maxLen * 0.2) };
     }
     return { payee: raw, confident: looksSanePayee(raw) };
   }

@@ -29,7 +29,7 @@ const Receipts = {
         const hash = await Img.hash(file).catch(() => null);
         if (hash) {
           const dup = Store.rcs().find(r => r.hash === hash);
-          if (dup && !(await confirmDlg('同じ領収書がすでに登録されています。もう一度追加しますか？', { detail: (dup.name || '') + '（' + fmtDate((dup.created || '').slice(0, 10)) + ' 登録）', ok: '追加する' }))) continue;
+          if (dup && !(await confirmDlg('同じ領収書がすでに登録されています。もう一度追加しますか？', { detail: (dup.name || '') + '（' + fmtDate(localDate(dup.created)) + ' 登録）', ok: '追加する' }))) continue;
         }
         const id = uid('r');
         let blob;
@@ -41,7 +41,10 @@ const Receipts = {
         let ref;
         try { ref = await Store.saveImage(id, blob); }
         catch (e) { toast('領収書を保存できませんでした（' + ((e && (e.message || e.code)) || '不明') + '）', 'err'); continue; }
-        const rc = Store.put('rc', Object.assign({ id, status: 'new', hash, name: file.name || (isPdf ? 'receipt.pdf' : 'photo.jpg'), size: blob.size, txId: opts.txId || null }, ref));
+        // 取引の編集中に追加した領収書は、その取引を保存した時点で紐付ける（キャンセル時に「登録済み」に見えないように）
+        const rc = Store.put('rc', Object.assign({ id, status: 'new', hash, name: file.name || (isPdf ? 'receipt.pdf' : 'photo.jpg'), size: blob.size, txId: null }, ref));
+        try { await Store.written(id); }
+        catch (e) { toast('領収書の記録を保存できませんでした（容量不足の可能性）。画像データは保存済みです。バックアップを作成してください。', 'err'); }
         Receipts.blobs.set(id, blob);
         out.push(rc);
         Receipts.runOcr(id).catch(e => console.error('[Receipts] OCR起動エラー', e));
@@ -310,7 +313,7 @@ function openTxForm(kind, existing, pre) {
       applyTripForDate();
     } else if (!touched.has('date')) { fDate.classList.add('needs-review'); unsure.push('日付'); }
     if (!touched.has('payee') && !fPayee.value) {
-      const corrected = Ocr.correctPayee(f.payee, txs);
+      const corrected = Ocr.correctPayee(f.payee, txs, S.payeeLearned);
       if (corrected && corrected.payee) {
         fPayee.value = corrected.payee; filled.push('支払先');
         if (!corrected.confident || f.lowQuality) { fPayee.classList.add('needs-review'); unsure.push('支払先'); }
@@ -431,6 +434,7 @@ function openTxForm(kind, existing, pre) {
       if (!(await confirmDlg('同じ日付・金額の取引がすでに登録されています。重複していませんか？', { detail: fmtDate(d.date) + ' ' + (d.payee || '') + ' ' + money(d.amount, d.cur), ok: 'このまま保存' }))) return false;
     }
     Store.put('tx', o);
+    learnFromCorrection(t.receiptIds, o);
     for (const rid of t.receiptIds) { const rc = Store.st.rc.get(rid); if (rc && rc.txId !== o.id) Store.put('rc', Object.assign({}, rc, { txId: o.id, status: 'review' })); }
     if (existing) for (const rid of (existing.receiptIds || [])) if (!t.receiptIds.includes(rid)) { const rc = Store.st.rc.get(rid); if (rc) Store.put('rc', Object.assign({}, rc, { txId: null })); }
     if (fx && rate > 0 && S.rates[cur] !== rate) Store.saveSettings({ rates: Object.assign({}, S.rates, { [cur]: rate }) });
@@ -439,6 +443,21 @@ function openTxForm(kind, existing, pre) {
     return true;
   }
   return sheet;
+}
+
+/* 本人の修正を次回以降に活かす: 領収書から読み取った支払先を本人が直した場合、その対応を覚える（端末の設定に保存・バックアップ対象） */
+function learnFromCorrection(receiptIds, tx) {
+  try {
+    const rc = (receiptIds || []).map(id => Store.st.rc.get(id)).find(r => r && r.ocr && r.ocr.fields && r.ocr.fields.payee);
+    if (!rc || !tx.payee) return;
+    const raw = norm(rc.ocr.fields.payee);
+    if (!raw || raw === norm(tx.payee)) return;
+    const S = Store.st.settings, cur = S.payeeLearned || {};
+    if (cur[raw] === tx.payee) return;
+    const next = Object.assign({}, cur, { [raw]: tx.payee });
+    const keys = Object.keys(next); if (keys.length > 500) delete next[keys[0]]; // 古いものから整理（上限500件）
+    Store.saveSettings({ payeeLearned: next });
+  } catch (e) { console.warn('[学習] 保存できませんでした', e); }
 }
 
 /* 「＋」ボタンのメニュー */

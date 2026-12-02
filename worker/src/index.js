@@ -2,74 +2,62 @@
    目的: Claude API の APIキーを「ブラウザにも公開GitHubにも置かない」ため。キーは Cloudflare の暗号化シークレットにだけ保存する。
 
    安全装置（すべてサーバー側で強制。設定が欠けている場合は「使えない」側に倒す＝fail closed）:
-   - アクセストークン（APP_TOKEN）: アプリからの要求であることの確認。APIキーとは別物で、漏れても無効化・再発行できる
+   - 本人認証: パスキー（Face ID / Touch ID）。初回のみ登録コード（SETUP_CODE）で端末を登録し、以後は顔認証でログイン（30日有効）。
+     アプリの通常利用・オフライン利用にはログイン不要。AI読み取りを使うときだけ必要
    - 送信元の制限（ALLOWED_ORIGINS）: 公開アプリのURL以外のWebページからは呼べない
-   - 月の利用上限（MONTHLY_BUDGET_USD）: 実際の使用量（usage）から費用を計算して KV に記録し、上限を超える要求は拒否
-   - 1日の枚数上限（DAILY_MAX_RECEIPTS）、1回あたりの枚数・サイズ上限
+   - 月の利用上限（MONTHLY_BUDGET_USD）: 呼び出し前に最悪の場合の費用を予約し、超えるなら拒否。同時要求でも超えない（Guard が順番に処理）
+   - 1日の枚数上限・1分あたりの要求数・登録コードの総当たり防止
    - 料金表にないモデルは使わない（費用を計算できないため）
    エンドポイント:
-     GET  /v1/status   … 接続確認・今月の利用額・上限
-     POST /v1/extract  … 領収書画像（最大5枚）を読み取り、共通形式（js/ai-prompt.js）で返す */
+     POST /v1/auth/register/options, /v1/auth/register/verify … 端末の登録（登録コードが必要）
+     POST /v1/auth/login/options, /v1/auth/login/verify       … Face ID / Touch ID でログイン
+     POST /v1/auth/code-login                                  … 予備のログイン（登録コード。パスキーが使えない場合）
+     POST /v1/auth/logout-all                                  … すべての端末をログアウト
+     GET  /v1/status                                           … 今月の利用額・上限・登録端末
+     POST /v1/extract                                          … 領収書画像（最大5枚）を読み取る */
 import Anthropic from '@anthropic-ai/sdk';
 import AiPrompt from '../../js/ai-prompt.js';
+export { Guard } from './guard.js';
 
 const MAX_ITEMS = 5;
-const MAX_ITEM_B64 = 5 * 1024 * 1024 * 4 / 3;   // 1枚あたり約5MB（base64）
+const MAX_ITEM_B64 = 5 * 1024 * 1024 * 4 / 3;
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']);
 const MAX_OUTPUT_TOKENS = 6000;
-const WORST_INPUT_TOKENS_PER_ITEM = 6000;        // 事前の上限チェック用（実際の請求は usage から計算）
+const WORST_INPUT_TOKENS_PER_ITEM = 6000;
 
-const json = (obj, status, headers) => new Response(JSON.stringify(obj), { status: status || 200, headers: Object.assign({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, headers || {}) });
+const json = (obj, status) => new Response(JSON.stringify(obj), { status: status || 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+const origins = env => String(env.ALLOWED_ORIGINS || 'https://kanoarisa0-ctrl.github.io').split(',').map(s => s.trim()).filter(Boolean);
 
 function corsHeaders(request, env) {
   const origin = request.headers.get('origin') || '';
-  const allowed = String(env.ALLOWED_ORIGINS || 'https://kanoarisa0-ctrl.github.io').split(',').map(s => s.trim()).filter(Boolean);
-  if (!allowed.includes(origin)) return null;
+  if (!origins(env).includes(origin)) return null;
   return { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'authorization, content-type', 'access-control-max-age': '600', vary: 'origin' };
-}
-
-function sameToken(a, b) {
-  a = String(a || ''); b = String(b || '');
-  if (!a || !b || a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-
-/* 日本時間の年月・年月日（利用上限は日本時間の暦月で数える） */
-function jstKeys(now) {
-  const d = new Date((now || Date.now()) + 9 * 3600 * 1000).toISOString();
-  return { month: d.slice(0, 7), day: d.slice(0, 10) };
 }
 
 function priceOf(model) { return AiPrompt.PRICES[model] || null; }
 const costUsd = (p, inTok, outTok) => (inTok * p.in + outTok * p.out) / 1e6;
 
-async function readUsage(env, keys) {
-  const [m, d] = await Promise.all([env.USAGE.get('spend:' + keys.month, 'json'), env.USAGE.get('count:' + keys.day, 'json')]);
-  return { spentUsd: (m && m.usd) || 0, monthReceipts: (m && m.n) || 0, todayReceipts: (d && d.n) || 0 };
-}
-
 function config(env) {
   const model = env.MODEL || 'claude-haiku-5-5';
   const budget = Number(env.MONTHLY_BUDGET_USD);
-  const dailyMax = Number(env.DAILY_MAX_RECEIPTS || 200);
   const problems = [];
   if (!env.ANTHROPIC_API_KEY) problems.push('APIキー（ANTHROPIC_API_KEY）が未設定です');
-  if (!env.APP_TOKEN) problems.push('アクセストークン（APP_TOKEN）が未設定です');
-  if (!env.USAGE) problems.push('利用額の記録先（KV: USAGE）が未設定です');
+  if (!env.SETUP_CODE) problems.push('登録コード（SETUP_CODE）が未設定です');
+  if (!env.GUARD) problems.push('認証・利用上限の管理（Durable Object: GUARD）が未設定です');
   if (!(budget > 0)) problems.push('月の利用上限（MONTHLY_BUDGET_USD）が未設定または0です');
   if (!priceOf(model)) problems.push('料金表にないモデルです: ' + model);
-  return { model, budget: budget > 0 ? budget : 0, dailyMax, problems };
+  return { model, budget: budget > 0 ? budget : 0, dailyMax: Number(env.DAILY_MAX_RECEIPTS || 200), problems };
 }
 
-async function handleStatus(env, cfg) {
-  const keys = jstKeys();
-  const u = env.USAGE ? await readUsage(env, keys) : { spentUsd: 0, monthReceipts: 0, todayReceipts: 0 };
-  return json({ ok: cfg.problems.length === 0, problems: cfg.problems, model: cfg.model, modelName: (priceOf(cfg.model) || {}).name || cfg.model,
-    month: keys.month, budgetUsd: cfg.budget, spentUsd: Math.round(u.spentUsd * 10000) / 10000, monthReceipts: u.monthReceipts, todayReceipts: u.todayReceipts, dailyMax: cfg.dailyMax,
-    estimate: AiPrompt.estimate(cfg.model) });
+/* Guard（Durable Object、1インスタンス）への問い合わせ */
+async function guard(env, op, args) {
+  const stub = env.GUARD.get(env.GUARD.idFromName('owner'));
+  const res = await stub.fetch('https://guard/op', { method: 'POST', body: JSON.stringify({ op, args }) });
+  const j = await res.json();
+  if (!res.ok) { const e = new Error(j.message || 'error'); e.status = res.status; e.code = j.error; throw e; }
+  return j;
 }
+const bearer = request => (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
 
 function validateItems(body) {
   const items = Array.isArray(body && body.items) ? body.items : null;
@@ -85,22 +73,15 @@ function validateItems(body) {
 }
 
 async function handleExtract(request, env, cfg, deps) {
-  if (cfg.problems.length) return json({ error: 'not_configured', message: '中継サーバーの設定が完了していません: ' + cfg.problems.join(' / ') }, 503);
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: 'bad_request', message: 'JSONではありません' }, 400); }
   const bad = validateItems(body);
   if (bad) return json({ error: 'bad_request', message: bad }, 400);
   const items = body.items, ctx = body.context || {};
   const price = priceOf(cfg.model);
-
-  // 事前チェック: 最悪の場合の費用を足しても上限を超えないか・1日の枚数上限
-  const keys = jstKeys();
-  const usage = await readUsage(env, keys);
   const worst = costUsd(price, WORST_INPUT_TOKENS_PER_ITEM * items.length + 3000, MAX_OUTPUT_TOKENS);
-  if (usage.spentUsd + worst > cfg.budget) {
-    return json({ error: 'budget_exceeded', message: '今月の利用上限（' + cfg.budget + 'ドル）に達するため読み取りを止めました。画像は端末に保存されています。', spentUsd: usage.spentUsd, budgetUsd: cfg.budget }, 402);
-  }
-  if (usage.todayReceipts + items.length > cfg.dailyMax) return json({ error: 'daily_limit', message: '1日の読み取り枚数の上限（' + cfg.dailyMax + '枚）に達しました' }, 429);
+  // 最悪の場合の費用を先に予約（本人確認・上限・枚数・頻度の確認を含む）。超える場合はここで止まり、API は呼ばない
+  const { reservation } = await guard(env, 'reserve', { token: bearer(request), worstUsd: worst, items: items.length, budgetUsd: cfg.budget, dailyMax: cfg.dailyMax });
 
   const content = [];
   for (const it of items) {
@@ -120,6 +101,8 @@ async function handleExtract(request, env, cfg, deps) {
       messages: [{ role: 'user', content }],
     });
   } catch (e) {
+    // API が要求を処理しなかった場合（認証・混雑・接続エラー等）は課金されないため、予約を0円で確定する
+    await guard(env, 'settle', { reservation, actualUsd: 0 }).catch(() => {});
     if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return json({ error: 'upstream_auth', message: 'Claude API のキーが無効か、権限がありません（中継サーバーの ANTHROPIC_API_KEY を確認）' }, 502);
     if (e instanceof Anthropic.RateLimitError) return json({ error: 'upstream_rate_limit', message: 'Claude API が混み合っています。しばらくしてから再度お試しください' }, 503);
     if (e instanceof Anthropic.BadRequestError) return json({ error: 'upstream_bad_request', message: 'Claude API が要求を受け付けませんでした: ' + String(e.message || '').slice(0, 200) }, 502);
@@ -128,16 +111,13 @@ async function handleExtract(request, env, cfg, deps) {
     return json({ error: 'internal', message: '読み取り中にエラーが発生しました' }, 500);
   }
 
-  // 実際の使用量から費用を記録（失敗した読み取りでも、課金された分は必ず記録する）
-  const inTok = (msg.usage && (msg.usage.input_tokens || 0) + (msg.usage.cache_creation_input_tokens || 0) + (msg.usage.cache_read_input_tokens || 0)) || 0;
-  const outTok = (msg.usage && msg.usage.output_tokens) || 0;
+  // 実際の使用量から費用を確定（読み取り結果が使えなくても、課金された分は必ず記録する）
+  const u = msg.usage || {};
+  const inTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  const outTok = u.output_tokens || 0;
   const spent = costUsd(price, inTok, outTok);
-  const after = await readUsage(env, keys);
-  await Promise.all([
-    env.USAGE.put('spend:' + keys.month, JSON.stringify({ usd: after.spentUsd + spent, n: after.monthReceipts + items.length }), { expirationTtl: 400 * 86400 }),
-    env.USAGE.put('count:' + keys.day, JSON.stringify({ n: after.todayReceipts + items.length }), { expirationTtl: 3 * 86400 }),
-  ]);
-  const meta = { model: msg.model || cfg.model, costUsd: Math.round(spent * 1e6) / 1e6, spentUsd: Math.round((after.spentUsd + spent) * 10000) / 10000, budgetUsd: cfg.budget, usage: { input: inTok, output: outTok } };
+  const settled = await guard(env, 'settle', { reservation, actualUsd: spent });
+  const meta = { model: msg.model || cfg.model, costUsd: Math.round(spent * 1e6) / 1e6, spentUsd: Math.round((settled.spentUsd || 0) * 10000) / 10000, budgetUsd: cfg.budget, usage: { input: inTok, output: outTok } };
 
   if (msg.stop_reason === 'refusal') return json(Object.assign({ error: 'refused', message: 'AIがこの画像の読み取りを断りました' }, meta), 422);
   if (msg.stop_reason === 'max_tokens') return json(Object.assign({ error: 'truncated', message: '読み取り結果が長すぎて途中で切れました。枚数を減らして再度お試しください' }, meta), 422);
@@ -145,22 +125,40 @@ async function handleExtract(request, env, cfg, deps) {
   let parsed = null;
   try { parsed = JSON.parse(text); } catch (e) { /* 下でエラーにする */ }
   if (!parsed || !Array.isArray(parsed.receipts)) return json(Object.assign({ error: 'bad_output', message: 'AIの回答を解釈できませんでした' }, meta), 502);
-  // 生の回答をそのまま返す（検証・正規化はアプリ側で AiPrompt.parseResult を使って行う。サーバーとアプリで同じ規則）
+  // 検証・正規化はアプリ側で AiPrompt.parseResult を使って行う（サーバーとアプリで同じ規則）
   return json(Object.assign({ receipts: parsed.receipts }, meta));
 }
 
+async function route(request, env, cfg, deps) {
+  const url = new URL(request.url), p = url.pathname, m = request.method;
+  if (m === 'GET' && p === '/v1/health') return json({ ok: true });
+  if (cfg.problems.length) return json({ error: 'not_configured', message: '中継サーバーの設定が完了していません: ' + cfg.problems.join(' / ') }, 503);
+  const body = m === 'POST' && p.startsWith('/v1/auth/') ? await request.json().catch(() => ({})) : null;
+  if (m === 'POST' && p === '/v1/auth/register/options') return json(await guard(env, 'regOptions', { setupCode: body.setupCode }));
+  if (m === 'POST' && p === '/v1/auth/register/verify') return json(await guard(env, 'regVerify', { setupCode: body.setupCode, credential: body.credential, name: body.name }));
+  if (m === 'POST' && p === '/v1/auth/login/options') return json(await guard(env, 'loginOptions', {}));
+  if (m === 'POST' && p === '/v1/auth/login/verify') return json(await guard(env, 'loginVerify', { credential: body.credential }));
+  if (m === 'POST' && p === '/v1/auth/code-login') return json(await guard(env, 'codeLogin', { setupCode: body.setupCode }));
+  if (m === 'POST' && p === '/v1/auth/logout-all') return json(await guard(env, 'logoutAll', { token: bearer(request) }));
+  if (m === 'GET' && p === '/v1/status') {
+    const st = await guard(env, 'status', { token: bearer(request) });
+    return json(Object.assign({ ok: true, problems: [], model: cfg.model, modelName: (priceOf(cfg.model) || {}).name || cfg.model, budgetUsd: cfg.budget, dailyMax: cfg.dailyMax, estimate: AiPrompt.estimate(cfg.model) }, st, { spentUsd: Math.round(st.spentUsd * 10000) / 10000 }));
+  }
+  if (m === 'POST' && p === '/v1/extract') return handleExtract(request, env, cfg, deps);
+  return json({ error: 'not_found' }, 404);
+}
+
 export async function handle(request, env, deps) {
-  const url = new URL(request.url);
   const cors = corsHeaders(request, env);
   if (!cors) return json({ error: 'forbidden_origin', message: 'このアプリ以外からは利用できません' }, 403);
   const withCors = r => { for (const [k, v] of Object.entries(cors)) r.headers.set(k, v); return r; };
   if (request.method === 'OPTIONS') return withCors(new Response(null, { status: 204 }));
-  const token = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
-  if (!env.APP_TOKEN || !sameToken(token, env.APP_TOKEN)) return withCors(json({ error: 'unauthorized', message: 'アクセストークンが正しくありません' }, 401));
-  const cfg = config(env);
-  if (request.method === 'GET' && url.pathname === '/v1/status') return withCors(await handleStatus(env, cfg));
-  if (request.method === 'POST' && url.pathname === '/v1/extract') return withCors(await handleExtract(request, env, cfg, deps));
-  return withCors(json({ error: 'not_found' }, 404));
+  try {
+    return withCors(await route(request, env, config(env), deps));
+  } catch (e) {
+    if (e.status) return withCors(json({ error: e.code || 'error', message: e.message }, e.status));
+    return withCors(json({ error: 'internal', message: '内部エラーが発生しました' }, 500));
+  }
 }
 
 export default { fetch: (request, env) => handle(request, env) };

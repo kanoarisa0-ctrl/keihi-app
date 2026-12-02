@@ -1,5 +1,5 @@
 # Cloudflare Workers の設定（AI読み取り用の中継サーバー）
-# 秘密情報（APIキー・アクセストークン）はこのファイルに書かない。`wrangler secret put` で登録する（worker/README.md 参照）
+# 秘密情報（APIキー・登録コード）はこのファイルに書かない。`wrangler secret put` で登録する（worker/README.md 参照）
 name = "keihi-ai-proxy"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
@@ -7,14 +7,24 @@ compatibility_date = "2026-11-01"
 [vars]
 # 呼び出しを許可するアプリのURL（オリジン）。カンマ区切りで複数指定可
 ALLOWED_ORIGINS = "https://kanoarisa0-ctrl.github.io"
+# パスキー（Face ID / Touch ID）の RP ID。アプリのドメインと一致させる
+RP_ID = "kanoarisa0-ctrl.github.io"
 # 使用するモデル（js/ai-prompt.js の料金表にあるもののみ使用可能）
 MODEL = "claude-haiku-5-5"
-# 月の利用上限（米ドル）。これを超える読み取りはサーバー側で拒否する
+# 月の利用上限（米ドル）。これを超える読み取りはサーバー側で拒否する（同時要求でも超えない）
 MONTHLY_BUDGET_USD = "1"
 # 1日に読み取れる枚数の上限
 DAILY_MAX_RECEIPTS = "200"
 
-# 利用額の記録先（Workers KV）。作成手順は worker/README.md。id は作成後に表示される値に置き換える
-[[kv_namespaces]]
-binding = "USAGE"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+# （任意）Worker を東京リージョン付近で動かし、API への通信元を日本に固定する場合はコメントを外す（Cloudflare の Placement Hints）
+# [placement]
+# region = "aws:ap-northeast-1"
+
+# 本人認証・利用上限を管理する Durable Object（無料プランで使える SQLite 版）
+[[durable_objects.bindings]]
+name = "GUARD"
+class_name = "Guard"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Guard"]

@@ -5,7 +5,7 @@ const { chromium } = require('playwright');
 const { spawn } = require('child_process');
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const OUT = path.join(__dirname, 'out-real');
-const PORT = 8768, PREFIX = '/keihi-app', BASE = `http://localhost:${PORT}${PREFIX}/`;
+const PORT = +process.env.AI_E2E_PORT || 8768, PREFIX = '/keihi-app', BASE = `http://localhost:${PORT}${PREFIX}/`;
 const PROXY = 'https://proxy.keihi-test.example';
 const results = [];
 let serverProc;

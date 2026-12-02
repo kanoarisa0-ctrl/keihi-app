@@ -345,20 +345,26 @@ button.stat{border:1px solid transparent} button.stat:hover{border-color:var(--l
   <!-- Service Worker登録（オフライン対応・更新管理。アプリ本体の起動には影響しない） -->
   <script>
     if ('serviceWorker' in navigator) {
-      // 切り替え前に既に Service Worker が動いていた＝今回の切り替えは「更新」。初回インストールとは区別する
-      let controlled = !!navigator.serviceWorker.controller, readyToastShown = controlled;
+      // 新しい版は「待機」状態で届く。本人が「今すぐ更新」を押したときだけ切り替えて再読み込みする（入力途中のデータを守る）
+      let readyToastShown = !!navigator.serviceWorker.controller, reloading = false;
       navigator.serviceWorker.addEventListener('message', e => {
         const d = e.data || {};
         if (d.type === 'SW_READY' && !readyToastShown) { readyToastShown = true; toast('オフラインで利用できる準備が整いました', 'ok'); }
         if (d.type === 'SW_READY' || d.type === 'VERSION') window.__swInfo = { version: d.version, build: d.build };
       });
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        // 入力途中のデータを失わないよう自動では再読み込みせず、本人が押したときだけ切り替える（次回起動時は自動で新版）
-        if (controlled) { window.__updateReady = true; if (typeof drawBanner === 'function') drawBanner(); }
-        controlled = true;
-      });
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (window.__updateRequested && !reloading) { reloading = true; location.reload(); } });
+      const showUpdate = reg => {
+        if (!reg.waiting || !navigator.serviceWorker.controller) return;
+        window.__updateReady = () => { window.__updateRequested = true; reg.waiting && reg.waiting.postMessage({ type: 'SKIP_WAITING' }); };
+        if (typeof drawBanner === 'function') drawBanner();
+      };
       navigator.serviceWorker.register('./service-worker.js', { scope: './' })
         .then(reg => {
+          showUpdate(reg);
+          reg.addEventListener('updatefound', () => {
+            const w = reg.installing;
+            if (w) w.addEventListener('statechange', () => { if (w.state === 'installed') showUpdate(reg); });
+          });
           if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: 'GET_VERSION' });
           // ホーム画面アプリはバックグラウンドから復帰しただけでは更新確認されないため、復帰時にも確認する（30分に1回まで）
           let lastCheck = Date.now();

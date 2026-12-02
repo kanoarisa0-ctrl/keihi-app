@@ -59,7 +59,8 @@ self.addEventListener('install', e => {
       await vendor.put(url, res);
     }
     console.log('[SW] install 完了', APP_CACHE);
-    await self.skipWaiting();
+    // 初回インストール時はすぐ有効にする。更新時は、入力途中の画面を壊さないよう本人の「今すぐ更新」（SKIP_WAITING）か次回起動まで待つ
+    if (!self.registration.active) await self.skipWaiting();
   })().catch(err => { console.error('[SW] インストール失敗（旧版を継続使用）', err); throw err; }));
 });
 
@@ -130,6 +131,7 @@ self.addEventListener('fetch', e => {
 self.addEventListener('message', e => {
   if (!e.data) return;
   if (e.data.type === 'CHECK_CACHE') { const p = checkCache(e); if (e.waitUntil) e.waitUntil(p); }
+  if (e.data.type === 'SKIP_WAITING') { self.skipWaiting(); return; }
   if (e.data.type === 'GET_VERSION' && e.source) e.source.postMessage({ type: 'VERSION', version: APP_VERSION, build: BUILD_ID });
 });
 async function checkCache(e) {

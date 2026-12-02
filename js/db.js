@@ -20,19 +20,42 @@ const DB = (() => {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onerror = () => reject(req.error || new Error('IndexedDB を開けませんでした'));
       req.onupgradeneeded = e => {
-        const db = e.target.result;
-        // 旧バージョンで使っていた不要なストアを削除
-        for (const old of ['im', 'blobs', 'settings']) if (db.objectStoreNames.contains(old)) db.deleteObjectStore(old);
+        const db = e.target.result, from = e.oldVersion || 0;
+        /* 版ごとの移行（上から順に適用）。新しい版を追加するときは DB_VERSION を上げ、ここに「既存データを残す」移行を追記する。
+           既存ストア・既存データを削除する移行は書かないこと（CLAUDE.md「データを失わないための絶対ルール」） */
+        if (from < 3) {
+          // v1/v2 で使っていた一時的なストア（v3 で現行ストアに統合済み）を片付ける
+          for (const old of ['im', 'blobs', 'settings']) if (db.objectStoreNames.contains(old)) db.deleteObjectStore(old);
+        }
         for (const [name, opts] of Object.entries(STORES)) {
           if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, opts);
         }
       };
       req.onblocked = () => console.warn('[DB] 他のタブでアップグレード待ちです。他のタブを閉じてください。');
-      req.onsuccess = () => { dbInstance = req.result; dbReady = true; resolve(); };
+      req.onsuccess = () => {
+        dbInstance = req.result; dbReady = true;
+        // 新しい版のアプリが別タブで DB を更新しようとしたら接続を閉じて譲る（更新が止まらないように）。次の操作で開き直す
+        dbInstance.onversionchange = () => { try { dbInstance.close(); } catch (e) { /* ignore */ } dbInstance = null; initP = null; };
+        dbInstance.onclose = () => { dbInstance = null; initP = null; };
+        resolve();
+      };
     });
   }
 
-  function query(storeName, mode, action) {
+  /* iOS Safari ではバックグラウンド復帰時などに IndexedDB の接続が切れることがある（"Connection to Indexed Database server lost"）。
+     接続が切れていたら1回だけ開き直して再試行する */
+  async function query(storeName, mode, action) {
+    try {
+      if (!dbInstance) { if (!initP) initP = openDB(); await initP; }
+      return await query1(storeName, mode, action);
+    } catch (e) {
+      const lost = e && (e.name === 'InvalidStateError' || /connection|closing|lost/i.test(e.message || ''));
+      if (!lost) throw e;
+      dbInstance = null; initP = openDB(); await initP;
+      return query1(storeName, mode, action);
+    }
+  }
+  function query1(storeName, mode, action) {
     return new Promise((res, rej) => {
       if (!dbInstance) return rej(new Error('DB not initialized'));
       try {

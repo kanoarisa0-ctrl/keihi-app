@@ -2,6 +2,7 @@
    保存先: この端末の IndexedDB（js/db.js）。ネットワークや特定の実行環境に一切依存しない。
    Supabase が設定されている場合のみ、sync.js が背後で複数端末同期を行う（任意機能）。 */
 'use strict';
+const SYNC_ENABLED = false; // 複数端末同期は作り直し中（DEVELOPMENT_STATUS.md 参照）
 const Store = (() => {
   const st = {
     status: 'loading',   // loading | ready | error
@@ -10,6 +11,7 @@ const Store = (() => {
     tx: new Map(), rc: new Map(), misc: new Map(), settings: structuredClone(DEFAULT_SETTINGS),
   };
   let txCache = null;
+  const writes = new Map();     // 保存中の書き込み（id → Promise）。重要な保存は written() で完了を確認する
   const subs = new Set();       // 画面更新の購読者
   const writeSubs = new Set();  // 書き込みの購読者（sync.js が利用: Supabase への反映用）
   let notifyT = null;
@@ -21,23 +23,27 @@ const Store = (() => {
   async function init() {
     try {
       await DB.init();
-      try {
-        const a = (typeof Auth !== 'undefined' && await Auth.init()) || null;
-        st.uid = (a && a.userId) || (typeof Auth !== 'undefined' && Auth.getUserId()) || 'local';
-      } catch (e) { st.uid = 'local'; }
+      // 端末のデータを最優先で読み込む（通信・認証を待たない。圏外・ローミング中でも起動が止まらないように）
+      try { st.uid = localStorage.getItem('kh_user_id') || 'local'; } catch (e) { st.uid = 'local'; }
       const [txs, rcs, misc] = await Promise.all([DB.getAll('tx'), DB.getAll('rc'), DB.getAll('misc')]);
       for (const d of txs) st.tx.set(d.id, d);
       for (const d of rcs) st.rc.set(d.id, d);
       for (const d of misc) st.misc.set(d.id, d);
       const s = st.misc.get('settings');
-      if (s) { st.settings = Object.assign(structuredClone(DEFAULT_SETTINGS), s); st.settings.ticket = Object.assign({}, DEFAULT_SETTINGS.ticket, s.ticket || {}); }
+      applySettings(s);
       st.status = 'ready';
       notify();
+      requestPersistence();
+      // 認証の初期化は裏で行う（時間切れになってもローカル動作には影響しない）
+      if (typeof Auth !== 'undefined') {
+        Promise.race([Auth.init(), new Promise(r => setTimeout(() => r(null), 8000))])
+          .then(a => { if (a && a.userId && st.uid === 'local') st.uid = a.userId; }).catch(() => {});
+      }
       window.addEventListener('online', () => { st.offline = false; notify(); if (typeof Sync !== 'undefined') Sync.flushQueue(window.supabaseClient, st.uid).catch(() => {}); });
       window.addEventListener('offline', () => { st.offline = true; notify(); });
       dailySnapshot();
-      // Supabase 同期は任意。設定されていて、かつオンラインの場合のみ裏で試みる（失敗してもローカル動作には影響しない）
-      if (typeof Auth !== 'undefined' && typeof Sync !== 'undefined') {
+      // Supabase 同期は任意。現行の同期処理は競合解決が不十分でデータを上書きする恐れがあるため、作り直しが完了するまで無効（SYNC_ENABLED）
+      if (SYNC_ENABLED && typeof Auth !== 'undefined' && typeof Sync !== 'undefined') {
         Auth.connectSupabaseIfConfigured && Auth.connectSupabaseIfConfigured().then(client => {
           if (client) Sync.init(client, st.uid).catch(e => console.warn('[Store] Supabase 同期を開始できませんでした（ローカル動作には影響しません）', e));
         }).catch(() => {});
@@ -56,11 +62,19 @@ const Store = (() => {
     if (!o.created) o.created = nowIso();
     o.updated = nowIso();
     st[kind].set(o.id, o);
+    if (kind === 'misc' && o.id === 'settings') applySettings(o); // 復元・取り込みで設定が書き換わった場合も画面側に反映
     notify();
-    DB.put(kind, o).catch(e => { console.error('[Store] 保存失敗', kind, o.id, e); st.error = 'この端末への保存に失敗しました（' + o.id + '）。'; notify(); });
+    const w = DB.put(kind, o).catch(async e => {
+      // 1回だけ再試行し、それでも失敗したら画面に表示する（メモリ上には残っているので、再読み込み前にバックアップ・再保存できる）
+      try { await new Promise(r => setTimeout(r, 300)); return await DB.put(kind, o); }
+      catch (e2) { console.error('[Store] 保存失敗', kind, o.id, e2); st.error = 'この端末への保存に失敗しました（' + o.id + '）。容量不足の可能性があります。アプリを閉じる前に「出力・バックアップ」を作成してください。'; notify(); throw e2; }
+    });
+    writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); }, () => {});
     writeSubs.forEach(f => { try { f(kind, o, false); } catch (e) { console.error(e); } });
     return o;
   }
+  /* 指定したデータの保存（IndexedDB への書き込み）が完了するまで待つ。失敗したら例外 */
+  function written(id) { return writes.get(id) || Promise.resolve(); }
   function hardDelete(kind, id) {
     st[kind].delete(id);
     notify();
@@ -77,9 +91,22 @@ const Store = (() => {
     for (const k of ['tx', 'rc', 'misc']) for (const d of st[k].values()) if (d.del) r.push({ kind: k, doc: d });
     return r.sort((a, b) => (b.doc.del || '').localeCompare(a.doc.del || ''));
   }
+  function applySettings(s) {
+    st.settings = Object.assign(structuredClone(DEFAULT_SETTINGS), s || {});
+    st.settings.ticket = Object.assign({}, DEFAULT_SETTINGS.ticket, (s && s.ticket) || {});
+  }
+  /* 設定の保存。保存後に画面側が参照する st.settings も必ず更新する（古い内容のまま次の保存で上書きしないように） */
   function saveSettings(patch) {
     const cur = Object.assign({}, st.misc.get('settings') || {}, patch, { id: 'settings', _t: 'settings', schema: SCHEMA_VERSION });
-    put('misc', cur);
+    return put('misc', cur);
+  }
+  /* ブラウザに「このサイトのデータを自動削除しない」よう依頼する（容量が逼迫しても領収書画像が消されないように） */
+  const persistState = { persisted: null };
+  async function requestPersistence() {
+    try {
+      if (!navigator.storage || !navigator.storage.persist) return;
+      persistState.persisted = (await navigator.storage.persisted()) || (await navigator.storage.persist());
+    } catch (e) { /* 非対応 */ }
   }
 
   /* ---- 領収書画像・PDF（IndexedDB に実体を保存。サイズ上限は実質ブラウザのストレージ上限のみ） ---- */
@@ -247,12 +274,12 @@ const Store = (() => {
   function flush() { /* IndexedDB への保存は put() 時点で即実行されるため何もしない（互換用） */ }
 
   return {
-    st, init, onChange, onWrite, put, hardDelete, trash, restore, txs, rcs, all, trashed, saveSettings,
+    st, init, onChange, onWrite, put, written, hardDelete, trash, restore, txs, rcs, all, trashed, saveSettings,
     saveImage, imageUrl, imageBlob, deleteImage,
     exportAll, encryptBackup, decryptBackup, encryptBytes, decryptBytes,
     exportEncryptedBackup, planEncryptedRestore, applyEncryptedRestore,
     planRestore, applyRestore, listSnapshots, readSnapshot, download,
-    pendingCount, flush, failed, retryFailed,
+    pendingCount, flush, failed, retryFailed, persistState,
   };
 })();
 
