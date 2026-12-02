@@ -66,7 +66,7 @@ async function todoCount(page, id) { const el = await page.$('#todo-' + id); ret
 
   await page.evaluate(() => caches.keys()).then(() => page.waitForTimeout(1500)); // SW の初回キャッシュ完了を待つ
   await seed(page);
-  await page.evaluate(() => localStorage.setItem('kh_last_backup', new Date(Date.now() - 40 * 86400000).toISOString()));
+  await page.evaluate(() => { const at = new Date(Date.now() - 40 * 86400000).toISOString(); localStorage.setItem('kh_last_backup', at); localStorage.setItem('kh_backup_status', JSON.stringify({ at })); });
 
   await step('P2. 取引5,000件・領収書2,000件でも4秒以内に起動する', async () => {
     const v = [];
@@ -124,7 +124,7 @@ async function todoCount(page, id) { const el = await page.$('#todo-' + id); ret
       await page.click('#todo-' + id + ' .home-todo-main');
       if (hash) await page.waitForFunction(h => location.hash === h, hash, { timeout: 5000 });
     };
-    const txCount = async () => { await page.waitForSelector('#tx-chip'); return +(await page.textContent('.list-sum span')).replace(/\D/g, ''); };
+    const txCount = async () => { await page.waitForSelector('#tx-chip', { timeout: 8000 }).catch(async () => { throw new Error('絞り込み表示がない: ' + JSON.stringify(await page.evaluate(() => ({ hash: location.hash, title: document.getElementById('page-title').textContent, sheets: Sheet.stack.length, chips: document.querySelectorAll('[id^=tx-]').length })))); }); return +(await page.textContent('.list-sum span')).replace(/\D/g, ''); };
     await tapTo('receipts', '#receipts?tab=todo');
     await page.waitForSelector('.tabs [aria-selected="true"]');
     assert.match(await page.textContent('.tabs [aria-selected="true"]'), /未登録/);
@@ -133,7 +133,7 @@ async function todoCount(page, id) { const el = await page.$('#todo-' + id); ret
     await tapTo('ratemissing', '#tx?f=ratemissing'); assert.strictEqual(await txCount(), EXPECT.ratemissing);
     assert.match(await page.textContent('#tx-chip'), /為替レート未確定/);
     await tapTo('cardbill', await page.evaluate(() => App.views.card ? '#card' : '#tx?f=cardbill'));
-    if (!(await page.evaluate(() => App.views.card))) assert.strictEqual(await txCount(), EXPECT.cardbill);
+    if (!(await page.evaluate(() => !!App.views.card))) assert.strictEqual(await txCount(), EXPECT.cardbill);
     await tapTo('unpaid', '#tx?f=unpaid'); assert.strictEqual(await txCount(), EXPECT.unpaid);
     // 絞り込みの解除（✕）で通常の一覧に戻る
     await page.click('#tx-chip-clear');

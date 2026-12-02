@@ -17,7 +17,8 @@ const HomeTodo = (() => {
       try {
         const s = Backup.status() || {};
         if (!s.needed) return null;
-        return { days: s.days != null ? s.days : daysSince(s.last || s.lastAt || s.at) };
+        // Backup.status(): { lastAt, ageDays, needed, reason, last:{at,...} }
+        return { days: s.ageDays != null ? s.ageDays : s.lastAt ? daysSince(s.lastAt) : null, reason: s.reason || '' };
       } catch (e) { return null; }
     }
     let v = null;
