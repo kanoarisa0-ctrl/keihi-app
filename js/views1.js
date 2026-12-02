@@ -293,6 +293,7 @@ App.views.settle = root => {
             btn('Excel', { cls: 'sm', icon: 'down', onclick: () => IO.saveXlsx('精算_' + b.title + '.xlsx', { '精算明細': settleRows(txs) }) }),
             btn('CSV', { cls: 'sm', icon: 'down', onclick: () => IO.saveCsv('精算_' + b.title + '.csv', settleRows(txs)) }),
             btn('メール文面', { cls: 'sm', onclick: () => Assist.mail('settle', { batch: b, txs }) }),
+            btn('精算書', { cls: 'sm', icon: 'doc', onclick: () => openSettleExport({ scope: 'batch', id: b.id }) }),
             btn('申請を取り消す', { cls: 'sm danger-text', onclick: async () => { if (await confirmDlg('この申請を取り消して、すべて「未申請」に戻しますか？', { ok: '未申請に戻す' })) { txs.forEach(t => Store.put('tx', Object.assign({}, t, { settle: { status: 'unfiled' } }))); Store.trash('misc', b.id); } } })),
           h('details', {}, h('summary', { text: txs.length + '件の明細' }), h('div', { class: 'tx-list' }, txs.map(txRow)))));
       }
@@ -302,6 +303,7 @@ App.views.settle = root => {
     }
     const open = mine.filter(t => Calc.unsettledOf(t));
     out.append(section('会社提出用の出力', null, h('div', { class: 'btn-row' },
+      btn('精算書を作成（遠征・プロジェクト・申請別）', { icon: 'doc', cls: 'primary', id: 'settle-report', onclick: () => openSettleExport({ scope: 'trip', burdens: [f.target] }) }),
       btn('未精算分をExcel出力', { icon: 'down', id: 'settle-xlsx', disabled: !open.length, onclick: () => IO.saveXlsx('経費精算_未精算_' + today() + '.xlsx', { '未精算明細': settleRows(open.sort(byDateDesc).reverse()) }) }),
       btn('未精算分をCSV出力', { icon: 'down', disabled: !open.length, onclick: () => IO.saveCsv('経費精算_未精算_' + today() + '.csv', settleRows(open.sort(byDateDesc).reverse())) })),
       h('p', { class: 'note', text: '会社提出用の出力には立替分のみが含まれ、確定申告用データとは別になっています。精算で戻ってきたお金は収入として計上されません。' })));
@@ -335,7 +337,8 @@ function openTripDetail(id) {
       h('div', { class: 'stats' }, stat('総費用', yen(r.total)), stat('実際の自己負担額', yen(r.self)), stat('会社負担額', yen(r.company)), stat('立替額', yen(r.advance)), stat('精算済み', yen(r.settled)), stat('未精算', yen(r.unsettled), { tone: r.unsettled ? 'warn' : '' })),
       section('費目別', null, Object.keys(r.cats).length ? barList(Object.entries(r.cats).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }))) : h('p', { class: 'note', text: 'まだ支出がありません。' })),
       h('div', { class: 'btn-row' }, btn('この遠征の支出を追加', { icon: 'plus', cls: 'primary', onclick: () => openTxForm('exp', null, { values: { tripId: id } }) }), btn('編集', { onclick: () => openTripForm(trip) }),
-        btn('Excel出力', { icon: 'down', disabled: !txs.length, onclick: () => IO.saveXlsx('遠征_' + trip.name + '.xlsx', { '明細': IO.txRows(txs) }) })),
+        btn('Excel出力', { icon: 'down', disabled: !txs.length, onclick: () => IO.saveXlsx('遠征_' + trip.name + '.xlsx', { '明細': IO.txRows(txs) }) }),
+        btn('精算書を作成', { icon: 'doc', id: 'trip-settle-report', disabled: !txs.some(t => Calc.isAdv(t)), onclick: () => openSettleExport({ scope: 'trip', id }) })),
       section('取引（' + txs.length + '件）', null, txs.length ? h('div', { class: 'tx-list' }, txs.map(txRow)) : empty('この遠征に紐付いた取引はありません')));
   };
   draw(); const off = Store.onChange(draw);
@@ -380,7 +383,8 @@ function openProjDetail(id) {
     body.append(h('p', { class: 'note', text: p.type + ' / 管理区分: ' + (p.scope || '個人') + (p.scope && p.scope !== '個人' ? '（個人収支には含めません）' : '') }),
       h('div', { class: 'stats' }, stat('収入', yen(r.income)), stat('支出', yen(r.expense)), stat('収支', yen(r.balance), { tone: r.balance < 0 ? 'neg' : '' }), stat('入金済み', yen(r.received)), stat('未入金', yen(r.unpaid), { tone: r.unpaid ? 'warn' : '' })),
       h('div', { class: 'btn-row' }, btn('収入を追加', { icon: 'inc', cls: 'primary', onclick: () => openTxForm('inc', null, { values: { projId: id } }) }), btn('支出を追加', { icon: 'exp', onclick: () => openTxForm('exp', null, { values: { projId: id } }) }), btn('編集', { onclick: () => openProjForm(p) }),
-        btn('Excel出力', { icon: 'down', disabled: !txs.length, onclick: () => IO.saveXlsx('プロジェクト_' + p.name + '.xlsx', { '明細': IO.txRows(txs) }) })),
+        btn('Excel出力', { icon: 'down', disabled: !txs.length, onclick: () => IO.saveXlsx('プロジェクト_' + p.name + '.xlsx', { '明細': IO.txRows(txs) }) }),
+        btn('精算書を作成', { icon: 'doc', id: 'proj-settle-report', disabled: !txs.some(t => Calc.isAdv(t)), onclick: () => openSettleExport({ scope: 'proj', id, burdens: ['adv_company', 'adv_other'] }) })),
       section('関連する取引（' + txs.length + '件）', null, txs.length ? h('div', { class: 'tx-list' }, txs.map(txRow)) : empty('このプロジェクトの取引はありません')));
   };
   draw(); const off = Store.onChange(draw);

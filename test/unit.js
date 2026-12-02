@@ -220,6 +220,177 @@ t('管理区分: 取引ごとの指定がプロジェクトより優先され、
   assert.strictEqual(Calc.isPersonal({ scope: 'MFJ' }, P), false);
   assert.strictEqual(Calc.isPersonal({}, P), true);
 });
+/* ---------- カード請求額・カード明細照合・精算書テンプレート・仕訳（js/finance.js） ---------- */
+const Fin = require('../js/finance.js');
+t('カード確定請求額: 一括修正の対象と、確定額でのレート・円換算の再計算（外貨金額は保持）', () => {
+  const list = [
+    { id: 'f1', kind: 'exp', date: '2026-11-03', cur: 'USD', amount: 25.5, rate: 150, jpy: 3825, method: 'クレジットカード', fxSource: { src: 'frankfurter.app (ECB)' } },
+    { id: 'f2', kind: 'exp', date: '2026-11-04', cur: 'EUR', amount: 10, rate: 0, jpy: 0, method: '楽天カード', rateMissing: true },
+    { id: 'f3', kind: 'exp', date: '2026-11-04', cur: 'EUR', amount: 10, rate: 160, jpy: 1600, method: '現金' },
+    { id: 'f4', kind: 'exp', date: '2026-11-04', cur: 'EUR', amount: 10, rate: 160, jpy: 1600, method: 'クレジットカード', billed: 1650 },
+    { id: 'f5', kind: 'exp', date: '2026-11-04', cur: 'JPY', amount: 1000, rate: 1, jpy: 1000, method: 'クレジットカード' },
+    { id: 'f6', kind: 'exp', date: '2026-11-04', cur: 'USD', amount: 5, rate: 150, jpy: 750, method: 'クレジットカード', del: '2026-11-05' },
+  ];
+  assert.deepStrictEqual(Fin.billedTargets(list).map(x => x.id), ['f1', 'f2']);
+  assert.deepStrictEqual(Fin.groupTargets(Fin.billedTargets(list)).map(g => g.key), ['2026-11|クレジットカード', '2026-11|楽天カード']);
+  const o = Fin.withBilled(list[0], '3,901', '2026-12-01T00:00:00Z');
+  assert.strictEqual(o.billed, 3901); assert.strictEqual(o.jpy, 3901); assert.strictEqual(o.rate, 152.9804); assert.strictEqual(o.amount, 25.5); assert.strictEqual(o.cur, 'USD');
+  assert.strictEqual(o.fxSource.src, 'カード確定請求額'); assert.strictEqual(o.fxSource.at, '2026-12-01T00:00:00Z'); assert.strictEqual(o.fxSource.prev.rate, 150);
+  const o2 = Fin.withBilled(list[1], 1720, 'x'); assert.ok(!('rateMissing' in o2)); assert.strictEqual(o2.rate, 172);
+  assert.strictEqual(Fin.withBilled(list[0], '', 'x'), null);
+  assert.strictEqual(list[0].billed, undefined, '元の取引を書き換えてはいけない');
+  assert.strictEqual(Calc.eff(o), 3901);
+});
+t('カード明細: 列の推定・見出し行の推定・行の読み取り（合計行は除外、同じ店・金額の行も区別）', () => {
+  const rows = [['会員名', '山田様', ''], ['カード', 'VISA', ''], ['利用日', '利用店名・商品名', '利用者', '支払方法', '利用金額', '支払手数料', '支払総額', '現地通貨額', '通貨略称'],
+    ['2026/11/03', 'STARBUCKS COFFEE', '本人', '1回払い', '480', '0', '480', '', ''], ['2026/11/03', 'STARBUCKS COFFEE', '本人', '1回払い', '480', '0', '480', '', ''],
+    ['2026/11/05', 'HOTEL PARIS', '本人', '1回払い', '24,512', '0', '24,512', '150.00', 'EUR'], ['', '合計', '', '', '25,472', '', '', '', '']];
+  const hi = Fin.guessStmtHeader(rows); assert.strictEqual(hi, 2);
+  const m = Fin.guessStmtMap(rows[hi]); assert.deepStrictEqual([m.date, m.payee, m.amount, m.foreign, m.cur], [0, 1, 4, 7, 8]);
+  const lines = Fin.parseStatement(rows, hi, m);
+  assert.strictEqual(lines.length, 3);
+  assert.notStrictEqual(lines[0].fp, lines[1].fp, '同じ日・店・金額の2行目を重複扱いにしない');
+  assert.deepStrictEqual([lines[2].date, lines[2].amount, lines[2].foreign, lines[2].cur], ['2026-11-05', 24512, 150, 'EUR']);
+  assert.strictEqual(Fin.parseStatement(rows, hi, m)[2].fp, lines[2].fp, '同じ内容なら同じ指紋（再取り込みの重複防止）');
+  const jcb = Fin.guessStmtMap(['ご利用日', 'ご利用先など', 'ご利用金額(円)', '支払区分', '現地通貨額', '通貨略称', '換算レート']);
+  assert.deepStrictEqual([jcb.date, jcb.payee, jcb.amount, jcb.foreign, jcb.cur], [0, 1, 2, 4, 5]);
+});
+t('カード明細: 照合スコア（日付±5日・円の金額±1円・外貨金額・暫定円換算±7%・支払先の類似度）と3分類', () => {
+  assert.strictEqual(Fin.payeeSim('スターバックス 渋谷店', 'スターバックス'), 1);
+  assert.strictEqual(Fin.payeeSim('HOTEL PARIS OPERA', 'Hotel Paris'), 1);
+  assert.ok(Fin.payeeSim('ABCマート', 'XYZ商店') < 0.2);
+  const txs = [
+    { id: 'j1', kind: 'exp', date: '2026-11-03', cur: 'JPY', amount: 480, jpy: 480, payee: 'スターバックス', method: 'クレジットカード' },
+    { id: 'u1', kind: 'exp', date: '2026-11-04', cur: 'EUR', amount: 150, rate: 160, jpy: 24000, payee: 'Hotel Paris', method: 'クレジットカード' },
+    { id: 'u2', kind: 'exp', date: '2026-11-10', cur: 'USD', amount: 20, rate: 150, jpy: 3000, payee: 'Uber', method: 'クレジットカード' },
+    { id: 'j2', kind: 'exp', date: '2026-11-20', cur: 'JPY', amount: 1000, jpy: 1000, payee: 'コンビニA' }, { id: 'j3', kind: 'exp', date: '2026-11-21', cur: 'JPY', amount: 1000, jpy: 1000, payee: 'コンビニB' },
+    { id: 'old', kind: 'exp', date: '2026-10-01', cur: 'JPY', amount: 777, jpy: 777 },
+    { id: 'inc', kind: 'inc', date: '2026-11-03', cur: 'JPY', amount: 480, jpy: 480 },
+  ];
+  const L = (idx, date, payee, amount, foreign, cur) => ({ idx, row: idx + 2, date, payee, amount, foreign: foreign || 0, cur: cur || '', fp: 'fp' + idx });
+  const lines = [L(0, '2026-11-03', 'STARBUCKS', 480), L(1, '2026-11-06', 'HOTEL PARIS', 24512, 150, 'EUR'), L(2, '2026-11-12', 'UBER TRIP', 3150), L(3, '2026-11-20', 'ローソン', 1000), L(4, '2026-11-20', '書店', 5555), L(5, '2026-10-01', 'X', 777), L(6, '2026-11-25', '返金', -500)];
+  const s0 = Fin.scoreCandidate(lines[0], txs[0]); assert.strictEqual(s0.how, 'jpy'); assert.strictEqual(s0.dd, 0);
+  assert.strictEqual(Fin.scoreCandidate(lines[0], txs[6]), null, '収入は照合しない');
+  assert.strictEqual(Fin.scoreCandidate(L(9, '2026-11-10', 'S', 480), txs[0]), null, '日付が6日以上離れていれば対象外');
+  assert.strictEqual(Fin.scoreCandidate(lines[1], txs[1]).how, 'foreign');
+  assert.strictEqual(Fin.scoreCandidate(lines[2], txs[2]).how, 'approx'); // 3150 は暫定 3000 の +5%
+  assert.strictEqual(Fin.scoreCandidate(L(9, '2026-11-12', 'UBER', 3300), txs[2]), null, '暫定円換算から7%超ずれていれば外貨金額なしでは候補にしない');
+  const res = Fin.matchStatement(lines, txs, { fp5: 'm1' });
+  assert.deepStrictEqual(res.map(r => r.status), ['matched', 'matched', 'cands', 'cands', 'none', 'done', 'refund']);
+  assert.strictEqual(res[0].pick, 'j1'); assert.strictEqual(res[1].pick, 'u1');
+  assert.deepStrictEqual(res[3].cands.map(c => c.id).sort(), ['j2', 'j3'], '同点に近い候補が複数なら自動では選ばない');
+  // 1つの取引は1行にしか自動で割り当てない
+  const dup = Fin.matchStatement([L(0, '2026-11-03', 'STARBUCKS', 480), L(1, '2026-11-03', 'STARBUCKS', 480)], [txs[0]], {});
+  assert.strictEqual(dup.filter(r => r.status === 'matched').length, 1); assert.strictEqual(dup[1].status, 'none');
+  // 反映: 外貨は確定請求額、円は金額を変えずに照合済みの印だけ。該当なしは新規登録（取り消し用のID付き）
+  const sel = new Map([[0, 'j1'], [1, 'u1'], [4, 'new']]);
+  const byId = id => txs.find(x => x.id === id);
+  const plan = Fin.buildApply(res, sel, byId, { at: 'AT', impId: 'm9', method: '楽天カード', newId: i => 'n' + i });
+  const u1 = plan.updates.find(u => u.id === 'u1').after, j1 = plan.updates.find(u => u.id === 'j1').after;
+  assert.strictEqual(u1.billed, 24512); assert.strictEqual(u1.jpy, 24512); assert.strictEqual(u1.amount, 150); assert.strictEqual(u1.rate, 163.4133); assert.strictEqual(u1.cardMatched.imp, 'm9');
+  assert.strictEqual(j1.amount, 480); assert.strictEqual(j1.jpy, 480); assert.strictEqual(j1.billed, undefined); assert.strictEqual(j1.cardMatched.diff, 0);
+  assert.strictEqual(plan.creates.length, 1); const n0 = plan.creates[0];
+  assert.deepStrictEqual([n0.kind, n0.amount, n0.cur, n0.jpy, n0.src, n0.importId, n0.method, n0.tax, n0.cat], ['exp', 5555, 'JPY', 5555, 'card-import', 'm9', '楽天カード', 'review', '']);
+  assert.deepStrictEqual(plan.fps.sort(), ['fp0', 'fp1', 'fp4']);
+  // 取り消し: 元の値に戻る（無かった項目は消える）
+  const back = Fin.revert(u1, plan.updates.find(u => u.id === 'u1').before);
+  assert.deepStrictEqual([back.billed, back.jpy, back.rate, back.cardMatched], [undefined, 24000, 160, undefined]);
+  // 照合済みの取引は次の照合で候補にならない
+  assert.strictEqual(Fin.scoreCandidate(lines[0], j1), null);
+  // 円の取引で金額が違う場合は差額を記録するだけ（取引の金額は変えない）
+  const jd = Fin.buildApply([{ line: L(0, '2026-11-03', 'S', 481), cands: [] }], new Map([[0, 'j1']]), byId, { at: 'AT', impId: 'm', newId: () => 'z' }).updates[0].after;
+  assert.strictEqual(jd.amount, 480); assert.strictEqual(jd.cardMatched.diff, 1);
+});
+t('精算書テンプレート: 列・列名・順番・日付書式・外貨列の有無が出力に反映され、領収書ファイル名がZIPと一致する', () => {
+  const [std, simple] = Fin.templates({});
+  assert.deepStrictEqual([std.name, simple.name], ['標準', '会社提出用（シンプル）']);
+  const txs = [
+    { id: 'a', kind: 'exp', date: '2026-11-05', payee: 'Hotel/Paris', cat: '宿泊費', cur: 'EUR', amount: 150, rate: 160, jpy: 24000, billed: 24512, burden: 'adv_company', receiptIds: ['r1', 'r2'], tripId: 'T' },
+    { id: 'b', kind: 'exp', date: '2026-11-03', payee: 'タクシー', cat: '交通費', cur: 'JPY', amount: 3000, rate: 1, jpy: 3000, burden: 'adv_company', receiptIds: [] },
+  ];
+  const rcs = { r1: { id: 'r1', mime: 'image/jpeg' }, r2: { id: 'r2', mime: 'application/pdf' } };
+  const ctx = { name: id => (id === 'T' ? 'パリ大会' : '') };
+  const r = Fin.buildSettlement({ txs, tpl: std, rcsOf: t => (t.receiptIds || []).map(id => rcs[id]), ctx, title: 'パリ大会' });
+  const det = r.sheets['精算明細'];
+  assert.deepStrictEqual(Object.keys(det[0]), ['No.', '利用日', '支払先', '内容', 'カテゴリー', '大会・遠征', '通貨', '金額（外貨）', '為替レート', 'カード請求額', '精算対象額(円)', '支払い方法', '領収書ファイル名', 'メモ']);
+  assert.deepStrictEqual(det.map(x => x['No.']), [1, 2]); assert.strictEqual(det[0]['利用日'], '2026-11-03', '日付順');
+  assert.strictEqual(det[1]['精算対象額(円)'], 24512, 'カード請求額を優先');
+  assert.deepStrictEqual(r.files.map(f => f.name), ['02_2026-11-05_Hotel_Paris_24512-1.jpg', '02_2026-11-05_Hotel_Paris_24512-2.pdf']);
+  assert.strictEqual(det[1]['領収書ファイル名'], r.files.map(f => f.name).join(' / '));
+  assert.deepStrictEqual(r.sheets['領収書一覧'].map(x => x['領収書ファイル名']), r.files.map(f => f.name));
+  assert.strictEqual(r.total, 27512); assert.ok(r.sheets['サマリー'].some(x => x['項目'] === '宿泊費（1件）' && x['内容'] === 24512));
+  const r2 = Fin.buildSettlement({ txs, tpl: simple, rcsOf: t => (t.receiptIds || []).map(id => rcs[id]), ctx });
+  const d2 = r2.sheets['経費明細'];
+  assert.deepStrictEqual(Object.keys(d2[0]), ['No.', '利用日', '支払先', 'カテゴリー', '精算対象額(円)', '領収書ファイル名']);
+  assert.deepStrictEqual(d2.map(x => x['カテゴリー']), ['交通費', '宿泊費'], 'カテゴリー別に並ぶ'); assert.strictEqual(d2[0]['利用日'], '2026/11/03');
+  // 利用者が変更したテンプレート（列名変更・並べ替え・外貨列を含めない設定）
+  const custom = Object.assign({}, std, { includeForeign: false, dateFormat: 'M/D', columns: [{ key: 'claim', label: '請求額' }, { key: 'date', label: '日付' }, { key: 'cur' }, { key: 'trip' }] });
+  const d3 = Fin.renderRows(custom, [{ t: txs[0], no: 1, files: [] }], ctx);
+  assert.deepStrictEqual(d3, [{ '請求額': 24512, '日付': '11/5', '大会・遠征': 'パリ大会' }]);
+  assert.deepStrictEqual(Fin.templates({ settleTemplates: [custom] }).map(x => x.id), [std.id]);
+});
+t('二重申請の防止: 精算済み・他の未精算の申請に含まれる取引は対象外、自分の申請の取引は対象', () => {
+  const b = { id: 'B1', title: '11月分', status: 'filed' };
+  const get = id => (id === 'B1' ? b : null);
+  assert.strictEqual(Fin.eligibility({ settle: { status: 'unfiled' } }, get).ok, true);
+  assert.strictEqual(Fin.eligibility({}, get).ok, true);
+  const e = Fin.eligibility({ settle: { status: 'filed', batchId: 'B1' } }, get); assert.strictEqual(e.ok, false); assert.ok(/11月分/.test(e.reason));
+  assert.strictEqual(Fin.eligibility({ settle: { status: 'settled', batchId: 'B1' } }, get).ok, false);
+  assert.strictEqual(Fin.eligibility({ settle: { status: 'filed', batchId: 'B1' } }, get, 'B1').ok, true);
+});
+t('仕訳CSV: 勘定科目の対応（初期値・変更）、合計が確定申告の申告対象の収入・経費と一致、給与・現物・精算金は含めない', () => {
+  const P = new Map();
+  const txs = [
+    { id: 'e1', kind: 'exp', date: '2026-03-02', cat: '航空券', amount: 50000, cur: 'JPY', jpy: 50000, burden: 'self', tax: 'target', payee: 'ANA' },
+    { id: 'e2', kind: 'exp', date: '2026-03-05', cat: '通信費', amount: 10000, cur: 'JPY', jpy: 10000, burden: 'self', tax: 'target', taxRatio: 30 },
+    { id: 'e3', kind: 'exp', date: '2026-03-06', cat: '謎の費目', amount: 2000, cur: 'JPY', jpy: 2000, burden: 'self', tax: 'target' },
+    { id: 'e4', kind: 'exp', date: '2026-03-07', cat: '宿泊費', amount: 30000, cur: 'JPY', jpy: 30000, burden: 'adv_company', settle: { status: 'settled', amount: 30000 }, tax: 'target' },
+    { id: 'e5', kind: 'exp', date: '2026-03-08', cat: '食費', amount: 900, cur: 'JPY', jpy: 900, burden: 'self', tax: 'review' },
+    { id: 'i1', kind: 'inc', date: '2026-04-01', cat: '個人レッスン', amount: 80000, cur: 'JPY', jpy: 80000, incCls: 'misc', incType: 'cash', tax: 'target', payee: '生徒A' },
+    { id: 'i2', kind: 'inc', date: '2026-04-02', cat: '賞金', amount: 20000, cur: 'JPY', jpy: 20000, incCls: 'misc', incType: 'cash', tax: 'target' },
+    { id: 'i3', kind: 'inc', date: '2026-04-25', cat: '給与', amount: 300000, cur: 'JPY', jpy: 300000, incCls: 'salary', tax: 'target' },
+    { id: 'i4', kind: 'inc', date: '2026-04-26', cat: 'スポンサー収入', amount: 10000, cur: 'JPY', jpy: 10000, incCls: 'misc', incType: 'inkind', tax: 'target' },
+  ];
+  const rep = Calc.taxReport(txs, P, 2026);
+  const rows = Fin.journalRows(rep, Fin.accounts({}));
+  assert.deepStrictEqual(Object.keys(rows[0]), ['日付', '借方勘定科目', '借方金額', '貸方勘定科目', '貸方金額', '摘要', '取引先', '税区分']);
+  const exp = rows.filter(r => r['貸方勘定科目'] === '事業主借'), inc = rows.filter(r => r['借方勘定科目'] === '事業主貸');
+  assert.strictEqual(core.sum(exp, r => r['借方金額']), rep.miscExpense); assert.strictEqual(core.sum(inc, r => r['貸方金額']), rep.miscIncome);
+  assert.strictEqual(rep.miscExpense, 50000 + 3000 + 2000); assert.strictEqual(rep.miscIncome, 100000);
+  assert.deepStrictEqual(exp.map(r => r['借方勘定科目']), ['旅費交通費', '通信費', '雑費']);
+  assert.deepStrictEqual(inc.map(r => r['貸方勘定科目']), ['売上高', '雑収入']);
+  assert.strictEqual(rows[0]['日付'], '2026/03/02'); assert.strictEqual(rows[0]['取引先'], 'ANA');
+  const rows2 = Fin.journalRows(rep, Fin.accounts({ accountMap: { exp: { '通信費': '通信費(按分)' }, expCredit: '未払金', taxClass: '対象外' } }));
+  assert.strictEqual(rows2[1]['借方勘定科目'], '通信費(按分)'); assert.strictEqual(rows2[1]['貸方勘定科目'], '未払金'); assert.strictEqual(rows2[0]['借方勘定科目'], '旅費交通費'); assert.strictEqual(rows2[0]['税区分'], '対象外');
+  assert.deepStrictEqual(Fin.reviewReasons({ kind: 'exp', tax: 'review', cat: '', receiptIds: [] }), ['確定申告の区分が要確認', 'カテゴリー未設定', '領収書なし']);
+  assert.deepStrictEqual(Fin.reviewReasons({ kind: 'inc', tax: 'target', cat: '賞金' }), []);
+});
+t('精算金は収入に二重計上しない（立替の精算・カード確定額の反映・申請のどの段階でも収入は変わらない）', () => {
+  const P = new Map(), cats = [];
+  const base = [
+    { id: 'i', kind: 'inc', date: '2026-05-01', cat: '講演', amount: 50000, cur: 'JPY', jpy: 50000, incCls: 'misc', tax: 'target' },
+    { id: 'a', kind: 'exp', date: '2026-05-02', cat: '航空券', amount: 1000, cur: 'USD', rate: 150, jpy: 150000, burden: 'adv_company', method: 'クレジットカード', settle: { status: 'unfiled' }, tax: 'target' },
+  ];
+  const s0 = Calc.summary(base, P, cats, '2026'), t0 = Calc.taxReport(base, P, 2026);
+  assert.strictEqual(s0.income, 50000); assert.strictEqual(s0.self, 0); assert.strictEqual(Calc.unsettledOf(base[1]), 150000);
+  // カード確定請求額を反映 → 未精算の立替額は変わるが収入は不変
+  const billed = [base[0], Fin.withBilled(base[1], 152000, 'x')];
+  assert.strictEqual(Calc.summary(billed, P, cats, '2026').income, 50000); assert.strictEqual(Calc.unsettledOf(billed[1]), 152000);
+  // 申請済み・確認中でも収入は不変
+  for (const status of ['filed', 'checking']) { const x = [base[0], Object.assign({}, billed[1], { settle: { status, batchId: 'B' } })]; assert.strictEqual(Calc.summary(x, P, cats, '2026').income, 50000); assert.strictEqual(Calc.taxReport(x, P, 2026).miscIncome, 50000); }
+  // 精算済み（満額）: 自己負担0・収入は増えない・経費にも入らない
+  const full = [base[0], Object.assign({}, billed[1], { settle: { status: 'settled', amount: 152000 } })];
+  const s1 = Calc.summary(full, P, cats, '2026'), t1 = Calc.taxReport(full, P, 2026);
+  assert.strictEqual(s1.income, 50000); assert.strictEqual(s1.self, 0); assert.strictEqual(t1.miscIncome, t0.miscIncome); assert.strictEqual(t1.miscExpense, 0); assert.strictEqual(t1.advSettled, 152000);
+  assert.strictEqual(Calc.outstanding(full).unsettled, 0);
+  // 一部精算: 差額だけが自己負担（経費）になり、収入はやはり不変
+  const part = [base[0], Object.assign({}, billed[1], { settle: { status: 'settled', amount: 140000 } })];
+  assert.strictEqual(Calc.summary(part, P, cats, '2026').income, 50000); assert.strictEqual(Calc.selfOf(part[1]), 12000); assert.strictEqual(Calc.taxReport(part, P, 2026).miscExpense, 12000);
+  // 仕訳にも精算金は収入として出てこない
+  const j = Fin.journalRows(Calc.taxReport(part, P, 2026), Fin.accounts({}));
+  assert.strictEqual(core.sum(j.filter(r => r['借方勘定科目'] === '事業主貸'), r => r['貸方金額']), 50000);
+  assert.strictEqual(Calc.monthly(full, P, 2026)[4].income, 50000);
+});
 t('更新管理: 版数表記が全ファイルで一致し、Service Worker が公開ファイルをすべてキャッシュ対象にしている', () => {
   const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..');
   const sw = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');

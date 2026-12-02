@@ -318,6 +318,43 @@ button.stat:hover{border-color:var(--line-2)}
   .hero-v{font-size:2.25rem}
   #view>.hero-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 }
+/* ---- card ---- */
+.card-group{display:flex;flex-direction:column;gap:6px}
+.card-group-h{font-size:.9375rem;font-weight:700;color:var(--ink2);margin:var(--sp-2) 0 0}
+.card-table{table-layout:fixed}
+.card-table td{vertical-align:middle}
+.card-table th:nth-child(1){width:110px}.card-table th:nth-child(3),.card-table th:nth-child(4){width:130px}.card-table th:nth-child(5){width:240px}
+.card-table .c-payee{max-width:220px}
+.card-table .c-in{min-width:180px;max-width:none;overflow:visible}
+.card-in{min-height:40px;text-align:right;font-variant-numeric:tabular-nums}
+.card-rate{display:block;font-size:.75rem;color:var(--ink3);margin-top:2px;text-align:right}
+.card-bar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3)}
+.ci-row{display:flex;align-items:flex-start;gap:var(--sp-2);padding:10px 12px;border-bottom:1px solid var(--line);background:var(--bg);cursor:pointer}
+.ci-row .chk{margin-top:4px}
+.ci-body{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.ci-line{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;overflow-wrap:anywhere}
+.ci-amt{font-weight:700;font-variant-numeric:tabular-nums}
+.ci-card{display:flex;flex-direction:column;gap:var(--sp-2)}
+.ci-cands{display:flex;flex-direction:column;gap:4px}
+.ci-cand{align-items:flex-start;overflow-wrap:anywhere}
+.tpl-ed .list-ed-row .inp{flex:1}
+.tpl-key{flex:none;width:7.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acc-name{flex:none;width:9em;font-size:.875rem;overflow-wrap:anywhere}
+@media (max-width:899px){
+  .card-wrap{border:0;background:none;overflow:visible}
+  .card-table,.card-table tbody,.card-table tr,.card-table td{display:block;width:100%;max-width:none}
+  .card-table{table-layout:auto}
+  .card-table thead{display:none}
+  .card-table tr{border:1px solid var(--line);border-radius:var(--r);background:var(--bg);padding:var(--sp-3);margin-bottom:var(--sp-2);display:grid;grid-template-columns:1fr auto;gap:4px var(--sp-3)}
+  .card-table td{border:0;padding:0;white-space:normal;overflow:visible}
+  .card-table .c-payee{grid-column:1 / -1;font-weight:700;order:-1;overflow-wrap:anywhere}
+  .card-table .c-date{color:var(--ink2);font-size:.8125rem}
+  .card-table .c-fx{font-weight:700}
+  .card-table .c-prov{grid-column:1 / -1;text-align:left;color:var(--ink2);font-size:.8125rem}
+  .card-table .c-prov::before{content:attr(data-label) '：'}
+  .card-table .c-in{grid-column:1 / -1;min-width:0}
+  .card-in{min-height:52px;font-size:1.25rem}
+}
   </style>
 </head>
 <body>
@@ -362,6 +399,8 @@ button.stat:hover{border-color:var(--line-2)}
   <script src="./js/views1.js"></script>
   <script src="./js/views2.js"></script>
   <script src="./js/io.js"></script>
+  <script src="./js/finance.js"></script>
+  <script src="./js/views3.js"></script>
   <script src="./js/ai.js"></script>
   <script src="./js/main.js"></script>
 
