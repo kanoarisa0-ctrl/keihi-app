@@ -1,0 +1,420 @@
+/* ai.js — AIによる領収書の読み取り（アプリ側）
+   読み取り方法（設定で切り替え）:
+     device  … 端末内OCRのみ（従来どおり。オフラインでも動作）
+     chatgpt … ChatGPT Plus（半自動）: 番号付き画像をまとめて ChatGPT へ共有 → 回答を貼り付けて一括取り込み
+     api     … Claude API（自動）: 中継サーバー（worker/）経由。APIキーはブラウザに置かない
+   どの方法でも、撮影した画像は先に端末内へ保存され（Receipts.addFiles）、読み取りに失敗しても失われない。
+   読み取り結果は既存の OCR 結果と同じ形（rc.ocr.fields）で保存するため、入力フォーム・安全ルールはそのまま使われる。
+   AIの種類を変えるときは、結果を js/ai-prompt.js の形式で返すようにすれば、この画面側は変更不要。 */
+'use strict';
+const AI = (() => {
+  const CFG_KEY = 'kh_ai_cfg', BATCH_KEY = 'kh_ai_batches';
+  const CHATGPT_MAX = 10, API_CHUNK = 5;
+  const METHOD_LABEL = { cash: '現金', card: 'クレジットカード', emoney: '電子決済' };
+  const MODES = [['device', '端末内OCRのみ'], ['chatgpt', 'ChatGPT Plus（半自動）'], ['api', 'Claude API（自動）']];
+
+  /* ---- 設定（この端末の localStorage。APIキーは保存しない。中継サーバー用のアクセストークンのみ） ---- */
+  function cfg() {
+    let c = {};
+    try { c = JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch (e) { /* 既定値 */ }
+    return Object.assign({ mode: 'device', proxyUrl: '', token: '', consentApi: null, consentChatgpt: null, autoOnCapture: true }, c);
+  }
+  function setCfg(patch) { const c = Object.assign(cfg(), patch); localStorage.setItem(CFG_KEY, JSON.stringify(c)); return c; }
+  const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+  function apiConfigured(c) { c = c || cfg(); return c.mode === 'api' && !!c.proxyUrl && !!c.token && !!c.consentApi; }
+  function shouldAutoRead() { const c = cfg(); return apiConfigured(c) && c.autoOnCapture && online(); }
+
+  function ctx() {
+    const S = Store.st.settings;
+    return { categories: (S.expCats || []).map(c => c.name), methods: S.methods || [], currencies: S.currencies || [], today: today() };
+  }
+  /* AIでまだ読み取っていない（かつ取引に登録されていない）領収書 */
+  function pending() {
+    return Store.rcs().filter(rc => !rc.txId && !(rc.ai && rc.ai.at) && ['new', 'review'].includes(Receipts.status(rc)))
+      .sort((a, b) => String(a.created || a.id).localeCompare(String(b.created || b.id)));
+  }
+  /* AIで読み取り済みで、まだ取引に登録されていない領収書（一括確認の対象） */
+  function readyForReview() { return Store.rcs().filter(rc => !rc.txId && rc.ai && rc.ai.at && rc.ai.isReceipt !== false); }
+
+  /* ---- 読み取り結果を領収書に保存（既存のOCR結果と同じ形。入力フォームの自動入力にもそのまま使われる） ---- */
+  function applyItem(rcId, item, via, meta) {
+    const cur = Store.st.rc.get(rcId); if (!cur) return null;
+    const at = nowIso();
+    const next = Object.assign({}, cur, {
+      ai: { via, model: (meta && meta.model) || null, at, fields: item.fields, notes: item.notes || null, issues: item.issues || [], isReceipt: item.isReceipt !== false },
+      ocr: { text: (cur.ocr && cur.ocr.text) || '', fields: Object.assign({}, item.fields), via, at },
+      ocrErr: null, aiErr: null,
+    });
+    if (next.status === 'new') next.status = 'review';
+    Store.put('rc', next);
+    (Receipts.waiters.get(rcId) || []).forEach(f => { try { f(next); } catch (e) { /* ignore */ } });
+    Receipts.waiters.delete(rcId);
+    return next;
+  }
+
+  /* ---- 画像の準備 ---- */
+  function blobToB64(blob) {
+    return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+  }
+  const canvasToBlob = (c, q) => new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('画像を作成できませんでした'))), 'image/jpeg', q || 0.85));
+  async function imageFor(rc) {
+    const blob = Receipts.blobs.get(rc.id) || await Store.imageBlob(rc);
+    if (!blob) throw new Error('画像を読み込めません');
+    if ((rc.mime || blob.type || '').includes('pdf')) return { blob, mime: 'application/pdf' };
+    const c = await Img.toCanvas(blob, 1600);
+    return { blob: await canvasToBlob(c, 0.85), mime: 'image/jpeg', canvas: c };
+  }
+  /* ChatGPT 用: 画像の上に大きく番号（R1…）を書き込んだ「写し」を作る（元の画像は変更しない） */
+  async function labeledFile(rc, label, batchId) {
+    const im = await imageFor(rc);
+    if (im.mime === 'application/pdf') return new File([im.blob], label + '.pdf', { type: 'application/pdf' });
+    const src = im.canvas, band = Math.max(70, Math.round(src.width * 0.09));
+    const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height + band;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, band);
+    g.fillStyle = '#000000'; g.font = 'bold ' + Math.round(band * 0.72) + 'px sans-serif'; g.textBaseline = 'middle';
+    g.fillText(label, Math.round(band * 0.25), Math.round(band / 2));
+    g.font = Math.round(band * 0.3) + 'px sans-serif'; g.fillStyle = '#555555';
+    g.fillText(batchId, Math.round(band * 0.25) + g.measureText(label).width * 2.6, Math.round(band / 2));
+    g.drawImage(src, 0, band);
+    return new File([await canvasToBlob(c, 0.85)], label + '.jpg', { type: 'image/jpeg' });
+  }
+
+  /* ---- Claude API（中継サーバー経由） ---- */
+  async function call(path, body) {
+    const c = cfg();
+    if (!c.proxyUrl || !c.token) throw new Error('中継サーバーのURLとアクセストークンを設定してください');
+    const url = c.proxyUrl.replace(/\/+$/, '') + path;
+    let res;
+    try {
+      res = await fetch(url, { method: body ? 'POST' : 'GET', headers: Object.assign({ authorization: 'Bearer ' + c.token }, body ? { 'content-type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
+    } catch (e) { throw new Error('中継サーバーに接続できませんでした（通信状態・URLを確認してください）'); }
+    let j = null;
+    try { j = await res.json(); } catch (e) { /* 下でエラー */ }
+    if (!res.ok) { const err = new Error((j && j.message) || ('中継サーバーのエラー（' + res.status + '）')); err.code = j && j.error; err.data = j; throw err; }
+    return j || {};
+  }
+  const status = () => call('/v1/status');
+
+  /* 指定した領収書をAPIでまとめて読み取る。失敗しても画像はそのまま（未処理のまま残る） */
+  async function readWithApi(rcIds, opts) {
+    opts = opts || {};
+    const out = { done: 0, failed: 0, notReceipt: 0, errors: [], costUsd: 0, spentUsd: null, budgetUsd: null };
+    const ids = rcIds.filter(id => Store.st.rc.get(id));
+    for (let i = 0; i < ids.length; i += API_CHUNK) {
+      const chunk = ids.slice(i, i + API_CHUNK), labels = chunk.map((_, k) => 'R' + (k + 1));
+      if (opts.onProgress) opts.onProgress(i, ids.length);
+      let items;
+      try {
+        items = [];
+        for (let k = 0; k < chunk.length; k++) {
+          const im = await imageFor(Store.st.rc.get(chunk[k]));
+          items.push({ label: labels[k], mime: im.mime, data: await blobToB64(im.blob) });
+        }
+        const c = ctx();
+        const resp = await call('/v1/extract', { items, context: { categories: c.categories, methods: c.methods, currencies: c.currencies } });
+        out.costUsd += resp.costUsd || 0; out.spentUsd = resp.spentUsd; out.budgetUsd = resp.budgetUsd;
+        const parsed = AiPrompt.parseResult({ batch: null, receipts: resp.receipts || [] }, Object.assign({ labels }, c));
+        const byLabel = new Map(parsed.items.map(it => [it.label, it]));
+        chunk.forEach((id, k) => {
+          const it = byLabel.get(labels[k]);
+          if (it) { applyItem(id, it, 'claude', resp); out.done++; if (!it.isReceipt) out.notReceipt++; }
+          else { out.failed++; markErr(id, '読み取り結果がありませんでした'); }
+        });
+      } catch (e) {
+        out.failed += chunk.length; out.errors.push(e.message);
+        chunk.forEach(id => markErr(id, e.message));
+        if (['budget_exceeded', 'daily_limit', 'unauthorized', 'not_configured', 'upstream_auth', 'forbidden_origin'].includes(e.code)) break; // 続けても失敗するので止める
+      }
+    }
+    return out;
+  }
+  function markErr(id, msg) { const rc = Store.st.rc.get(id); if (rc) Store.put('rc', Object.assign({}, rc, { aiErr: String(msg || '').slice(0, 200) })); }
+
+  /* オンライン復帰時などに、本人の確認を取ってから未処理分をまとめて読み取る */
+  async function readPendingWithConsent() {
+    const list = pending();
+    if (!list.length) { toast('未処理の領収書はありません'); return; }
+    if (!online()) { toast('オフラインです。通信が回復してから読み取れます（画像は端末に保存されています）', 'warn'); return; }
+    const est = AiPrompt.estimate((cfg().lastModel) || 'claude-haiku-5-5');
+    const ok = await confirmDlg('未処理の領収書 ' + list.length + ' 件を AI（Claude）で読み取りますか？', {
+      detail: '領収書の画像を中継サーバー経由で Anthropic へ送信します。費用の目安: 約' + (est ? Math.max(1, Math.round(est.perReceiptJpy * list.length)) : '?') + '円（月の上限を超える場合は自動で止まります）', ok: '読み取る' });
+    if (!ok) return;
+    toast('読み取り中…（' + list.length + '件）');
+    const r = await readWithApi(list.map(x => x.id));
+    if (r.done) toast(r.done + '件を読み取りました' + (r.failed ? '（' + r.failed + '件は失敗・画像は保存済み）' : ''), r.failed ? 'warn' : 'ok');
+    else toast('読み取れませんでした: ' + (r.errors[0] || '不明なエラー') + '（画像は保存されています）', 'err');
+    if (r.done) openReview();
+  }
+
+  /* ---- ChatGPT Plus（半自動） ---- */
+  function batches() { try { return JSON.parse(localStorage.getItem(BATCH_KEY) || '[]'); } catch (e) { return []; } }
+  function saveBatches(list) { localStorage.setItem(BATCH_KEY, JSON.stringify(list.slice(-10))); }
+  const openBatch = () => batches().filter(b => !b.imported && Date.now() - Date.parse(b.created) < 3 * 86400000).pop() || null;
+  function newBatchId() { const d = today().replace(/-/g, '').slice(2); return 'K' + d + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(); }
+
+  async function startChatgpt(rcIds) {
+    const c = cfg();
+    if (!c.consentChatgpt) {
+      const ok = await confirmDlg('領収書の画像を ChatGPT に送って読み取りますか？', { detail: 'あなた自身の操作で、画像を ChatGPT（OpenAI）に共有します。ChatGPT の設定「データコントロール → すべての人のためにモデルを改善する」をオフにしておくことをおすすめします。', ok: '同意して進む' });
+      if (!ok) return;
+      setCfg({ consentChatgpt: nowIso() });
+    }
+    const ids = (rcIds || pending().map(r => r.id)).slice(0, CHATGPT_MAX);
+    if (!ids.length) { toast('未処理の領収書はありません'); return; }
+    const batchId = newBatchId(), labels = ids.map((_, i) => 'R' + (i + 1));
+    toast('ChatGPT 用の画像を準備しています…');
+    const files = [];
+    for (let i = 0; i < ids.length; i++) {
+      try { files.push(await labeledFile(Store.st.rc.get(ids[i]), labels[i], batchId)); }
+      catch (e) { toast('画像を準備できませんでした（' + e.message + '）', 'err'); return; }
+    }
+    const prompt = AiPrompt.chatgptPrompt(Object.assign({ batchId, labels }, ctx()));
+    const list = batches(); list.push({ id: batchId, created: nowIso(), items: ids.map((id, i) => ({ label: labels[i], rcId: id })), imported: false }); saveBatches(list);
+    if (typeof drawBanner === 'function') drawBanner();
+    openSendSheet({ batchId, files, prompt, count: ids.length, more: pending().length - ids.length });
+  }
+
+  /* 共有シートは「ボタンを押した直後」でないと開けない（iOSの制約）ため、準備完了後にこの画面で1回押してもらう */
+  function openSendSheet({ batchId, files, prompt, count, more }) {
+    const canShareFiles = typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files }); } catch (e) { return false; } })();
+    const copyPrompt = () => navigator.clipboard && navigator.clipboard.writeText(prompt).then(() => true, () => false);
+    const body = h('div', { class: 'stack', id: 'gpt-send' },
+      h('p', { text: count + '枚の領収書を ChatGPT に送る準備ができました（バッチ ' + batchId + '）。' + (more > 0 ? '残り' + more + '枚は次回送れます。' : '') }),
+      h('ol', { class: 'steps' },
+        h('li', { text: '下の「ChatGPTに送る」を押し、共有先で ChatGPT を選ぶ（指示文は自動でコピーされます）' }),
+        h('li', { text: 'ChatGPT の入力欄に貼り付けて送信' }),
+        h('li', { text: '回答の「コピー」を押してこのアプリに戻る → 「回答を取り込む」' })),
+      canShareFiles
+        ? btn('ChatGPTに送る（' + count + '枚）', { cls: 'primary big', id: 'gpt-share', icon: 'spark', onclick: async () => {
+            copyPrompt();
+            try { await navigator.share({ files, text: prompt, title: '領収書 ' + batchId }); toast('ChatGPT の回答をコピーしたら、このアプリに戻って取り込んでください', 'ok'); s.close(); openImport(); }
+            catch (e) { if (e && e.name !== 'AbortError') { toast('共有できませんでした（' + e.message + '）。下の方法で送ってください', 'warn'); fallback.hidden = false; } }
+          } })
+        : null,
+      h('div', { id: 'gpt-fallback', hidden: !!canShareFiles }));
+    const fallback = body.querySelector('#gpt-fallback');
+    fallback.append(
+      h('p', { class: 'note', text: 'この端末では共有メニューを使えないため、画像を保存して ChatGPT に添付してください。' }),
+      h('div', { class: 'btn-row' },
+        btn('画像を保存（' + count + '枚）', { cls: 'sm', id: 'gpt-download', onclick: () => files.forEach((f, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(f), download: batchId + '_' + f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)) }),
+        btn('指示文をコピー', { cls: 'sm', id: 'gpt-copy', onclick: async () => toast((await copyPrompt()) ? '指示文をコピーしました' : 'コピーできませんでした。下の指示文を選択してコピーしてください', 'ok') }),
+        h('a', { class: 'btn sm', href: 'https://chatgpt.com/', target: '_blank', rel: 'noopener', text: 'ChatGPTを開く' })),
+      h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'gpt-prompt', text: prompt })));
+    const footer = h('div', { class: 'btn-row' }, btn('回答を取り込む', { cls: 'primary', id: 'gpt-goto-import', onclick: () => { s.close(); openImport(); } }));
+    const s = Sheet.open({ title: 'ChatGPTでまとめて読み取る', body, footer });
+  }
+
+  /* ChatGPT の回答を取り込む（クリップボードから1タップ、使えない場合は貼り付け欄） */
+  function openImport() {
+    const ta = h('textarea', { id: 'gpt-answer', class: 'inp', rows: 6, placeholder: 'ここに ChatGPT の回答を貼り付け' });
+    const err = h('p', { class: 'note warn-note', hidden: true, id: 'gpt-import-err' });
+    const run = text => {
+      const r = importChatgpt(text);
+      if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
+      s.close();
+      toast(r.applied + '件の読み取り結果を取り込みました' + (r.missing.length ? '（' + r.missing.join(', ') + ' は結果なし）' : ''), r.missing.length ? 'warn' : 'ok');
+      openReview(r.rcIds);
+    };
+    const body = h('div', { class: 'stack' },
+      h('p', { text: 'ChatGPT の回答をコピーしてから押してください。' }),
+      btn('コピーした回答を取り込む', { cls: 'primary big', id: 'gpt-paste', icon: 'spark', onclick: async () => {
+        try { const t = await navigator.clipboard.readText(); if (t && t.trim()) return run(t); } catch (e) { /* 貼り付け欄を使う */ }
+        err.textContent = 'クリップボードを読めませんでした。下の欄に貼り付けて「取り込む」を押してください。'; err.hidden = false; ta.focus();
+      } }),
+      field('または、ここに貼り付け', ta), err);
+    const footer = h('div', { class: 'btn-row' },
+      btn('このバッチを破棄', { cls: 'sm', onclick: () => { const b = openBatch(); if (b) { saveBatches(batches().map(x => x.id === b.id ? Object.assign(x, { imported: true, discarded: true }) : x)); } s.close(); if (typeof drawBanner === 'function') drawBanner(); } }),
+      btn('取り込む', { cls: 'primary', id: 'gpt-import', onclick: () => run(ta.value) }));
+    const s = Sheet.open({ title: 'ChatGPTの回答を取り込む', body, footer });
+  }
+
+  /* 回答テキスト → バッチを特定 → 番号で元の領収書に自動で対応づけて保存 */
+  function importChatgpt(text) {
+    const pre = AiPrompt.extractJson(text);
+    const list = batches();
+    const b = (pre && pre.batch && list.find(x => x.id === pre.batch)) || openBatch();
+    if (!b) return { ok: false, error: '対応する読み取り依頼（バッチ）が見つかりません。先に「ChatGPTでまとめて読み取る」から送ってください。' };
+    const labels = b.items.map(x => x.label);
+    const r = AiPrompt.parseResult(pre || text, Object.assign({ labels }, ctx()));
+    if (!r.ok) return { ok: false, error: r.error };
+    const rcIds = [];
+    for (const it of r.items) {
+      const m = b.items.find(x => x.label === it.label);
+      if (m && Store.st.rc.get(m.rcId)) { applyItem(m.rcId, it, 'chatgpt'); rcIds.push(m.rcId); }
+    }
+    saveBatches(list.map(x => x.id === b.id ? Object.assign(x, { imported: nowIso() }) : x));
+    if (typeof drawBanner === 'function') drawBanner();
+    return { ok: rcIds.length > 0, applied: rcIds.length, rcIds, missing: r.missing, batch: b.id, error: rcIds.length ? null : '取り込める結果がありませんでした' };
+  }
+
+  /* ---- 一括確認・一括登録 ---- */
+  function pickSheet(title, options, value, onPick) {
+    const g = pickGrid('ai-pick', options, value, { onChange: v => { s.close(); onPick(v); } });
+    const s = Sheet.open({ title, body: g });
+  }
+  function openReview(rcIds) {
+    const S = Store.st.settings, txs = Store.txs();
+    const cats = (S.expCats || []).map(c => c.name);
+    const trips = Store.all('trip');
+    const list = (rcIds ? rcIds.map(id => Store.st.rc.get(id)).filter(rc => rc && !rc.txId) : readyForReview());
+    if (!list.length) { toast('確認待ちの読み取り結果はありません'); return; }
+    const rows = list.map(rc => {
+      const f = (rc.ai && rc.ai.fields) || (rc.ocr && rc.ocr.fields) || {};
+      const r = { rc, date: f.date || '', dateConfident: !!(f.date && f.dateConfident !== false), amount: f.amount != null ? f.amount : '', cur: f.cur && /^[A-Z]{3}$/.test(f.cur) ? f.cur : 'JPY', payee: f.payee || '', cat: cats.includes(f.cat) ? f.cat : '', method: METHOD_LABEL[f.method] && (S.methods || []).includes(METHOD_LABEL[f.method]) ? METHOD_LABEL[f.method] : '', desc: f.desc || '', notes: rc.ai && rc.ai.notes, isReceipt: !(rc.ai && rc.ai.isReceipt === false), on: true };
+      if (!r.cat) { const sg = Ocr.suggestCat(r.payee, '', txs, 'exp'); if (sg && cats.includes(sg.cat)) r.cat = sg.cat; }
+      return r;
+    });
+    const box = h('div', { class: 'ai-review', id: 'ai-review' });
+    const countEl = h('span');
+    function rowEl(r, i) {
+      const warn = [];
+      if (!r.isReceipt) warn.push('領収書ではない可能性があります');
+      if (!r.date) warn.push('日付を入力してください'); else if (!r.dateConfident) warn.push('日付は推定です。確認してください');
+      if (!(num(r.amount) > 0)) warn.push('金額を入力してください');
+      if (r.cur !== 'JPY' && !S.currencies.includes(r.cur)) warn.push(r.cur + ' は通貨の一覧にありません');
+      const dup = num(r.amount) > 0 && r.date ? Calc.findDuplicates({ kind: 'exp', date: r.date, amount: num(r.amount), cur: r.cur, payee: r.payee }, txs) : [];
+      if (dup.length) warn.push('同じ日付・金額の取引が登録済みです（重複の可能性）');
+      if (r.notes) warn.push('AIのメモ: ' + r.notes);
+      const valid = r.date && num(r.amount) > 0 && r.isReceipt;
+      if (!valid) r.on = false;
+      const chk = h('input', { type: 'checkbox', class: 'ai-check', checked: r.on && valid, disabled: !valid, onchange: e => { r.on = e.target.checked; updateCount(); } });
+      const set = (k, v) => { r[k] = v; if (k === 'date') r.dateConfident = true; redraw(); };
+      const dateEl = inp('air-date-' + i, 'date', r.date, { class: 'inp' + (!r.date || !r.dateConfident ? ' needs-review' : ''), onchange: e => set('date', e.target.value) });
+      const amtEl = inp('air-amt-' + i, 'text', r.amount, { inputmode: 'decimal', class: 'inp' + (!(num(r.amount) > 0) ? ' needs-review' : ''), onchange: e => set('amount', e.target.value) });
+      const payEl = inp('air-payee-' + i, 'text', r.payee, { placeholder: '支払先', onchange: e => { r.payee = e.target.value; } });
+      const chip = (label, val, onclick) => h('button', { type: 'button', class: 'pick-btn' + (val ? ' on' : ''), onclick }, label);
+      const trip = r.date ? tripActiveOn(trips, r.date) : null;
+      return h('div', { class: 'ai-row' + (r.on && valid ? '' : ' off'), 'data-rc': r.rc.id },
+        h('div', { class: 'ai-row-head' }, h('label', { class: 'check' }, chk, h('span', { text: '登録する' })),
+          h('button', { type: 'button', class: 'rc-open', 'aria-label': '画像を表示', onclick: () => Receipts.view(r.rc) }, Receipts.thumb(r.rc))),
+        h('div', { class: 'ai-row-grid' },
+          field('利用日', dateEl), field('金額', h('div', { class: 'amt-row' }, amtEl, chip(r.cur, true, () => pickSheet('通貨', [...new Set([r.cur, ...S.currencies])].map(c => [c, c]), r.cur, v => set('cur', v))))),
+          field('支払先', payEl)),
+        h('div', { class: 'pick-grid' },
+          chip(r.cat || 'カテゴリーを選ぶ', r.cat, () => pickSheet('カテゴリー', cats.map(c => [c, c]), r.cat, v => set('cat', v))),
+          chip(r.method || '支払い方法（未選択）', r.method, () => pickSheet('支払い方法', [['', '未選択'], ...(S.methods || []).map(m => [m, m])], r.method, v => set('method', v)))),
+        trip ? h('p', { class: 'note', text: '遠征: ' + trip.name + '（利用日から自動提案）' }) : null,
+        warn.length ? h('p', { class: 'note warn-note', text: '⚠ ' + warn.join(' / ') }) : null,
+        h('div', { class: 'btn-row' }, btn('詳細を編集して登録', { cls: 'sm', onclick: () => { rows.splice(rows.indexOf(r), 1); redraw(); openTxForm('exp', null, { fromReceipt: Store.st.rc.get(r.rc.id) || r.rc }); } })));
+    }
+    function updateCount() { countEl.textContent = rows.filter(r => r.on).length + '件を登録'; }
+    function redraw() {
+      clear(box);
+      if (!rows.length) { box.append(empty('すべて処理しました', '')); updateCount(); return; }
+      box.append(h('p', { class: 'note', text: 'AIの読み取り結果です。⚠ の項目を確認し、まとめて登録してください。撮影日を利用日として自動入力することはありません。' }));
+      rows.forEach((r, i) => box.append(rowEl(r, i)));
+      updateCount();
+    }
+    const footer = h('div', { class: 'btn-row' }, btn('', { cls: 'primary big', id: 'ai-register', onclick: () => register() }));
+    footer.querySelector('#ai-register').append(countEl);
+    const s = Sheet.open({ title: '読み取り結果の確認・一括登録', body: box, footer, wide: true });
+    redraw();
+
+    async function register() {
+      const targets = rows.filter(r => r.on);
+      if (!targets.length) { toast('登録する領収書を選んでください', 'err'); return; }
+      const regBtn = footer.querySelector('#ai-register'); regBtn.disabled = true;
+      let n = 0, rateMissing = 0;
+      for (const r of targets) {
+        const amount = num(r.amount);
+        if (!(amount > 0) || !r.date) continue;
+        let rate = 1, jpy = amount, missing = false;
+        if (r.cur !== 'JPY') {
+          const fx = await FX.getRate(r.date, r.cur).catch(() => null);
+          rate = (fx && fx.rate) || S.rates[r.cur] || 0;
+          jpy = rate > 0 ? Math.round(amount * rate) : 0;
+          if (!(rate > 0)) { missing = true; rate = 0; rateMissing++; }
+        }
+        const trip = tripActiveOn(trips, r.date);
+        const o = Object.assign(txDefaults('exp'), {
+          id: uid('t'), date: r.date, payee: r.payee.trim(), desc: r.desc, amount, cur: r.cur, rate, jpy, rateMissing: missing || undefined,
+          cat: r.cat, method: r.method, tripId: trip ? trip.id : null, projId: null, memo: '', receiptIds: [r.rc.id], billed: null, selfJpy: null, settle: null,
+        });
+        Store.put('tx', o);
+        const rc = Store.st.rc.get(r.rc.id);
+        if (rc) Store.put('rc', Object.assign({}, rc, { txId: o.id, status: 'review' }));
+        n++;
+      }
+      for (const r of targets) rows.splice(rows.indexOf(r), 1);
+      toast(n + '件を登録しました' + (rateMissing ? '（' + rateMissing + '件は為替レート未確定。後で修正できます）' : ''), rateMissing ? 'warn' : 'ok');
+      regBtn.disabled = false;
+      if (!rows.length) s.close(); else redraw();
+    }
+  }
+
+  /* ---- ホーム上部の案内（オンライン復帰時・ChatGPTの回答待ち） ---- */
+  function banners() {
+    const out = [], c = cfg();
+    const b = openBatch();
+    if (b) out.push(h('div', { class: 'banner info', id: 'ai-banner-import' }, h('span', { text: 'ChatGPT に送った領収書（' + b.items.length + '枚）の回答を取り込めます' }), h('button', { type: 'button', class: 'link', text: '取り込む', onclick: openImport })));
+    if (apiConfigured(c) && online()) {
+      const n = pending().length;
+      if (n) out.push(h('div', { class: 'banner info', id: 'ai-banner-pending' }, h('span', { text: '未処理の領収書が ' + n + ' 件あります。AIで読み取りますか？' }), h('button', { type: 'button', class: 'link', id: 'ai-read-pending', text: '読み取る', onclick: readPendingWithConsent })));
+    }
+    const rv = readyForReview().length;
+    if (rv) out.push(h('div', { class: 'banner info', id: 'ai-banner-review' }, h('span', { text: 'AIの読み取り結果 ' + rv + ' 件が登録待ちです' }), h('button', { type: 'button', class: 'link', text: '確認して登録', onclick: () => openReview() })));
+    return out;
+  }
+
+  /* ---- 領収書画面のボタン ---- */
+  function receiptActions() {
+    const c = cfg(), n = pending().length, rv = readyForReview().length;
+    const row = h('div', { class: 'btn-row', id: 'ai-actions' });
+    if (c.mode === 'chatgpt') row.append(btn('ChatGPTでまとめて読み取る' + (n ? '（' + Math.min(n, CHATGPT_MAX) + '件）' : ''), { cls: 'sm primary', icon: 'spark', id: 'ai-gpt-start', disabled: !n, onclick: () => startChatgpt() }), btn('回答を取り込む', { cls: 'sm', id: 'ai-gpt-import', onclick: openImport }));
+    if (c.mode === 'api') row.append(btn('未処理をAIで読み取る' + (n ? '（' + n + '件）' : ''), { cls: 'sm primary', icon: 'spark', id: 'ai-api-start', disabled: !n || !apiConfigured(c), onclick: readPendingWithConsent }));
+    if (rv) row.append(btn('読み取り結果を確認して登録（' + rv + '件）', { cls: 'sm', id: 'ai-review-open', onclick: () => openReview() }));
+    return row.childNodes.length ? row : null;
+  }
+
+  /* ---- 設定画面 ---- */
+  function settingsSection() {
+    const box = h('div', { class: 'stack', id: 'ai-settings' });
+    function draw() {
+      const c = cfg();
+      clear(box);
+      box.append(
+        h('p', { class: 'note', text: 'どの方法でも、撮影した画像はまず端末内に保存されます。オフライン時は端末内OCRで読み取り、画像は「未処理」に残して、通信が回復してからAIでまとめて読み取れます。' }),
+        pickGrid('ai-mode', MODES, c.mode, { onChange: v => { setCfg({ mode: v }); draw(); if (typeof drawBanner === 'function') drawBanner(); } }));
+      if (c.mode === 'device') box.append(h('p', { class: 'note', text: '画像を外部に送らず、端末内の文字認識（Tesseract.js）だけで読み取ります。精度は低めです。' }));
+      if (c.mode === 'chatgpt') box.append(
+        h('p', { class: 'note', text: '追加費用なし（ChatGPT Plus の範囲内）。未処理の領収書（1回最大' + CHATGPT_MAX + '枚）に番号を付けて ChatGPT へまとめて共有し、回答を貼り付けるだけで、元の画像と自動で対応づけて取り込みます。' }),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-consent-gpt', checked: !!c.consentChatgpt, onchange: e => setCfg({ consentChatgpt: e.target.checked ? nowIso() : null }) }),
+          h('span', { text: '領収書の画像を自分の操作で ChatGPT（OpenAI）に送ることに同意します' })),
+        h('p', { class: 'note', text: 'おすすめ: ChatGPT の「設定 → データコントロール → すべての人のためにモデルを改善する」をオフにしてください。中国本土では ChatGPT を利用できません（画像は保存され、後でまとめて読み取れます）。' }));
+      if (c.mode === 'api') {
+        const url = inp('ai-proxy-url', 'url', c.proxyUrl, { placeholder: 'https://keihi-ai-proxy.xxxx.workers.dev' });
+        const tok = inp('ai-token', 'password', c.token, { placeholder: 'アクセストークン', autocomplete: 'off' });
+        const stEl = h('div', { id: 'ai-status' });
+        const est = AiPrompt.estimate('claude-haiku-5-5');
+        box.append(
+          h('p', { class: 'note', text: '撮影するだけで自動で読み取ります（Claude Haiku 5.5）。APIキーはこのアプリやGitHubには保存せず、あなた専用の中継サーバーにだけ保存します。中継サーバーの用意と Anthropic の有料（前払い）契約が必要です。設定しなくても他の機能はすべて使えます。手順: worker/README.md' }),
+          field('中継サーバーのURL', url), field('アクセストークン（APIキーではありません）', tok),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-consent-api', checked: !!c.consentApi, onchange: e => setCfg({ consentApi: e.target.checked ? nowIso() : null }) }),
+            h('span', { text: '領収書の画像を中継サーバー経由で Anthropic（Claude API）に送って読み取ることに同意します' })),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-auto', checked: c.autoOnCapture, onchange: e => setCfg({ autoOnCapture: e.target.checked }) }),
+            h('span', { text: 'オンライン時は撮影後すぐに読み取る（オフライン時の分は、通信回復後に確認してからまとめて読み取ります）' })),
+          h('div', { class: 'btn-row' },
+            btn('保存', { cls: 'sm primary', id: 'ai-save', onclick: () => { setCfg({ proxyUrl: url.value.trim(), token: tok.value.trim() }); toast('保存しました', 'ok'); draw(); } }),
+            btn('接続を確認', { cls: 'sm', id: 'ai-test', onclick: async () => {
+              setCfg({ proxyUrl: url.value.trim(), token: tok.value.trim() });
+              stEl.textContent = '確認中…';
+              try {
+                const j = await status(); setCfg({ lastModel: j.model });
+                clear(stEl).append(h('p', { class: 'note' + (j.ok ? '' : ' warn-note'), text: (j.ok ? '接続できました。' : '接続できましたが設定が不足しています: ' + (j.problems || []).join(' / ')) +
+                  ' モデル: ' + (j.modelName || j.model) + ' / 今月の利用額: $' + (j.spentUsd || 0).toFixed(4) + '（上限 $' + j.budgetUsd + '）/ 今月 ' + (j.monthReceipts || 0) + '枚' }));
+              } catch (e) { clear(stEl).append(h('p', { class: 'note warn-note', text: '接続できませんでした: ' + e.message })); }
+            } })),
+          stEl,
+          est ? h('div', { class: 'note' }, h('p', { text: '費用の目安（' + est.name + '・1ドル＝' + est.usdJpy + '円換算）: 1枚 約' + est.perReceiptJpy.toFixed(2) + '円' }),
+            h('p', { text: est.monthly.map(m => '月' + m.count + '枚 約' + m.jpy + '円（$' + m.usd.toFixed(2) + '）').join(' / ') }),
+            h('p', { text: '料金は前払い制で、自動チャージはオフのまま使います。中継サーバーの月上限（初期値1ドル）を超える読み取りは自動で止まります。' })) : null);
+      }
+    }
+    draw();
+    return section('領収書の読み取り方法（AI）', null, box);
+  }
+
+  return { cfg, setCfg, apiConfigured, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
+})();

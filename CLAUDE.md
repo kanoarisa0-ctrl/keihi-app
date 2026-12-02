@@ -39,7 +39,16 @@
 
 ## 領収書処理の基本方針（2026-12-02 確定）
 
-> AI方式の比較・提案は **AI_OCR_PROPOSAL.md**。採用はユーザー承認後（外部送信・有料契約を伴うため）。
+> AI方式の比較・提案は **AI_OCR_PROPOSAL.md**。
+
+### AI読み取りの実装構成（v2.3.0〜、2026-12-02 実装）
+- `js/ai-prompt.js`：AIに依存しない共通部品（結果の JSON Schema・指示文・回答の検証/正規化・費用の目安）。**アプリと中継サーバーの両方が使う**。結果は既存OCRと同じ `rc.ocr.fields` 形式に変換するため、入力フォームと安全ルールはそのまま適用される
+- `js/ai.js`：アプリ側。読み取り方法の設定（`device` / `chatgpt` / `api`、localStorage `kh_ai_cfg`）、ChatGPT半自動（番号付き画像の写し・指示文自動生成・共有シート・回答の一括取り込み・番号で自動紐付け、バッチは `kh_ai_batches`）、API呼び出し、一括確認・一括登録画面、オンライン復帰時の案内、設定画面
+- `worker/`：Claude API の中継サーバー（Cloudflare Workers、公式SDK使用）。**APIキーは Cloudflare の暗号化シークレットにのみ保存**。アクセストークン・送信元URL制限・月の利用上限（KVで実費を記録、超過は拒否）・1日の枚数上限。設定不足なら使えない側に倒す。手順は `worker/README.md`
+- モデルは `claude-haiku-5-5`（`worker/wrangler.toml` の `MODEL`）。料金表は `js/ai-prompt.js` の `PRICES`（料金改定時に更新）
+- **有料契約（Anthropic のクレジット購入）と中継サーバーの公開はユーザーの承認後**。Claude が勝手に契約・デプロイしない
+- 撮影時：API設定済み・オンライン・同意済みなら先にAI、失敗したら端末内OCR（`Receipts.runOcr`）。オフライン分は「未処理」に残し、復帰時にバナーで本人の確認を取ってからまとめて読み取る
+- 別のAIへ切り替える場合は `worker/src/index.js` の呼び出し部分を差し替え、`js/ai-prompt.js` の形式（`receipts` 配列）で返せばアプリ側は変更不要
 
 
 - **オンライン時**：高精度な画像認識AI（ChatGPT・Gemini 等、画像全体の意味を理解できるAI）を読み取りの主役にする
@@ -65,7 +74,7 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト: `test/unit.js`（21件）＋ `test/real-e2e.js`（Playwright/Chromium、21件）
+- テスト: `test/unit.js`（25件）＋ `test/real-e2e.js`（Playwright/Chromium、21件）＋ `test/ai-e2e.js`（AI読み取り、3件）＋ `worker/test/`（中継サーバー、9件・`npm run test:worker`）
 
 ## データ管理方法（最重要）
 
@@ -88,7 +97,7 @@
 ## 開発ルール
 
 - 作業前に `git status` と `git log` で状態を確認
-- 変更後は必ず `npm test`（単体21件＋E2E21件）を全件PASSさせてからコミット
+- 変更後は必ず `npm test`（単体25件＋E2E21件＋AI E2E3件）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
 - 新機能・修正には対応するテストを追加
 - **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、「新しいバージョンがあります」バナーを表示（本人のタップで切替、次回起動時は自動）。**手動でキャッシュ名を上げる必要はない**
   - `const BUILD_ID = 'dev';` の行の形を変えない（デプロイ時の置換対象。単体テストで検査）

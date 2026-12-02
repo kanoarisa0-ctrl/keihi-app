@@ -1,0 +1,194 @@
+/* ai-prompt.js — AI領収書読み取りの共通部品（アプリと API 中継サーバー worker/ の両方で使う）
+   - 読み取り結果の形式（JSON Schema）
+   - 指示文（ChatGPT 半自動 / API 自動で共通の読み取りルール）
+   - AI の回答の検証・正規化（既存の OCR 結果 rc.ocr.fields と同じ形に変換する）
+   - 費用の目安
+   特定のAIサービスに依存しない。別の画像認識AIに切り替えても、この形式で結果を返せばアプリ側はそのまま使える。 */
+'use strict';
+const AiPrompt = (() => {
+  const FORMAT_VERSION = 1;
+  const nullable = t => ({ anyOf: [{ type: t }, { type: 'null' }] });
+  const RECEIPT_ITEM_SCHEMA = {
+    type: 'object',
+    properties: {
+      label: { type: 'string', description: '画像に書かれた番号（例: R1）' },
+      is_receipt: { type: 'boolean' },
+      date: nullable('string'),
+      date_certain: { type: 'boolean' },
+      total: nullable('number'),
+      currency: nullable('string'),
+      tax: nullable('number'),
+      payee: nullable('string'),
+      payment_method: { type: 'string', enum: ['cash', 'card', 'emoney', 'unknown'] },
+      category: nullable('string'),
+      description: nullable('string'),
+      receipt_number: nullable('string'),
+      invoice_reg_no: nullable('string'),
+      notes: nullable('string'),
+    },
+    required: ['label', 'is_receipt', 'date', 'date_certain', 'total', 'currency', 'tax', 'payee', 'payment_method', 'category', 'description', 'receipt_number', 'invoice_reg_no', 'notes'],
+    additionalProperties: false,
+  };
+  const RESULT_SCHEMA = {
+    type: 'object',
+    properties: { batch: nullable('string'), receipts: { type: 'array', items: RECEIPT_ITEM_SCHEMA } },
+    required: ['batch', 'receipts'],
+    additionalProperties: false,
+  };
+
+  const clean = (a, n, len) => (Array.isArray(a) ? a : []).map(x => String(x == null ? '' : x).replace(/[\r\n"`]/g, ' ').trim().slice(0, len || 40)).filter(Boolean).slice(0, n || 60);
+
+  /* 読み取りルール（API・ChatGPT 共通）。安全ルール（撮影日を利用日にしない／支払い方法を推測しない等）をAIにも課す */
+  function rules(ctx) {
+    const cats = clean(ctx.categories), methods = clean(ctx.methods), curs = clean(ctx.currencies, 40, 3);
+    return [
+      '領収書・レシートの画像を読み取り、経費登録用のデータにしてください。日本語・英語・中国語（簡体字・繁体字）などの領収書があります。',
+      '各画像の左上に番号（R1, R2 …）が書かれています。label にはその番号を入れ、画像1枚につき1件を返してください（1枚に複数の領収書が写っている場合も、主なもの1件）。',
+      '',
+      '読み取りルール:',
+      '- total: 実際に支払った最終的な合計金額（税込・サービス料込・チップ込）。小計・税抜額・お預り・お釣り・ポイントは使わない。数値のみ（桁区切りなし）。',
+      '- currency: ISO 4217 の3文字コード（JPY, USD, EUR, CNY, TWD, HKD など）。¥ は日本の領収書なら JPY、中国本土なら CNY（「元」「人民币」）。記号だけで判断できない場合は店舗所在地から判断。',
+      '- date: 利用日を YYYY-MM-DD（西暦）で。和暦（令和）・民國紀年は西暦に変換。日付が印字されていなければ null。年が印字されておらず推定した場合は date_certain を false。読めない・自信がない場合も date_certain を false。',
+      '- 撮影日や今日の日付で補完しないこと。',
+      '- payee: 店名・会社名（支店名は短く含めてよい）。住所・電話番号・「領収書」などの見出しは含めない。',
+      '- payment_method: 領収書に支払い方法が印字されている場合のみ。現金/CASH/お預り→cash、クレジット/VISA/Master/JCB/AMEX/カード→card、電子マネー/交通系IC/QR決済（PayPay, Alipay, WeChat Pay など）→emoney。書かれていなければ unknown（推測しない）。',
+      '- tax: 消費税・VAT・GST などの税額（分かる場合のみ、total と同じ通貨の数値）。',
+      '- category: 次の一覧から最も適切なものを1つ（一覧にない場合や判断できない場合は null）: ' + (cats.length ? cats.join(' / ') : '（一覧なし: null）'),
+      '- description: 品目の要約（例: 「昼食」「タクシー」「ホテル2泊」）。20文字以内。',
+      '- receipt_number: 領収書番号・レシート番号（あれば）。invoice_reg_no: 日本の適格請求書発行事業者登録番号（T+13桁、あれば）。',
+      '- notes: 判読が難しかった点・不確かな点を短く（なければ null）。',
+      '- 領収書ではない画像は is_receipt を false にし、他の項目は null / unknown。',
+      '- 読めない項目は null にする。推測で埋めないこと。',
+      methods.length ? '（参考: 利用者が使う支払い方法 ' + methods.join(' / ') + '）' : '',
+      curs.length ? '（参考: よく使う通貨 ' + curs.join(' / ') + '）' : '',
+    ].filter(x => x !== '').join('\n');
+  }
+
+  /* ChatGPT（半自動）用の指示文。回答をそのままアプリに貼り付けられるよう、JSONだけを出力させる */
+  function chatgptPrompt(ctx) {
+    const labels = clean(ctx.labels, 50, 8);
+    return [
+      '【経費アプリ用・領収書の読み取り】バッチID: ' + ctx.batchId + '（画像 ' + labels.length + ' 枚: ' + labels.join(', ') + '）',
+      '',
+      rules(ctx),
+      '',
+      '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。',
+      '{"batch":"' + ctx.batchId + '","receipts":[{"label":"R1","is_receipt":true,"date":"2026-01-31","date_certain":true,"total":1234,"currency":"JPY","tax":112,"payee":"店名","payment_method":"cash","category":"食費","description":"昼食","receipt_number":null,"invoice_reg_no":null,"notes":null}]}',
+      '画像の枚数分（' + labels.length + ' 件）を必ず返してください。',
+    ].join('\n');
+  }
+
+  /* API（自動）用の指示文。出力形式は JSON Schema（構造化出力）で強制するので、ここではルールのみ */
+  function apiPrompt(ctx) {
+    return rules(ctx) + '\n\n画像は ' + (ctx.count || 0) + ' 枚です。各画像の直前のテキストがその画像の番号（label）です。batch には null を入れてください。';
+  }
+
+  /* AIの回答テキストから JSON を取り出す（コードブロック・前後の説明文・配列だけの回答にも対応） */
+  function extractJson(text) {
+    const s = String(text || '').trim();
+    const tries = [];
+    const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence) tries.push(fence[1]);
+    tries.push(s);
+    const o1 = s.indexOf('{'), o2 = s.lastIndexOf('}');
+    if (o1 >= 0 && o2 > o1) tries.push(s.slice(o1, o2 + 1));
+    const a1 = s.indexOf('['), a2 = s.lastIndexOf(']');
+    if (a1 >= 0 && a2 > a1) tries.push(s.slice(a1, a2 + 1));
+    for (const t of tries) {
+      try {
+        const v = JSON.parse(t.replace(/[“”]/g, '"').replace(/,\s*([}\]])/g, '$1'));
+        if (Array.isArray(v)) return { batch: null, receipts: v };
+        if (v && typeof v === 'object') {
+          if (Array.isArray(v.receipts)) return v;
+          if (Array.isArray(v.items)) return { batch: v.batch || null, receipts: v.items };
+          if (v.label || v.total != null) return { batch: v.batch || null, receipts: [v] };
+        }
+      } catch (e) { /* 次の候補を試す */ }
+    }
+    return null;
+  }
+
+  const normLabel = l => { const m = String(l == null ? '' : l).toUpperCase().match(/R?\s*#?\s*(\d{1,3})/); return m ? 'R' + Number(m[1]) : null; };
+  function validDate(s, todayStr) {
+    if (typeof s !== 'string') return null;
+    const m = s.trim().match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (!m) return null;
+    const y = +m[1], mo = +m[2], d = +m[3];
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    const iso = y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    if (y < 2000) return null;
+    if (todayStr && iso > addDays(todayStr, 2)) return null; // 未来日はあり得ない（時差を考慮して2日まで許容）
+    return iso;
+  }
+  function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  const numOrNull = v => { if (v == null || v === '') return null; const n = typeof v === 'number' ? v : Number(String(v).replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : null; };
+  const str = (v, n) => (v == null ? null : String(v).replace(/\s+/g, ' ').trim().slice(0, n || 60) || null);
+
+  /* AIの1件分 → アプリの読み取り結果（rc.ocr.fields と同じ形）。不正・不確かな値は捨てて「要確認」にする */
+  function normalizeItem(raw, ctx) {
+    ctx = ctx || {};
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const f = {};
+    const issues = [];
+    const total = numOrNull(r.total);
+    if (total != null && total > 0 && total < 1e9) f.amount = Math.round(total * 100) / 100; else if (r.total != null) issues.push('金額');
+    const cur = typeof r.currency === 'string' && /^[A-Za-z]{3}$/.test(r.currency.trim()) ? r.currency.trim().toUpperCase() : null;
+    if (cur) f.cur = cur;
+    const date = validDate(r.date, ctx.today);
+    if (date) { f.date = date; f.dateConfident = r.date_certain === true; } else if (r.date) issues.push('日付');
+    const tax = numOrNull(r.tax);
+    if (tax != null && tax >= 0 && (f.amount == null || tax < f.amount)) f.tax = tax;
+    const payee = str(r.payee, 40);
+    if (payee) f.payee = payee;
+    if (['cash', 'card', 'emoney'].includes(r.payment_method)) f.method = r.payment_method;
+    const cats = Array.isArray(ctx.categories) ? ctx.categories : null;
+    if (r.category && (!cats || cats.includes(r.category))) f.cat = String(r.category);
+    const desc = str(r.description, 30);
+    if (desc) f.desc = desc;
+    const no = str(r.receipt_number, 20);
+    if (no) f.number = no;
+    const reg = typeof r.invoice_reg_no === 'string' ? r.invoice_reg_no.replace(/\s/g, '').toUpperCase() : '';
+    if (/^T\d{13}$/.test(reg)) f.regNo = reg;
+    const notes = str(r.notes, 120);
+    return { label: normLabel(r.label), isReceipt: r.is_receipt !== false, fields: f, notes, issues };
+  }
+
+  /* 回答全体を検証。labels（このバッチの番号一覧）に無い番号・重複は無視する */
+  function parseResult(textOrObj, ctx) {
+    ctx = ctx || {};
+    const obj = typeof textOrObj === 'string' ? extractJson(textOrObj) : textOrObj;
+    if (!obj || !Array.isArray(obj.receipts)) return { ok: false, error: '読み取り結果（JSON）が見つかりませんでした。ChatGPT の回答全体をコピーしたか確認してください。' };
+    const allowed = ctx.labels ? new Set(ctx.labels.map(normLabel)) : null;
+    const seen = new Set(), items = [];
+    obj.receipts.forEach((raw, i) => {
+      const it = normalizeItem(raw, ctx);
+      if (!it.label && ctx.labels && obj.receipts.length === ctx.labels.length) it.label = normLabel(ctx.labels[i]); // 番号が無い場合は順番で対応づける
+      if (!it.label || seen.has(it.label) || (allowed && !allowed.has(it.label))) return;
+      seen.add(it.label); items.push(it);
+    });
+    const missing = ctx.labels ? ctx.labels.map(normLabel).filter(l => !seen.has(l)) : [];
+    return { ok: items.length > 0, batch: typeof obj.batch === 'string' ? obj.batch : null, items, missing, error: items.length ? null : '読み取り結果に、このバッチの領収書番号が含まれていませんでした。' };
+  }
+
+  /* ---- 費用の目安（API） ----
+     2026-12 時点の Claude API 料金（100万トークンあたりUSD）。料金改定時はここと worker/src/index.js を更新する。
+     1枚あたり: 画像（長辺1600pxに縮小 → 約1,200×1,600px ≒ 2,500トークン）＋指示文 約1,200トークン、出力（思考を含む）約800トークン */
+  const PRICES = {
+    'claude-haiku-5-5': { name: 'Claude Haiku 5.5', in: 0.10, out: 0.50 },
+    'claude-sonnet-5-5': { name: 'Claude Sonnet 5.5', in: 2.00, out: 10.00 },
+    'claude-opus-5-5': { name: 'Claude Opus 5.5', in: 4.00, out: 20.00 },
+  };
+  const PER_RECEIPT_TOKENS = { in: 3700, out: 800 };
+  const USD_JPY = 150; // 円換算の前提（目安）
+  function estimate(model) {
+    const p = PRICES[model];
+    if (!p) return null;
+    const usd = (PER_RECEIPT_TOKENS.in * p.in + PER_RECEIPT_TOKENS.out * p.out) / 1e6;
+    const row = n => ({ count: n, usd: usd * n, jpy: Math.round(usd * n * USD_JPY) });
+    return { model, name: p.name, perReceiptUsd: usd, perReceiptJpy: usd * USD_JPY, monthly: [100, 300, 500].map(row), usdJpy: USD_JPY };
+  }
+
+  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, rules, chatgptPrompt, apiPrompt, extractJson, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, USD_JPY };
+})();
+if (typeof module !== 'undefined') module.exports = AiPrompt;

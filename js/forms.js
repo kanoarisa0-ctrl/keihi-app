@@ -55,6 +55,10 @@ const Receipts = {
   runOcr(id) {
     Receipts.queue = Receipts.queue.then(async () => {
       const rc0 = Store.st.rc.get(id); if (!rc0) return;
+      // AI（Claude API）が設定済み・オンライン・本人の同意済みなら先にAIで読み取る。失敗したら従来どおり端末内OCRで読み取る
+      if (typeof AI !== 'undefined' && AI.shouldAutoRead()) {
+        try { const r = await AI.readWithApi([id]); if (r.done) return; } catch (e) { console.warn('[Receipts] AI読み取りに失敗。端末内OCRで読み取ります', e); }
+      }
       let patch;
       try {
         const blob = Receipts.blobs.get(id) || await Store.imageBlob(rc0);
@@ -318,10 +322,13 @@ function openTxForm(kind, existing, pre) {
       if (label && S.methods.includes(label)) { fMethod.value = label; fMethod.set(label); filled.push('支払い方法'); }
     }
     if (f.desc && !fDesc.value) fDesc.value = f.desc;
-    recalc(); suggest(rc.ocr.text);
+    recalc();
+    if (f.cat && cats.includes(f.cat) && !touched.has('cat') && (isNew || !t.cat)) { fCat.set(f.cat); catHint.textContent = '候補（AIの読み取り）— 変更できます'; }
+    else suggest(rc.ocr.text);
     if (f.cur && f.cur !== 'JPY') autoFetchRate();
     const extra = [f.tax != null ? '税額 ' + f.tax : '', f.number ? '番号 ' + f.number : '', f.regNo ? '登録番号 ' + f.regNo : ''].filter(Boolean).join(' / ');
-    ocrState.textContent = (filled.length ? '読み取り結果を入力しました（' + filled.join('・') + '）。' : '読み取れた項目がありませんでした。手入力してください。') +
+    const viaLabel = { claude: 'AI（Claude）', chatgpt: 'AI（ChatGPT）' }[rc.ocr.via];
+    ocrState.textContent = (viaLabel ? viaLabel + 'で読み取りました。' : '') + (filled.length ? '読み取り結果を入力しました（' + filled.join('・') + '）。' : '読み取れた項目がありませんでした。手入力してください。') +
       (unsure.length ? ' ⚠ ' + unsure.join('・') + ' は確認してください。' : '内容を確認してください。') + (f.lowQuality ? ' 画像が不鮮明なため、他の項目もあわせてご確認ください。' : '') + (extra ? ' ' + extra : '');
     if (f.number) { const d = Store.rcs().find(o => o.id !== rc.id && o.ocr && o.ocr.fields && o.ocr.fields.number === f.number && o.ocr.fields.amount === f.amount); if (d) ocrState.textContent += ' ※同じ領収書番号・金額の領収書が登録済みです。'; }
   }

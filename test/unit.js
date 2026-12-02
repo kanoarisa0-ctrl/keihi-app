@@ -158,6 +158,48 @@ t('カテゴリー候補', () => {
   assert.strictEqual(Ocr.suggestCat('謎の店', '', [{ kind: 'exp', payee: '謎の店', cat: '食費' }], 'exp').cat, '食費');
   assert.strictEqual(Ocr.suggestCat('謎の店', '', [], 'exp'), null);
 });
+const AiPrompt = require('../js/ai-prompt.js');
+t('AI読み取り: ChatGPTの回答（コードブロック・前後の説明文つき）から結果を取り出し、番号で領収書に対応づける', () => {
+  const answer = '読み取りました。\n```json\n{"batch":"B1","receipts":[' +
+    '{"label":"R1","is_receipt":true,"date":"2026-10-07","date_certain":true,"total":1960,"currency":"JPY","tax":145,"payee":"見本食堂","payment_method":"cash","category":"食費","description":"昼食","receipt_number":"0017","invoice_reg_no":"T1234567890123","notes":null},' +
+    '{"label":"#2","is_receipt":true,"date":"2026-11-28","date_certain":false,"total":"NT$ 1,250","currency":"twd","tax":null,"payee":"台北 計程車","payment_method":"unknown","category":"交通費","description":"タクシー","receipt_number":null,"invoice_reg_no":null,"notes":"年が不鮮明"},' +
+    '{"label":"R9","is_receipt":true,"date":"2026-01-01","date_certain":true,"total":1,"currency":"JPY","tax":null,"payee":"x","payment_method":"cash","category":null,"description":null,"receipt_number":null,"invoice_reg_no":null,"notes":null}' +
+    ']}\n```\n以上です。';
+  const r = AiPrompt.parseResult(answer, { labels: ['R1', 'R2'], categories: ['食費', '交通費'], today: '2026-12-02' });
+  assert.ok(r.ok); assert.strictEqual(r.batch, 'B1');
+  assert.strictEqual(r.items.length, 2, 'バッチ外の番号（R9）は無視する');
+  const [a, b] = r.items;
+  assert.deepStrictEqual([a.label, a.fields.amount, a.fields.cur, a.fields.date, a.fields.dateConfident, a.fields.method, a.fields.cat, a.fields.tax, a.fields.regNo], ['R1', 1960, 'JPY', '2026-10-07', true, 'cash', '食費', 145, 'T1234567890123']);
+  assert.deepStrictEqual([b.label, b.fields.amount, b.fields.cur, b.fields.dateConfident, b.fields.method], ['R2', 1250, 'TWD', false, undefined], '金額の記号除去・通貨の大文字化・不確かな日付・支払方法不明');
+  assert.deepStrictEqual(r.missing, []);
+});
+t('AI読み取り: 安全ルール（未来日・不正な日付は捨てる／一覧外カテゴリーは使わない／支払方法は推測させない）', () => {
+  const ctx = { labels: ['R1', 'R2', 'R3'], categories: ['食費'], today: '2026-12-02' };
+  const r = AiPrompt.parseResult({ batch: null, receipts: [
+    { label: 'R1', date: '2027-05-01', date_certain: true, total: 100, currency: 'JPY', payment_method: 'card', category: '謎カテゴリ' },
+    { label: 'R2', date: '2026-02-30', total: -5, currency: 'yen!', payment_method: 'maybe' },
+    { label: 'R3', is_receipt: false, date: null, total: null },
+  ] }, ctx);
+  const [a, b, c] = r.items;
+  assert.strictEqual(a.fields.date, undefined, '未来日を採用してはいけない'); assert.ok(a.issues.includes('日付'));
+  assert.strictEqual(a.fields.cat, undefined, '一覧にないカテゴリーは採用しない');
+  assert.strictEqual(b.fields.date, undefined); assert.strictEqual(b.fields.amount, undefined); assert.strictEqual(b.fields.cur, undefined); assert.strictEqual(b.fields.method, undefined);
+  assert.strictEqual(c.isReceipt, false);
+  assert.ok(!AiPrompt.parseResult('ごめんなさい、読めませんでした', ctx).ok, 'JSONが無い回答はエラーにする');
+  const prompt = AiPrompt.chatgptPrompt({ batchId: 'B9', labels: ['R1', 'R2'], categories: ['食費'], methods: ['現金'], currencies: ['JPY'] });
+  assert.ok(/撮影日や今日の日付で補完しない/.test(prompt) && /推測しない/.test(prompt) && /B9/.test(prompt) && /食費/.test(prompt));
+});
+t('AI読み取り: 番号が無い回答は、件数が一致する場合のみ順番で対応づける', () => {
+  const r = AiPrompt.parseResult('[{"total":100,"currency":"JPY"},{"total":200,"currency":"USD"}]', { labels: ['R1', 'R2'], today: '2026-12-02' });
+  assert.deepStrictEqual(r.items.map(i => [i.label, i.fields.amount]), [['R1', 100], ['R2', 200]]);
+});
+t('AI読み取り: 費用の目安（1枚あたり・月100/300/500枚）', () => {
+  const e = AiPrompt.estimate('claude-haiku-5-5');
+  assert.ok(e.perReceiptUsd > 0 && e.perReceiptUsd < 0.01, 'Haiku 5.5 は1枚1セント未満');
+  assert.deepStrictEqual(e.monthly.map(m => m.count), [100, 300, 500]);
+  assert.ok(AiPrompt.estimate('claude-opus-5-5').perReceiptUsd > e.perReceiptUsd);
+  assert.strictEqual(AiPrompt.estimate('unknown-model'), null);
+});
 t('更新管理: 版数表記が全ファイルで一致し、Service Worker が公開ファイルをすべてキャッシュ対象にしている', () => {
   const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..');
   const sw = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');

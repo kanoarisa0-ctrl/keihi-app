@@ -409,6 +409,7 @@ App.views.config = root => {
       h('p', { class: 'note', text: 'ルールは新しく登録する支援の初期値にだけ使われます。登録済みの支援の枚数・期限は変わりません。' })));
     const co = inp('cf-company', 'text', S.company || '', { placeholder: '例: ○○株式会社 人事部' });
     out.append(section('その他', null, field('所属企業名（精算メール文面に使用・任意）', co), btn('保存', { cls: 'sm', onclick: () => { Store.saveSettings({ company: co.value.trim() }); toast('保存しました', 'ok'); } })));
+    if (typeof AI !== 'undefined') out.append(AI.settingsSection());
     const ocrCfg = Ocr.getOnlineConfig();
     out.append(section('領収書の読み取り精度（任意・オンライン高精度OCR）', null,
       h('p', { class: 'note', text: '通常、領収書の読み取りはすべて端末内（Tesseract.js）で行われ、画像が外部に送信されることはありません。文字が不鮮明な領収書向けに、オンライン時だけ高精度なOCRサービス（OCR.space・無料枠）を使うこともできます。ONにして以下にご自身の無料APIキーを設定した場合のみ、オンライン時に画像をそのサービスへ送信します。未設定・オフライン時は自動的に端末内OCRにフォールバックします。' }),

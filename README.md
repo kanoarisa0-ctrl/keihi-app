@@ -60,7 +60,8 @@ syncQueue   { autoIncrement }   … Supabase同期用の送信待ちキュー（
 ```bash
 npm install
 npm run dev     # http://localhost:8766/keihi-app/ （GitHub Pagesと同じサブディレクトリ構成を再現）
-npm test        # 単体テスト（21件）+ 実ブラウザE2Eテスト（21件）
+npm test        # 単体テスト（25件）+ 実ブラウザE2Eテスト（21件）+ AI読み取りE2E（3件）
+npm run test:worker  # AI中継サーバーのテスト（9件、本物のAPIは呼ばない）
 npm run package # 配布用ZIPを作成（node_modules・テスト出力などを除外）
 ```
 
@@ -101,7 +102,13 @@ git push origin main
 - Excel・CSVの入出力
 - 暗号化バックアップの作成・復元
 
-### 領収書の読み取り（OCR）
+### 領収書のAI読み取り（v2.3.0〜、設定で切り替え）
+「メニュー → 設定 → 領収書の読み取り方法（AI）」で選べます。どの方法でも、撮影した画像はまず端末内に保存されます。
+- **端末内OCRのみ**：画像を外部に送らない（精度は低め）。オフラインでも動作
+- **ChatGPT Plus（半自動・追加費用なし）**：「領収書」画面の「ChatGPTでまとめて読み取る」→ 共有先で ChatGPT を選び、自動コピーされた指示文を貼り付けて送信 → 回答をコピーしてアプリで「回答を取り込む」→ 番号で元の画像と自動で対応づけ → 確認して一括登録（1回最大10枚）
+- **Claude API（自動）**：撮影するだけで自動入力。オフライン中の分は通信回復時に「未処理 n 件をAIで読み取りますか？」と確認してからまとめて読み取り、一括登録。中継サーバー（`worker/`）の用意と Anthropic の前払い契約が必要（手順・費用は `worker/README.md`。APIキーはブラウザやGitHubに置かない）
+
+### 領収書の読み取り（端末内OCR）
 - 端末内蔵の文字認識（Tesseract.js・日本語/英語）で、金額・日付・支払先・税額・支払い方法・通貨を自動抽出
 - 画像は無加工版とコントラスト補正版の両方で読み取り、より多くの項目を拾えた方を自動採用
 - 「7-ELEVEN」「スタバ」など、よくあるチェーン店表記ゆれを正規の店名に自動統一。初めての支払先も
@@ -172,7 +179,8 @@ keihi-app/
 ├─ index.html / manifest.json / service-worker.js   公開されるアプリ本体
 ├─ js/                 アプリのJavaScript（上表参照）
 ├─ vendor/             同梱ライブラリ・OCR言語データ（公開対象）
-├─ test/               単体テスト・E2Eテスト・テスト用サーバー（公開対象外）
+├─ test/               単体テスト・E2Eテスト（ai-e2e.js＝AI読み取り）・テスト用サーバー（公開対象外）
+├─ worker/             AI読み取り用の中継サーバー（Cloudflare Workers。APIキーはここにだけ保存。公開対象外）
 ├─ scripts/            配布ZIP作成スクリプト
 ├─ .github/workflows/  GitHub Pages 自動デプロイ
 └─ CLAUDE.md / MASTER_BRIEF.md / DEVELOPMENT_STATUS.md / TODO.md / HANDOFF_REPORT.md  引き継ぎ資料

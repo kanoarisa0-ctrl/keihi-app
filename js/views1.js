@@ -179,11 +179,12 @@ App.views.tx = root => {
 
 /* ================= 領収書 ================= */
 App.views.receipts = root => {
-  const f = V.rc, out = h('div'), tabs = h('div', { class: 'tabs', role: 'tablist' });
+  const f = V.rc, out = h('div'), tabs = h('div', { class: 'tabs', role: 'tablist' }), aiBox = h('div', { id: 'ai-box' });
   const q = inp('rc-q', 'search', f.q, { placeholder: '店舗名・読み取りテキストで検索', class: 'inp search' });
   q.addEventListener('input', () => { f.q = q.value; refresh(); });
   const refresh = () => {
     const rcs = Store.rcs().map(r => ({ r, s: Receipts.status(r), t: r.txId && Store.st.tx.get(r.txId) })).sort((a, b) => (b.r.created || '').localeCompare(a.r.created || ''));
+    if (typeof AI !== 'undefined') { clear(aiBox); const a = AI.receiptActions(); if (a) aiBox.append(a); }
     const cnt = k => rcs.filter(x => k === 'all' || (k === 'todo' ? ['new', 'review'].includes(x.s) : x.s === k)).length;
     clear(tabs);
     for (const [k, l] of [['all', 'すべて'], ['todo', '未登録'], ['new', '未処理'], ['review', '確認待ち'], ['done', '登録済み'], ['wait', '精算待ち'], ['settled', '精算済み']])
@@ -222,7 +223,7 @@ App.views.receipts = root => {
       toast('読み取りが完了しました', 'ok');
       refresh();
     } }),
-    q), tabs, out);
+    q), aiBox, tabs, out);
   return refresh;
 };
 
