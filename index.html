@@ -395,6 +395,10 @@ button.stat:hover{border-color:var(--line-2)}
   .home-todo:not(.open) .home-todo-extra{display:flex}
   .home-todo-more{display:none}
 }
+/* ---- sync ---- */
+.tx-row.static.cs-conflict:has(.tx-main:first-child){grid-template-columns:1fr}
+.cs-conflict .tx-payee,.cs-conflict .tx-sub{white-space:normal}
+.cs-conflict .row-acts{justify-content:flex-start}
   </style>
 </head>
 <body>
@@ -418,15 +422,12 @@ button.stat:hover{border-color:var(--line-2)}
   <!-- 外部ライブラリ（Excel・PDF・OCR は使う直前に読み込む: core.js loadLib / ocr.js。JSZip はバックアップ処理が直接使うため常に読み込む） -->
   <script src="./vendor/jszip.min.js"></script>
 
-  <!-- Supabase SDK は固定読み込みしない。js/auth.js が Supabase 設定（URL・匿名キー）がある時だけ
-       動的に読み込む。これにより未設定・オフライン時は外部ネットワークへ一切アクセスしない -->
+  <!-- iPhone と Mac の同期（js/cloud.js）は外部ライブラリを使わない。同期を設定した時だけ Supabase と通信する -->
 
   <!-- 本アプリケーション -->
   <script src="./js/core.js"></script>
   <script src="./js/calc.js"></script>
   <script src="./js/db.js"></script>
-  <script src="./js/auth.js"></script>
-  <script src="./js/sync.js"></script>
   <script src="./js/store.js"></script>
   <script src="./js/ocr.js"></script>
   <script src="./js/fx.js"></script>
@@ -440,8 +441,8 @@ button.stat:hover{border-color:var(--line-2)}
   <script src="./js/views3.js"></script>
   <script src="./js/ai.js"></script>
   <script src="./js/backup.js"></script>
-}
   <script src="./js/todo.js"></script>
+  <script src="./js/cloud.js"></script>
   <script src="./js/main.js"></script>
 
   <!-- Service Worker登録（オフライン対応・更新管理。アプリ本体の起動には影響しない） -->

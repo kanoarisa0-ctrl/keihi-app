@@ -47,8 +47,7 @@ iPhone は、すでにホーム画面に追加したアイコンと名前を自�
 | `js/calc.js` | 集計ロジック（自己負担・精算・確定申告・チケット） |
 | `js/db.js` | IndexedDB 永続化層（唯一の保存先） |
 | `js/store.js` | データストア（読み書きAPI・バックアップ・暗号化） |
-| `js/auth.js` | ローカルID管理・Supabase接続（任意） |
-| `js/sync.js` | Supabase への複数端末同期（任意・未設定時は何もしない） |
+| `js/cloud.js` | iPhone と Mac の同期（任意・未設定時は一切通信しない）。準備は `docs/supabase/SETUP.md` |
 | `js/ocr.js` | 領収書OCR（Tesseract.js、端末内処理のみ） |
 | `js/ui.js` / `forms.js` | UI部品・入力フォーム |
 | `js/views1.js` / `views2.js` | 各画面 |
@@ -67,7 +66,7 @@ tx          { keyPath: 'id' }   … 取引（支出・収入）
 rc          { keyPath: 'id' }   … 領収書メタデータ
 images      { keyPath: 'id' }   … 領収書の実データ（画像・PDFのBlob本体）
 snaps       { keyPath: 'id' }   … 端末内の自動スナップショット（直近14日分）
-syncQueue   { autoIncrement }   … Supabase同期用の送信待ちキュー（任意機能）
+syncQueue   { autoIncrement }   … 同期（cloud.js）の送信待ち。キーは「種類:ID」（任意機能）
 ```
 
 削除は `del` に日時を入れる論理削除（ごみ箱から復元可能）。
@@ -139,9 +138,11 @@ git push origin main
   送信されない
 
 ### 複数端末同期（任意・Supabase）
-「メニュー」→「複数端末での同期」から Supabase プロジェクトのURLと匿名キーを設定すると、
-iPhoneとMacなど複数端末でデータを同期できます。設定しなくてもアプリは通常どおり使えます。
-Supabaseへの接続に失敗しても、ローカルでの読み書きには一切影響しません。
+「メニュー」→「設定」→「iPhone と Mac の同期」に Supabase プロジェクトのURLと公開用キー（anon key）を設定し、
+メールに届く6桁のコードでログインすると、iPhoneとMacで取引・領収書の画像/PDF・設定を同期できます
+（準備の手順: `docs/supabase/SETUP.md`、サーバー側: `docs/supabase/schema.sql`）。
+設定しなくてもアプリは通常どおり使えます。Supabaseへの接続に失敗しても、ローカルでの読み書きには一切影響しません。
+両方の端末で同じデータを変更した場合は新しい方を残し、もう一方は「競合」として設定画面に残ります。
 
 ## バックアップ
 
@@ -160,12 +161,8 @@ Supabaseへの接続に失敗しても、ローカルでの読み書きには一
 
 ## 既知の制約（未確認・未完成な項目）
 
-- Supabaseでの複数端末リアルタイム同期は実装されていますが、実際のSupabaseプロジェクトでの
-  本番運用テストは行っていません（このセッション内では実在のSupabaseプロジェクトを用意できないため）。
-  Supabase設定時の動作確認は、ご自身のSupabaseプロジェクトを作成の上、実機で行ってください。
-- Supabase経由の領収書画像同期（Supabase Storageへのアップロード）はAPI実装のみで、自動的な
-  アップロードの呼び出し箇所はまだ組み込まれていません。画像は常にこの端末のIndexedDBには確実に
-  保存されますが、複数端末間での画像同期は現状「取引データ・メタデータのみ」です。
+- iPhone と Mac の同期（`js/cloud.js`）は、Supabase と同じ規則の偽サーバーと2つのブラウザでの自動テスト
+  （`test/sync-e2e.js`）のみで確認済みです。実際の Supabase プロジェクトと実機での確認はまだです。
 - 中国語（簡体字・繁体字）のTesseract言語データは追加できていません。この環境から到達できる唯一の
   入手元（GitHub `tesseract-ocr/tessdata_fast`）はGit LFSで管理されており、この環境のgit読み取り
   専用アクセスではLFS実体を取得できずポインタファイルしか得られませんでした。OCRは日本語・英語のみ

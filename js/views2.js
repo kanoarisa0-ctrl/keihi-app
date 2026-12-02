@@ -357,19 +357,91 @@ function listEditor(title, items, cols, onSave, addLabel) {
 function renameCats(kind, rows) {
   for (const r of rows) if (r._old && r._old !== r.name) for (const t of Store.txs()) if (t.kind === kind && t.cat === r._old) Store.put('tx', Object.assign({}, t, { cat: r.name }));
 }
+/* iPhone と Mac の同期（js/cloud.js）の設定・状態 */
+const CS_KIND = { tx: '取引', rc: '領収書', misc: 'データ' };
+function csDesc(kind, d) {
+  if (!d) return '';
+  if (kind === 'tx') return [fmtDate(d.date), d.payee || '', d.jpy != null ? yen(d.jpy) : (d.amount != null ? d.amount + ' ' + (d.cur || '') : '')].filter(Boolean).join(' ') + (d.del ? '（削除済み）' : '');
+  if (kind === 'rc') return (d.name || '領収書') + (d.del ? '（削除済み）' : '');
+  if (d.id === 'settings') return '設定';
+  return ({ trip: '遠征', proj: 'プロジェクト', sup: '支援者', use: 'チケット利用', batch: '精算申請', imp: '取り込み' }[d._t] || 'データ') + ' ' + (d.name || d.title || d.memo || '') + (d.del ? '（削除済み）' : '');
+}
+const csTime = iso => { if (!iso) return 'まだありません'; const d = new Date(iso); return fmtDate(localDate(iso)) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+function cloudSyncSection(refresh) {
+  const title = 'iPhone と Mac の同期';
+  if (typeof CloudSync === 'undefined') return section(title, null, h('p', { class: 'note', text: '同期機能を読み込めませんでした。この端末のデータはそのまま使えます。' }));
+  const cs = CloudSync.status();
+  const run = (b, f) => async () => { if (b) b.disabled = true; try { await f(); } catch (e) { toast((e && e.message) || '失敗しました', 'err'); } finally { if (b) b.disabled = false; refresh(); } };
+  const intro = h('p', { class: 'note', text: '取引・領収書の画像/PDF・各種設定を、ご自身の Supabase（無料枠）を通じて iPhone と Mac で同じ内容にします。この端末のデータが常に正本で、同期できない間もこれまでどおり使えます。同じデータを両方の端末で変更した場合は新しい方を残し、もう一方も「競合」として保存します（上書きで消えることはありません）。' });
+  if (!cs.configured) {
+    const u = inp('cs-url', 'url', '', { placeholder: 'https://xxxx.supabase.co', inputmode: 'url' });
+    const k = inp('cs-key', 'text', '', { placeholder: 'eyJ...（anon / publishable key）' });
+    const b = btn('保存', { cls: 'sm primary', id: 'cs-save' });
+    b.onclick = run(b, () => { CloudSync.configure({ url: u.value, anonKey: k.value }); toast('同期先を保存しました。続けてメールアドレスでログインしてください', 'ok'); });
+    return section(title, null, intro, field('Supabase の URL', u), field('公開用キー（anon key）', k, 'Supabase の Project Settings → API に表示されます。公開しても問題のないキーです（データは本人のログインで保護されます）。'), h('div', { class: 'btn-row' }, b),
+      h('p', { class: 'note', text: '準備の手順はリポジトリの docs/supabase/SETUP.md にあります。設定しなくても、この端末だけでそのまま使えます。' }));
+  }
+  const kids = [intro];
+  if (!cs.signedIn) {
+    if (cs.needLogin) kids.push(h('div', { class: 'banner err', id: 'cs-relogin' }, h('span', { text: 'ログインの有効期限が切れました。もう一度ログインしてください。未送信の ' + cs.pending + '件はこの端末に保持されています。' })));
+    const em = inp('cs-email', 'email', cs.pendingEmail || cs.email || '', { placeholder: 'you@example.com', autocomplete: 'email', inputmode: 'email' });
+    const send = btn(cs.pendingEmail ? 'コードを再送する' : 'ログイン用のコードを送る', { cls: 'sm' + (cs.pendingEmail ? '' : ' primary'), id: 'cs-send' });
+    send.onclick = run(send, async () => { await CloudSync.signInSendCode(em.value); toast('メールにログイン用のコードを送りました', 'ok'); });
+    kids.push(field('メールアドレス（iPhone と Mac で同じものを使います）', em), h('div', { class: 'btn-row' }, send));
+    if (cs.pendingEmail) {
+      const code = inp('cs-code', 'text', '', { inputmode: 'numeric', autocomplete: 'one-time-code', placeholder: '6桁の数字', maxlength: 10 });
+      const vb = btn('ログイン', { cls: 'sm primary', id: 'cs-verify' });
+      vb.onclick = run(vb, async () => { await CloudSync.signInVerify(cs.pendingEmail, code.value); toast('ログインしました。同期を開始します', 'ok'); });
+      kids.push(field(cs.pendingEmail + ' に届いたコード', code), h('div', { class: 'btn-row' }, vb));
+    }
+    const rb = btn('同期先の設定をやり直す', { cls: 'sm', id: 'cs-reset' });
+    rb.onclick = run(rb, async () => { if (await confirmDlg('同期先（URL・キー）の設定を削除しますか？', { detail: 'この端末のデータは消えません。同期だけが止まります。', ok: '削除する' })) CloudSync.clearConfig(); });
+    kids.push(h('div', { class: 'btn-row' }, rb));
+    if (cs.lastError && !cs.needLogin) kids.push(h('p', { class: 'note', id: 'cs-error', text: '前回のエラー: ' + cs.lastError }));
+    return section(title, null, ...kids);
+  }
+  kids.push(h('div', { class: 'stats' },
+    stat('ログイン中', cs.email || '—'),
+    stat('未送信', cs.pending + '件', { tone: cs.pending ? 'warn' : 'ok' }),
+    stat('最終同期', cs.busy ? '同期中…' : csTime(cs.lastSyncAt)),
+    stat('競合', cs.conflicts + '件', { tone: cs.conflicts ? 'warn' : '' })));
+  if (cs.lastError) kids.push(h('div', { class: 'banner err', id: 'cs-error' }, h('span', { text: cs.lastError })));
+  else if (!cs.online) kids.push(h('p', { class: 'note', text: 'オフラインです。通信が回復すると自動で同期します。' }));
+  const now = btn('いますぐ同期', { cls: 'sm primary', id: 'cs-now', icon: 'cloud' });
+  now.onclick = run(now, async () => { const r = await CloudSync.syncNow(); if (r && r.lastError) toast(r.lastError, 'err'); else toast('同期しました', 'ok'); });
+  const out = btn('ログアウト', { cls: 'sm', id: 'cs-signout' });
+  out.onclick = run(out, async () => { if (await confirmDlg('ログアウトしますか？', { detail: 'この端末のデータは消えません。未送信の変更は、次にログインしたときに送信します。', ok: 'ログアウト' })) await CloudSync.signOut(); });
+  kids.push(h('div', { class: 'btn-row' }, now, out));
+  const cfl = CloudSync.conflicts();
+  if (cfl.length) {
+    kids.push(h('p', { class: 'note', text: '同じデータが両方の端末で変更されていました。新しい方を残しています。もう一方の内容を使う場合は「このバージョンを採用」、不要なら「破棄」を押してください。' }));
+    kids.push(h('div', { class: 'tx-list', id: 'cs-conflicts' }, cfl.map(c => {
+      const other = c.kept === 'local' ? c.remote : c.local, kept = Store.st[c.kind].get(c.rid);
+      const adopt = btn('このバージョンを採用', { cls: 'sm', id: 'cs-adopt-' + c.id });
+      adopt.onclick = run(adopt, async () => { CloudSync.adoptConflict(c.id); toast('採用しました', 'ok'); });
+      const drop = btn('破棄', { cls: 'sm danger-text', id: 'cs-drop-' + c.id });
+      drop.onclick = run(drop, async () => { CloudSync.discardConflict(c.id); toast('破棄しました'); });
+      return h('div', { class: 'tx-row static cs-conflict' }, h('span', { class: 'tx-main' },
+        h('span', { class: 'tx-payee', text: (CS_KIND[c.kind] || 'データ') + '：' + csDesc(c.kind, other) }),
+        h('span', { class: 'tx-sub', text: (c.kept === 'local' ? '別の端末の版' : 'この端末の版') + '（' + csTime(c.at) + ' に検出）／現在：' + csDesc(c.kind, kept) })),
+        h('span', { class: 'row-acts' }, adopt, drop));
+    })));
+  }
+  return section(title, null, ...kids);
+}
 App.views.config = root => {
   const out = h('div', { class: 'stack' });
   const refresh = async () => {
     const S = Store.st.settings, st = Store.st;
     let usage = null; try { if (navigator.storage && navigator.storage.estimate) usage = await navigator.storage.estimate(); } catch (e) { /* ignore */ }
-    const supaOn = typeof Auth !== 'undefined' && Auth.isSupabaseConnected && Auth.isSupabaseConnected();
+    const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : null;
     if (document.activeElement && out.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
     clear(out);
     out.append(section('保存状態', null, h('div', { class: 'stats' },
       stat('保存先', 'この端末（オフライン）', { tone: 'ok' }),
-      stat('複数端末同期', '準備中'),
+      stat('iPhone と Mac の同期', cs && cs.signedIn ? (cs.pending ? '未送信 ' + cs.pending + '件' : '同期中') : cs && cs.needLogin ? '要ログイン' : '未設定'),
       stat('取引', Store.txs().length + '件'), stat('領収書', Store.rcs().length + '件', { sub: usage && usage.usage != null ? 'この端末の使用量 ' + (usage.usage / 1048576).toFixed(1) + 'MB' : '' })),
-      h('p', { class: 'note', text: 'すべてのデータはこの端末のブラウザ内（IndexedDB）に保存され、オフラインでも読み書きできます。' + 'iPhone と Mac の自動同期は準備中です（それまでは暗号化バックアップで移動できます）。' })));
+      h('p', { class: 'note', text: 'すべてのデータはこの端末のブラウザ内（IndexedDB）に保存され、オフラインでも読み書きできます。' + (cs && cs.signedIn ? '同期を設定しているため、通信できるときに iPhone と Mac の間で自動的にやり取りします。' : 'iPhone と Mac の同期は下の「iPhone と Mac の同期」で設定できます（設定しなくても、この端末だけでそのまま使えます）。') })));
     out.append(section('オフライン利用の準備状況', null,
       h('p', { class: 'note', text: '領収書の撮影・自動読み取りを含め、通信なしで使えるようにするため、このアプリに必要なファイル（画面・OCRエンジン・言語データなど）がこの端末にすべて保存されているかを確認できます。' }),
       h('div', { class: 'btn-row' }, btn('確認する', { cls: 'sm primary', id: 'cf-offline-check', onclick: async () => {
@@ -410,11 +482,8 @@ App.views.config = root => {
       field('OCR.space APIキー', inp('cf-ocr-key', 'text', ocrCfg.apiKey, { placeholder: '無料登録: https://ocr.space/ocrapi', onchange: e => { Ocr.setOnlineConfig(undefined, e.target.value); } })),
       h('div', { class: 'btn-row' }, btn('APIキーを保存', { cls: 'sm', onclick: () => { const k = document.getElementById('cf-ocr-key').value; Ocr.setOnlineConfig(document.getElementById('cf-ocr-online').checked, k); toast('保存しました', 'ok'); } })),
       h('p', { class: 'note', text: 'https://ocr.space/ocrapi で無料のAPIキーを取得できます（登録のみ、クレジットカード不要、月25,000回まで無料）。' })));
-    const hasSbCfg = !!(localStorage.getItem('sb_url') || localStorage.getItem('sb_key'));
     const ps = Store.persistState && Store.persistState.persisted;
-    out.append(section('iPhone と Mac の同期', null,
-      h('p', { class: 'note', text: '自動同期（取引・領収書画像・PDF・各種設定）は、データを上書きしない安全な方式で作り直しています。完成までは、端末間のデータ移動は「出力・バックアップ」の暗号化バックアップ（画像込み）を使ってください。この端末のデータには影響しません。' }),
-      hasSbCfg ? btn('以前の同期設定を削除', { cls: 'sm', onclick: () => { Auth.clearConfig(); toast('以前の同期設定を削除しました', 'ok'); } }) : null));
+    out.append(cloudSyncSection(refresh));
     out.append(section('データの保護', null,
       h('p', { class: 'note', id: 'persist-state', text: ps === true ? 'この端末のデータは、ブラウザに自動削除されないよう保護されています。' : ps === false ? 'ブラウザがデータの保護（自動削除の防止）を許可していません。ホーム画面に追加したアプリから使い、定期的に暗号化バックアップを作成してください。' : 'データの保護状態を確認できませんでした。定期的に暗号化バックアップを作成してください。' })));
     out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' })));

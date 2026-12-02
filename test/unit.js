@@ -510,4 +510,72 @@ t('ホームの「やること」: 件数の判定が取引一覧の絞り込み
   assert.strictEqual(Calc.txFlag('nope', txs[0], td), false);
 });
 
+t('同期: 受信した内容の判定（新しい方を残し、もう一方は競合コピー。削除と編集なら編集を残す）', () => {
+  const { SyncLogic: L } = require('../js/cloud.js');
+  const U = 'user-1';
+  const row = (data, rev, extra) => Object.assign({ kind: 'tx', id: 't1', data: Object.assign({ id: 't1' }, data), deleted: !!data.del, rev, device_id: 'dB' }, extra || {});
+  // この端末に無い → 受け取る（同期の管理情報を付ける）
+  let r = L.resolve({ local: null, row: row({ amount: 1, updated: '2026-01-01T00:00:00Z' }, 5), dirty: false, uid: U, device: 'dA' });
+  assert.strictEqual(r.action, 'take'); assert.deepStrictEqual(r.doc._sync, { r: 5, u: U }); assert.strictEqual(r.conflict, null);
+  // 受け取り済み（自分が送ったもの）→ 何もしない
+  const synced = { id: 't1', amount: 1, updated: '2026-01-01T00:00:00Z', _sync: { r: 5, u: U } };
+  assert.strictEqual(L.resolve({ local: synced, row: row({ amount: 1 }, 5), dirty: false, uid: U }).action, 'skip');
+  // 別アカウントで同期した rev は基準にしない
+  assert.strictEqual(L.baseRev({ _sync: { r: 9, u: 'other' } }, U), null);
+  // この端末に未送信の変更が無い → 相手の変更は（時計がずれていても）そのまま受け取る
+  r = L.resolve({ local: synced, row: row({ amount: 2, updated: '2025-12-31T00:00:00Z' }, 7), dirty: false, uid: U });
+  assert.strictEqual(r.action, 'take'); assert.strictEqual(r.doc.amount, 2); assert.strictEqual(r.doc._sync.r, 7);
+  // 両方で変更・内容が同じ → rev だけ更新
+  const mine = { id: 't1', amount: 3, updated: '2026-01-03T00:00:00Z', _sync: { r: 5, u: U } };
+  r = L.resolve({ local: mine, row: row({ amount: 3, updated: '2026-01-03T00:00:00Z' }, 8), dirty: true, uid: U });
+  assert.strictEqual(r.action, 'adopt'); assert.strictEqual(r.conflict, null);
+  // 両方で変更・この端末の方が新しい → この端末を残して送り直す。相手の版は競合コピー
+  r = L.resolve({ local: mine, row: row({ amount: 4, updated: '2026-01-02T00:00:00Z' }, 8), dirty: true, uid: U, device: 'dA' });
+  assert.strictEqual(r.action, 'keep'); assert.strictEqual(r.doc.amount, 3); assert.strictEqual(r.doc._sync.r, 8);
+  assert.strictEqual(r.conflict.kept, 'local'); assert.strictEqual(r.conflict.remote.amount, 4); assert.ok(!('_sync' in r.conflict.local));
+  // 両方で変更・相手の方が新しい → 相手を採用。この端末の版は競合コピー（消えない）
+  r = L.resolve({ local: mine, row: row({ amount: 5, updated: '2026-01-04T00:00:00Z' }, 9), dirty: true, uid: U });
+  assert.strictEqual(r.action, 'take'); assert.strictEqual(r.doc.amount, 5); assert.strictEqual(r.conflict.kept, 'remote'); assert.strictEqual(r.conflict.local.amount, 3);
+  // 削除 vs 編集: 削除の方が新しくても編集を残す（両方向）
+  r = L.resolve({ local: mine, row: row({ amount: 3, del: '2026-01-09T00:00:00Z', updated: '2026-01-09T00:00:00Z' }, 9), dirty: true, uid: U });
+  assert.strictEqual(r.action, 'keep'); assert.ok(!r.doc.del); assert.ok(r.conflict);
+  r = L.resolve({ local: Object.assign({}, mine, { del: '2026-01-09T00:00:00Z', updated: '2026-01-09T00:00:00Z' }), row: row({ amount: 7, updated: '2026-01-02T00:00:00Z' }, 9), dirty: true, uid: U });
+  assert.strictEqual(r.action, 'take'); assert.strictEqual(r.doc.amount, 7); assert.ok(!r.doc.del); assert.ok(r.conflict);
+  // 両方で削除しただけ → 競合として残さない
+  r = L.resolve({ local: Object.assign({}, mine, { del: 'x1', updated: '2026-01-05T00:00:00Z' }), row: row({ del: 'x2', updated: '2026-01-06T00:00:00Z' }, 9), dirty: true, uid: U });
+  assert.strictEqual(r.conflict, null); assert.ok(r.doc.del);
+  // 同時刻なら端末IDで決める（両方の端末で同じ結論になる）
+  const tie = { id: 't1', amount: 1, updated: '2026-01-07T00:00:00Z', _sync: { r: 5, u: U } };
+  const a = L.resolve({ local: tie, row: row({ amount: 2, updated: '2026-01-07T00:00:00Z' }, 9, { device_id: 'dB' }), dirty: true, uid: U, device: 'dA' });
+  const b = L.resolve({ local: Object.assign({}, tie, { amount: 2 }), row: row({ amount: 1, updated: '2026-01-07T00:00:00Z' }, 9, { device_id: 'dA' }), dirty: true, uid: U, device: 'dB' });
+  assert.strictEqual(a.doc.amount, b.doc.amount);
+  // サーバーの deleted だけが立っている行も削除として扱う
+  assert.ok(L.rowDoc({ id: 'x', data: {}, deleted: true, client_updated: '2026-01-01T00:00:00Z' }).del);
+});
+t('同期: 送信内容・画像の保管場所の引き継ぎ・競合コピーは送らない・再試行の間隔', () => {
+  const { SyncLogic: L } = require('../js/cloud.js');
+  const it = L.pushItem('rc', { id: 'r1', name: 'a.jpg', updated: '2026-01-01T00:00:00Z', del: '2026-01-02T00:00:00Z', _sync: { r: 3, u: 'U' } }, 'U', 'dA');
+  assert.deepStrictEqual([it.kind, it.id, it.deleted, it.base_rev, it.device_id, it.client_updated], ['rc', 'r1', true, 3, 'dA', '2026-01-01T00:00:00Z']);
+  assert.ok(!('_sync' in it.data));
+  assert.strictEqual(L.pushItem('tx', { id: 't' }, 'U', 'd').base_rev, null);
+  // 相手の版を採用しても、この端末が知っている画像の保管場所は失わない
+  const r = L.resolve({ local: { id: 'r1', name: 'x', updated: '1', cloud: { path: 'U/r1' }, _sync: { r: 1, u: 'U' } }, row: { kind: 'rc', id: 'r1', rev: 2, data: { id: 'r1', name: 'y', updated: '2' } }, dirty: false, uid: 'U' });
+  assert.deepStrictEqual(r.doc.cloud, { path: 'U/r1' });
+  // 内容が同じでも、画像の保管場所を相手が知らなければ送り直す
+  const k = L.resolve({ local: { id: 'r1', name: 'x', updated: '1', cloud: { path: 'U/r1' }, _sync: { r: 1, u: 'U' } }, row: { kind: 'rc', id: 'r1', rev: 2, data: { id: 'r1', name: 'x', updated: '1' } }, dirty: true, uid: 'U' });
+  assert.strictEqual(k.action, 'keep');
+  assert.strictEqual(L.syncable('misc', { id: 'syncconflict_tx_t1_x', _t: 'conflict' }), false);
+  assert.strictEqual(L.syncable('misc', { id: 'settings', _t: 'settings' }), true);
+  assert.strictEqual(L.syncable('images', { id: 'r1' }), false);
+  assert.ok(L.same({ a: 1, b: { c: 2 }, _sync: { r: 1 } }, { b: { c: 2 }, a: 1 }));
+  assert.ok(!L.same({ a: 1 }, { a: 2 }));
+  // 古い内容を元にした保存: 間にこの端末自身の送信しか無ければ同期情報を引き継ぐ。他の端末の変更を受け取っていたら引き継がない
+  const sent = { id: 'r1', cloud: { path: 'U/r1' }, _sync: { r: 7, u: 'U', f: null } };
+  assert.deepStrictEqual(L.carry(sent, { id: 'r1', ocr: 1 })._sync, { r: 7, u: 'U', f: null });
+  assert.deepStrictEqual(L.carry(sent, { id: 'r1' }).cloud, { path: 'U/r1' });
+  assert.deepStrictEqual(L.carry({ id: 'r1', _sync: { r: 9, u: 'U', f: 7 } }, { id: 'r1', _sync: { r: 7, u: 'U' } })._sync.r, 9);
+  assert.strictEqual(L.carry({ id: 'r1', _sync: { r: 9, u: 'U' } }, { id: 'r1', _sync: { r: 7, u: 'U' } })._sync.r, 7, '他の端末の変更を受け取った後は引き継がない');
+  assert.strictEqual(L.carry({ id: 'r1', _sync: { r: 9, u: 'U', f: 8 } }, { id: 'r1', _sync: { r: 7, u: 'U' } })._sync.r, 7);
+  assert.strictEqual(L.backoff(0), 0); assert.ok(L.backoff(2) > L.backoff(1)); assert.strictEqual(L.backoff(30), 30 * 60 * 1000);
+});
 console.log('\n' + n + ' unit tests passed');

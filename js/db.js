@@ -1,6 +1,6 @@
 /* db.js — IndexedDB 永続化層（このアプリの唯一の保存先。ブラウザだけで完結し、外部サービス不要）
    オフライン時: IndexedDB のみで完結して動作する
-   オンライン時: sync.js が任意で Supabase と同期する（Supabase は補助的な複数端末同期用で必須ではない）
+   オンライン時: cloud.js が任意で Supabase と同期する（iPhone と Mac の同期用。必須ではない）
 */
 'use strict';
 const DB = (() => {
@@ -11,7 +11,7 @@ const DB = (() => {
     rc: { keyPath: 'id' },             // 領収書メタデータ
     images: { keyPath: 'id' },         // 領収書の実画像/PDF（Blobそのもの）
     snaps: { keyPath: 'id' },          // 日次スナップショット（自動バックアップ）
-    syncQueue: { keyPath: 'id', autoIncrement: true }, // Supabase 同期用の送信待ちキュー（任意機能）
+    syncQueue: { keyPath: 'id', autoIncrement: true }, // 同期の送信待ち（cloud.js。キー = '種類:ID'）
   };
   let dbInstance = null, dbReady = false, initP = null;
 

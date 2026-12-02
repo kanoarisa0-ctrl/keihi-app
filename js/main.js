@@ -36,15 +36,15 @@ function scheduleRefresh() {
 
 function drawBanner() {
   const st = Store.st, b = clear($('#banner')), sync = $('#sync');
-  const supaOn = typeof Auth !== 'undefined' && Auth.isSupabaseConnected && Auth.isSupabaseConnected();
-  if (!supaOn) {
+  const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : null;
+  if (!cs || !cs.configured || !(cs.signedIn || cs.everSignedIn)) {
     // クラウド同期が未設定の状態は「同期済み」ではなく、実態どおり「この端末に保存」と表示する
     sync.className = 'sync';
     sync.textContent = 'この端末に保存';
-  } else {
-    sync.className = 'sync ' + (st.offline ? 'warn' : 'ok');
-    sync.textContent = st.offline ? 'オフライン' : '同期済み';
-  }
+  } else if (st.offline || !cs.online) { sync.className = 'sync warn'; sync.textContent = 'オフライン'; }
+  else if (cs.lastError || cs.needLogin) { sync.className = 'sync warn'; sync.textContent = '同期エラー'; }
+  else if (cs.pending) { sync.className = 'sync busy'; sync.textContent = '未同期 ' + cs.pending + '件'; }
+  else { sync.className = 'sync ok'; sync.textContent = '同期済み'; }
   if (window.__updateReady) b.append(h('div', { class: 'banner info', id: 'update-banner' }, h('span', { text: '新しいバージョンがあります（保存データはそのまま引き継がれます）' }),
     h('button', { type: 'button', class: 'link', id: 'update-now', text: '今すぐ更新', onclick: () => {
       const go = () => { if (typeof window.__updateReady === 'function') window.__updateReady(); else location.reload(); };
@@ -79,6 +79,11 @@ function boot() {
       buildShell(); splash.hidden = true; $('#app').hidden = false; route(true);
       // OCR・Excel のライブラリは起動後の空き時間に読み込んでおく（撮影・出力のときに待たせないため。起動の表示は待たせない）
       setTimeout(() => (window.requestIdleCallback || setTimeout)(() => { loadLib('tesseract').catch(() => {}); loadLib('xlsx').catch(() => {}); }), 4000);
+      // 同期は端末のデータを表示した後に裏で開始する（未設定なら何もしない。失敗しても画面・保存には影響しない）
+      if (typeof CloudSync !== 'undefined') {
+        CloudSync.onChange(() => { if (!shellReady) return; drawBanner(); if ((currentView === 'config' || currentView === 'home') && refreshFn && !Sheet.stack.length) scheduleRefresh(); });
+        try { CloudSync.start(); } catch (e) { console.warn('[Cloud] 開始できませんでした（この端末のデータには影響しません）', e); }
+      }
     }
     else if (!Sheet.stack.length || currentView) scheduleRefresh();
     drawBanner();
