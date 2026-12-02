@@ -314,16 +314,17 @@ App.views.settle = root => {
 function openTripForm(trip, onSaved) {
   const t = trip || { id: uid('p'), _t: 'trip', kind: '大会' };
   const name = inp('tr-name', 'text', t.name || '', { placeholder: '例: ワールドカップ ○○大会' }), kind = seg('tr-kind', [['大会', '大会'], ['合宿', '合宿'], ['その他', 'その他']], t.kind || '大会');
+  const S = Store.st.settings, curPick = pickGrid('tr-cur', (S.currencies || ['JPY']).map(c => [c, c]), t.cur || '', { noneLabel: '国から自動' });
   const country = inp('tr-country', 'text', t.country || ''), city = inp('tr-city', 'text', t.city || ''), s = inp('tr-start', 'date', t.start || ''), e = inp('tr-end', 'date', t.end || '');
   const memo = h('textarea', { id: 'tr-memo', class: 'inp', rows: 2 }); memo.value = t.memo || '';
   const foot = [h('button', { type: 'button', class: 'btn primary big', id: 'tr-save', text: '保存', onclick: () => {
     if (!name.value.trim()) { toast('名称を入力してください', 'err'); return; }
-    const saved = Store.put('misc', Object.assign({}, t, { name: name.value.trim(), kind: kind.value, country: country.value.trim(), city: city.value.trim(), start: s.value, end: e.value, memo: memo.value.trim() }));
+    const saved = Store.put('misc', Object.assign({}, t, { name: name.value.trim(), kind: kind.value, country: country.value.trim(), city: city.value.trim(), cur: curPick.value || undefined, start: s.value, end: e.value, memo: memo.value.trim() }));
     sh.close(); toast('保存しました', 'ok');
     if (onSaved) onSaved(saved);
   } })];
   if (trip) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この遠征を削除しますか？', { detail: '紐付いた取引は削除されません（遠征の指定だけが外れた状態で残ります）。', ok: '削除', danger: true })) { Store.trash('misc', t.id); Sheet.closeAll(); } } }));
-  const sh = Sheet.open({ title: trip ? '遠征・大会の編集' : '遠征・大会を追加', body: h('div', { class: 'form' }, field('大会・合宿名', name), field('種別', kind), h('div', { class: 'grid2' }, field('国', country), field('都市', city)), h('div', { class: 'grid2' }, field('開始日', s), field('終了日', e)), field('メモ', memo)), footer: foot });
+  const sh = Sheet.open({ title: trip ? '遠征・大会の編集' : '遠征・大会を追加', body: h('div', { class: 'form' }, field('大会・合宿名', name), field('種別', kind), h('div', { class: 'grid2' }, field('国', country), field('都市', city)), h('div', { class: 'field' }, h('span', { class: 'field-label', text: '使用通貨' }), curPick), h('div', { class: 'grid2' }, field('開始日', s), field('終了日', e)), field('メモ', memo)), footer: foot });
 }
 function openTripDetail(id) {
   const body = h('div', { class: 'stack' });

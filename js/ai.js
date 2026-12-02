@@ -229,7 +229,7 @@ const AI = (() => {
       detail: '領収書の画像を中継サーバー経由で Anthropic へ送信します。費用の目安: 約' + (est ? Math.max(1, Math.round(est.perReceiptJpy * list.length)) : '?') + '円（月の上限を超える場合は自動で止まります）', ok: '読み取る' });
     if (!ok) return;
     toast('読み取り中…（' + list.length + '件）');
-    const r = await readWithApi(list.map(x => x.id));
+    const r = await readWithApi(list.map(x => x.id), { onProgress: (i, n) => { if (i > 0) toast('読み取り中… ' + i + ' / ' + n + ' 件'); } });
     if (r.done) toast(r.done + '件を読み取りました' + (r.failed ? '（' + r.failed + '件は失敗・画像は保存済み）' : ''), r.failed ? 'warn' : 'ok');
     else toast('読み取れませんでした: ' + (r.errors[0] || '不明なエラー') + '（画像は保存されています）', 'err');
     if (r.done) openReview();
@@ -355,6 +355,9 @@ const AI = (() => {
       if (f.payee) { const c = Ocr.correctPayee(f.payee, txs, S.payeeLearned); if (c && c.learned) f.payee = c.payee; } // 本人が以前に直した表記を反映
       const r = { rc, date: f.date || '', dateConfident: !!(f.date && f.dateConfident !== false), amount: f.amount != null ? f.amount : '', cur: f.cur && /^[A-Z]{3}$/.test(f.cur) ? f.cur : 'JPY', payee: f.payee || '', cat: cats.includes(f.cat) ? f.cat : '', method: METHOD_LABEL[f.method] && (S.methods || []).includes(METHOD_LABEL[f.method]) ? METHOD_LABEL[f.method] : '', desc: f.desc || '', notes: rc.ai && rc.ai.notes, isReceipt: !(rc.ai && rc.ai.isReceipt === false), on: true };
       if (!r.cat) { const sg = Ocr.suggestCat(r.payee, '', txs, 'exp'); if (sg && cats.includes(sg.cat)) r.cat = sg.cat; }
+      r.time = f.time || null; r.taxRate = f.taxRate != null ? f.taxRate : null; r.tax = f.tax != null ? f.tax : null;
+      r.tripId = undefined; r.projId = null; r.burden = 'self'; // tripId: undefined＝利用日から自動提案
+      r.needsReview = !r.date || !r.dateConfident || !(num(r.amount) > 0) || !r.cat || !r.isReceipt || !!r.notes;
       return r;
     });
     const box = h('div', { class: 'ai-review', id: 'ai-review' });
@@ -376,7 +379,8 @@ const AI = (() => {
       const amtEl = inp('air-amt-' + i, 'text', r.amount, { inputmode: 'decimal', class: 'inp' + (!(num(r.amount) > 0) ? ' needs-review' : ''), onchange: e => set('amount', e.target.value) });
       const payEl = inp('air-payee-' + i, 'text', r.payee, { placeholder: '支払先', onchange: e => { r.payee = e.target.value; } });
       const chip = (label, val, onclick) => h('button', { type: 'button', class: 'pick-btn' + (val ? ' on' : ''), onclick }, label);
-      const trip = r.date ? tripActiveOn(trips, r.date) : null;
+      const trip = rowTrip(r);
+      const proj = r.projId ? projs.find(p => p.id === r.projId) : null;
       return h('div', { class: 'ai-row' + (r.on && valid ? '' : ' off'), 'data-rc': r.rc.id },
         h('div', { class: 'ai-row-head' }, h('label', { class: 'check' }, chk, h('span', { text: '登録する' })),
           h('button', { type: 'button', class: 'rc-open', 'aria-label': '画像を表示', onclick: () => Receipts.view(r.rc) }, Receipts.thumb(r.rc))),
@@ -386,16 +390,32 @@ const AI = (() => {
         h('div', { class: 'pick-grid' },
           chip(r.cat || 'カテゴリーを選ぶ', r.cat, () => pickSheet('カテゴリー', cats.map(c => [c, c]), r.cat, v => set('cat', v))),
           chip(r.method || '支払い方法（未選択）', r.method, () => pickSheet('支払い方法', [['', '未選択'], ...(S.methods || []).map(m => [m, m])], r.method, v => set('method', v)))),
-        trip ? h('p', { class: 'note', text: '遠征: ' + trip.name + '（利用日から自動提案）' }) : null,
+        h('p', { class: 'note', text: [trip ? '遠征: ' + trip.name + (r.tripId === undefined ? '（利用日から自動提案）' : '') : '', proj ? 'プロジェクト: ' + proj.name : '', r.burden !== 'self' ? '負担区分: ' + burdenLabel(r.burden) : '', r.time ? '時刻 ' + r.time : '', r.taxRate != null ? '税率 ' + r.taxRate + '%' : ''].filter(Boolean).join(' / ') }),
         warn.length ? h('p', { class: 'note warn-note', text: '⚠ ' + warn.join(' / ') }) : null,
         h('div', { class: 'btn-row' }, btn('詳細を編集して登録', { cls: 'sm', onclick: () => { rows.splice(rows.indexOf(r), 1); redraw(); openTxForm('exp', null, { fromReceipt: Store.st.rc.get(r.rc.id) || r.rc }); } })));
     }
     function updateCount() { countEl.textContent = rows.filter(r => r.on).length + '件を登録'; }
+    let onlyReview = false;
+    const projs = Store.all('proj');
+    const burdenLabel = v => (BURDENS.find(b => b[0] === v) || [v, v])[1];
+    const rowTrip = r => r.tripId === undefined ? (r.date ? tripActiveOn(trips, r.date) : null) : (r.tripId ? trips.find(x => x.id === r.tripId) : null);
+    /* 選択中の行にまとめて設定（遠征・プロジェクト・負担区分） */
+    const bulkSet = (k, v) => { const sel = rows.filter(r => r.on); if (!sel.length) { toast('先に登録する行を選んでください', 'warn'); return; } sel.forEach(r => { r[k] = v; }); toast(sel.length + '件に設定しました', 'ok'); redraw(); };
+    function bulkBar() {
+      return h('div', { class: 'ai-bulk', id: 'ai-bulk' },
+        h('span', { class: 'field-label', text: '選択中の行にまとめて設定' }),
+        h('div', { class: 'pick-grid' },
+          h('button', { type: 'button', class: 'pick-btn', id: 'ai-bulk-trip', onclick: () => pickSheet('大会・遠征', [['', 'なし'], ...trips.map(t => [t.id, t.name])], '', v => bulkSet('tripId', v || null)) }, '大会・遠征'),
+          h('button', { type: 'button', class: 'pick-btn', id: 'ai-bulk-proj', onclick: () => pickSheet('プロジェクト', [['', 'なし'], ...projs.map(p => [p.id, p.name])], '', v => bulkSet('projId', v || null)) }, 'プロジェクト'),
+          h('button', { type: 'button', class: 'pick-btn', id: 'ai-bulk-burden', onclick: () => pickSheet('負担区分', BURDENS.map(b => [b[0], b[1]]), 'self', v => bulkSet('burden', v)) }, '負担区分')),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-only-review', checked: onlyReview, onchange: e => { onlyReview = e.target.checked; redraw(); } }), h('span', { text: '要確認の行だけ表示' })));
+    }
     function redraw() {
       clear(box);
       if (!rows.length) { box.append(empty('すべて処理しました', '')); updateCount(); return; }
-      box.append(h('p', { class: 'note', text: 'AIの読み取り結果です。⚠ の項目を確認し、まとめて登録してください。撮影日を利用日として自動入力することはありません。' }));
-      rows.forEach((r, i) => box.append(rowEl(r, i)));
+      const nReview = rows.filter(r => r.needsReview).length;
+      box.append(h('p', { class: 'note', text: 'AIの読み取り結果です（' + rows.length + '件・要確認 ' + nReview + '件）。⚠ の項目を確認し、まとめて登録してください。撮影日を利用日として自動入力することはありません。' }), bulkBar());
+      rows.forEach((r, i) => { if (!onlyReview || r.needsReview) box.append(rowEl(r, i)); });
       updateCount();
     }
     const footer = h('div', { class: 'btn-row' }, btn('', { cls: 'primary big', id: 'ai-register', onclick: () => register() }));
@@ -413,18 +433,22 @@ const AI = (() => {
         if (!(amount > 0) || !r.date) continue;
         const latest = Store.st.rc.get(r.rc.id);
         if (!latest || latest.del || latest.txId) continue; // 別の画面ですでに登録済み（二重登録防止）
-        let rate = 1, jpy = amount, missing = false;
+        let rate = 1, jpy = amount, missing = false, fxSource;
         if (r.cur !== 'JPY') {
           const fx = await FX.getRate(r.date, r.cur).catch(() => null);
           rate = (fx && fx.rate) || S.rates[r.cur] || 0;
+          fxSource = fx ? { src: 'frankfurter.app (ECB)', asOf: fx.asOf, provisional: !!fx.provisional, at: nowIso() } : rate > 0 ? { src: '前回の入力値', provisional: true, at: nowIso() } : undefined;
           jpy = rate > 0 ? Math.round(amount * rate) : 0;
           if (!(rate > 0)) { missing = true; rate = 0; rateMissing++; }
         }
-        const trip = tripActiveOn(trips, r.date);
+        const trip = rowTrip(r);
         const o = Object.assign(txDefaults('exp'), {
           id: uid('t'), date: r.date, payee: r.payee.trim(), desc: r.desc, amount, cur: r.cur, rate, jpy, rateMissing: missing || undefined,
-          cat: r.cat, method: r.method, tripId: trip ? trip.id : null, projId: null, memo: '', receiptIds: [r.rc.id], billed: null, selfJpy: null, settle: null,
+          cat: r.cat, method: r.method, tripId: trip ? trip.id : null, projId: r.projId || null, burden: r.burden || 'self', memo: '', receiptIds: [r.rc.id], billed: null, selfJpy: null, settle: null,
+          time: r.time || undefined, taxRate: r.taxRate != null ? r.taxRate : undefined, taxAmt: r.tax != null ? r.tax : undefined,
+          src: 'receipt-ai', srcRef: (Store.st.rc.get(r.rc.id).ai || {}).via || null, fxSource,
         });
+        if (Calc.isAdv(o)) o.settle = { status: 'unfiled' };
         Store.put('tx', o);
         if (typeof learnFromCorrection === 'function') learnFromCorrection([r.rc.id], o);
         const rc = Store.st.rc.get(r.rc.id);
@@ -456,8 +480,8 @@ const AI = (() => {
   function receiptActions() {
     const c = cfg(), n = pending().length, rv = readyForReview().length;
     const row = h('div', { class: 'btn-row', id: 'ai-actions' });
-    if (c.mode === 'chatgpt') row.append(btn('ChatGPTでまとめて読み取る' + (n ? '（' + Math.min(n, CHATGPT_MAX) + '件）' : ''), { cls: 'sm primary', icon: 'spark', id: 'ai-gpt-start', disabled: !n, onclick: () => startChatgpt() }), btn('回答を取り込む', { cls: 'sm', id: 'ai-gpt-import', onclick: openImport }));
-    if (c.mode === 'api') row.append(btn('未処理をAIで読み取る' + (n ? '（' + n + '件）' : ''), { cls: 'sm primary', icon: 'spark', id: 'ai-api-start', disabled: !n || !apiConfigured(c), onclick: readPendingWithConsent }));
+    if (c.mode === 'chatgpt') row.append(btn('ChatGPTでまとめて読み取る' + (n ? '（' + Math.min(n, CHATGPT_MAX) + '件）' : ''), { cls: 'sm primary', icon: 'spark', id: 'ai-gpt-start', onclick: () => startChatgpt() }), btn('回答を取り込む', { cls: 'sm', id: 'ai-gpt-import', onclick: openImport }));
+    if (c.mode === 'api') row.append(btn('未処理をAIで読み取る' + (n ? '（' + n + '件）' : ''), { cls: 'sm primary', icon: 'spark', id: 'ai-api-start', onclick: () => apiConfigured() ? readPendingWithConsent() : toast('設定画面で中継サーバーのURLと送信への同意を設定してください', 'warn') }));
     if (rv) row.append(btn('読み取り結果を確認して登録（' + rv + '件）', { cls: 'sm', id: 'ai-review-open', onclick: () => openReview() }));
     return row.childNodes.length ? row : null;
   }

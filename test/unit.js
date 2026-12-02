@@ -172,6 +172,9 @@ t('AI読み取り: ChatGPTの回答（コードブロック・前後の説明文
   assert.deepStrictEqual([a.label, a.fields.amount, a.fields.cur, a.fields.date, a.fields.dateConfident, a.fields.method, a.fields.cat, a.fields.tax, a.fields.regNo], ['R1', 1960, 'JPY', '2026-10-07', true, 'cash', '食費', 145, 'T1234567890123']);
   assert.deepStrictEqual([b.label, b.fields.amount, b.fields.cur, b.fields.dateConfident, b.fields.method], ['R2', 1250, 'TWD', false, undefined], '金額の記号除去・通貨の大文字化・不確かな日付・支払方法不明');
   assert.deepStrictEqual(r.missing, []);
+  const tr = AiPrompt.normalizeItem({ label: 'R1', time: '9:05', tax_rate: 10, total: 100 }, {});
+  assert.deepStrictEqual([tr.fields.time, tr.fields.taxRate], ['09:05', 10], '利用時刻・税率');
+  assert.strictEqual(AiPrompt.normalizeItem({ label: 'R1', time: '25:99', tax_rate: 80 }, {}).fields.time, undefined);
 });
 t('AI読み取り: 安全ルール（未来日・不正な日付は捨てる／一覧外カテゴリーは使わない／支払方法は推測させない）', () => {
   const ctx = { labels: ['R1', 'R2', 'R3'], categories: ['食費'], today: '2026-12-02' };
@@ -209,6 +212,13 @@ t('支払先の訂正: 本人の修正を学習して優先し、短い名前の
   const learned = { [core.norm('B4RAT 食堂')]: '見本食堂' };
   const l = Ocr.correctPayee('B4RAT 食堂', hist, learned);
   assert.deepStrictEqual([l.payee, l.confident, l.learned], ['見本食堂', true, true]);
+});
+t('管理区分: 取引ごとの指定がプロジェクトより優先され、未指定ならプロジェクトに従う（既存データの意味は変わらない）', () => {
+  const P = new Map([['pj', { id: 'pj', scope: 'TEAM TOHOKU PROJECT' }]]);
+  assert.strictEqual(Calc.isPersonal({ projId: 'pj' }, P), false);
+  assert.strictEqual(Calc.isPersonal({ projId: 'pj', scope: '個人' }, P), true);
+  assert.strictEqual(Calc.isPersonal({ scope: 'MFJ' }, P), false);
+  assert.strictEqual(Calc.isPersonal({}, P), true);
 });
 t('更新管理: 版数表記が全ファイルで一致し、Service Worker が公開ファイルをすべてキャッシュ対象にしている', () => {
   const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..');

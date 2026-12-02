@@ -15,7 +15,7 @@ const IO = (() => {
         '支払い方法': isExp ? (t.method || '') : '', '負担区分': isExp ? (BURDEN_LABEL[t.burden] || '') : '', '自己負担額': isExp ? Calc.selfOf(t) : '',
         '精算状況': isExp && Calc.isAdv(t) ? SETTLE_LABEL[(t.settle && t.settle.status) || 'unfiled'] : '', '精算日': (t.settle && t.settle.date) || '', '精算金額': isExp ? (Calc.settledAmt(t) || '') : '',
         '入金状況': isExp ? '' : (t.incType === 'inkind' ? '現物支援' : t.payStatus === 'paid' ? '入金済み' : '未入金'), '入金予定日': t.dueDate || '', '入金日': t.paidDate || '',
-        '所得区分': isExp ? '' : (INC_CLS_LABEL[t.incCls] || ''), '大会・遠征': trip ? trip.name : '', 'プロジェクト': proj ? proj.name : '', '管理区分': proj ? (proj.scope || '個人') : '個人',
+        '所得区分': isExp ? '' : (INC_CLS_LABEL[t.incCls] || ''), '大会・遠征': trip ? trip.name : '', 'プロジェクト': proj ? proj.name : '', '管理区分': t.scope ? t.scope : proj ? (proj.scope || '個人') : '個人',
         '確定申告': TAX_LABEL[t.tax || 'review'], '経費算入割合(%)': isExp ? (t.taxRatio == null ? 100 : t.taxRatio) : '', '領収書枚数': (t.receiptIds || []).length, 'メモ': t.memo || '', 'ID': t.id,
       };
     });
@@ -164,7 +164,7 @@ const IO = (() => {
     const newExp = [], newInc = [];
     let n = 0;
     for (const it of items) {
-      const t = Object.assign({}, it.tx, { importId: impId });
+      const t = Object.assign({}, it.tx, { importId: impId, src: 'import' });
       if (it.tripName) { let id = trips.get(norm(it.tripName)); if (!id && opt.createLinks) { id = uid('p') + n; Store.put('misc', { id, _t: 'trip', name: it.tripName, kind: '大会', importId: impId }); trips.set(norm(it.tripName), id); } t.tripId = id || null; if (!id) t.memo = [t.memo, '遠征: ' + it.tripName].filter(Boolean).join(' / '); }
       if (it.projName) { let id = projs.get(norm(it.projName)); if (!id && opt.createLinks) { id = uid('p') + 'j' + n; Store.put('misc', { id, _t: 'proj', name: it.projName, type: 'その他', scope: '個人', importId: impId }); projs.set(norm(it.projName), id); } t.projId = id || null; if (!id) t.memo = [t.memo, 'プロジェクト: ' + it.projName].filter(Boolean).join(' / '); }
       if (t.cat) { const list = t.kind === 'exp' ? S.expCats : S.incCats; if (!list.find(c => c.name === t.cat) && ![...newExp, ...newInc].includes(t.cat)) (t.kind === 'exp' ? newExp : newInc).push(t.cat); }

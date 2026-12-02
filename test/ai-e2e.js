@@ -3,10 +3,9 @@
    実行: node test/ai-e2e.js */
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
-const fs = require('fs'), path = require('path'), assert = require('assert');
+const fs = require('fs'), path = require('path'), assert = require('assert'), http = require('http');
 const OUT = path.join(__dirname, 'out-real');
 const PORT = +process.env.AI_E2E_PORT || 8768, PREFIX = '/keihi-app', BASE = `http://localhost:${PORT}${PREFIX}/`;
-const PROXY = 'https://proxy.keihi-test.example';
 const results = [];
 let serverProc;
 
@@ -86,6 +85,14 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     await row2.locator('input[type=date]').dispatchEvent('change');
     await page.waitForFunction(() => !document.querySelectorAll('#ai-review .ai-row')[1].querySelector('.ai-check').disabled);
     await page.locator('#ai-review .ai-row').nth(1).locator('.ai-check').check();
+    // 選択中の行にまとめて「会社への立替」を設定 → 立替（未申請）として登録される
+    await page.click('#ai-bulk-burden');
+    await page.locator('#ai-pick .pick-btn', { hasText: '会社への立替' }).click();
+    await page.waitForFunction(() => /負担区分: 会社への立替/.test(document.getElementById('ai-review').textContent));
+    // 要確認の行だけ表示（AIのメモ付きの2件目が要確認）
+    await page.check('#ai-only-review');
+    assert.strictEqual(await page.locator('#ai-review .ai-row').count(), 1, '要確認の絞り込みが効いていない');
+    await page.uncheck('#ai-only-review');
     await page.click('#ai-register');
     await page.waitForFunction(() => Store.txs().length === 2, null, { timeout: 15000 });
     const txs = await page.evaluate(() => Store.txs().map(t => ({ amount: t.amount, cur: t.cur, date: t.date, payee: t.payee, cat: t.cat, method: t.method, rc: t.receiptIds[0], linked: Store.st.rc.get(t.receiptIds[0]).txId === t.id })));
@@ -93,36 +100,76 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     assert.ok(a && a.cur === 'JPY' && a.date === '2026-11-20' && a.payee === '見本食堂' && a.cat === '食費' && a.method === '現金' && a.linked, '1件目の登録内容が違う: ' + JSON.stringify(a));
     assert.ok(b && b.cur === 'USD' && b.date === '2026-11-21' && b.method === 'クレジットカード' && b.linked, '2件目の登録内容が違う: ' + JSON.stringify(b));
     assert.notStrictEqual(a.rc, b.rc, '同じ画像に2件が紐付いている');
+    const adv = await page.evaluate(() => Store.txs().map(t => [t.burden, t.settle && t.settle.status, t.src]));
+    assert.ok(adv.every(x => x[0] === 'adv_company' && x[1] === 'unfiled' && x[2] === 'receipt-ai'), 'まとめて設定した負担区分・登録元が反映されていない: ' + JSON.stringify(adv));
+    const fxs = await page.evaluate(() => Store.txs().find(t => t.cur === 'USD').fxSource);
+    assert.ok(fxs === undefined || fxs.src, '為替の取得元の記録形式が不正');
     await ctx.close();
   });
 
-  // ---------------- Claude API 自動（中継サーバー経由） ----------------
-  await step('23. Claude API: 設定・接続確認 → オンラインでは撮影するだけで自動入力、オフライン分は復帰後に確認してまとめて読み取り・一括登録できる。APIキーはブラウザに無い', async () => {
-    const { ctx, page } = await launch('ai-api');
-    const calls = [];
-    await ctx.route(PROXY + '/**', async route => {
-      const req = route.request();
-      const cors = { 'access-control-allow-origin': 'http://localhost:' + PORT, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
-      if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
-      calls.push({ url: req.url(), auth: req.headers()['authorization'], body: req.postData() ? JSON.parse(req.postData()) : null });
-      if (req.headers()['authorization'] !== 'Bearer test-token') return route.fulfill({ status: 401, headers: cors, contentType: 'application/json', body: JSON.stringify({ error: 'unauthorized', message: 'アクセストークンが正しくありません' }) });
-      if (req.url().endsWith('/v1/status')) return route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ ok: true, problems: [], model: 'claude-haiku-5-5', modelName: 'Claude Haiku 5.5', budgetUsd: 1, spentUsd: 0.0123, monthReceipts: 15, todayReceipts: 0, dailyMax: 200 }) });
-      const body = JSON.parse(req.postData()), k = calls.filter(c => c.body).length;
-      const receipts = body.items.map((it, i) => ({ label: it.label, is_receipt: true, date: '2026-11-' + String(10 + k + i).padStart(2, '0'), date_certain: true, total: 1000 + k * 100 + i, currency: 'JPY', tax: null, payee: 'API見本店' + k, payment_method: 'emoney', category: '交通費', description: null, receipt_number: null, invoice_reg_no: null, notes: null }));
-      return route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ receipts, model: 'claude-haiku-5-5', costUsd: 0.0008, spentUsd: 0.0131, budgetUsd: 1 }) });
+  // ---------------- Claude API 自動（本物の中継サーバーのコードをローカルで動かす。Claude API だけ偽物） ----------------
+  // 中継サーバー（worker/src/index.js）を Node の HTTP サーバーで動かし、パスキー検証・利用上限・本人認証まで本番と同じコードで確認する
+  const { handle } = await import('../worker/src/index.js');
+  const { Guard } = await import('../worker/src/guard.js');
+  const upstreamCalls = [];
+  const upstream = http.createServer((req, res) => {
+    let body = ''; req.on('data', c => { body += c; });
+    req.on('end', () => {
+      const b = JSON.parse(body || '{}'); upstreamCalls.push(b);
+      const labels = b.messages[0].content.filter(c => c.type === 'text' && /^R\d+$/.test(c.text)).map(c => c.text);
+      const k = upstreamCalls.length;
+      const receipts = labels.map((l, i) => ({ label: l, is_receipt: true, date: '2026-11-' + String(10 + k).padStart(2, '0'), date_certain: true, total: 1000 + k * 100 + i, currency: 'JPY', tax: null, payee: 'API見本店' + k, payment_method: 'emoney', category: '交通費', description: null, receipt_number: null, invoice_reg_no: null, notes: null }));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'msg_' + k, type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: JSON.stringify({ batch: null, receipts }) }], stop_reason: 'end_turn', usage: { input_tokens: 3700, output_tokens: 600 } }));
     });
+  });
+  await new Promise(r => upstream.listen(0, r));
+  const SETUP = 'e2e-setup-code-0123456789abcdef';
+  function startProxy(over) {
+    const env = Object.assign({ ANTHROPIC_API_KEY: 'sk-ant-test-not-real', SETUP_CODE: SETUP, MONTHLY_BUDGET_USD: '1', MODEL: 'claude-haiku-5-5', ALLOWED_ORIGINS: 'http://localhost:' + PORT, RP_ID: 'localhost', ANTHROPIC_BASE_URL: 'http://127.0.0.1:' + upstream.address().port }, over || {});
+    const store = new Map(), g = new Guard({ storage: { get: async k => (store.has(k) ? structuredClone(store.get(k)) : undefined), put: async (k, v) => { store.set(k, structuredClone(v)); } } }, env);
+    env.GUARD = { idFromName: x => x, get: () => ({ fetch: (u, i) => g.fetch(new Request(u, i)) }) };
+    const srv = http.createServer(async (req, res) => {
+      const chunks = []; for await (const c of req) chunks.push(c);
+      const body = chunks.length ? Buffer.concat(chunks) : undefined;
+      const r = await handle(new Request('http://localhost' + req.url, { method: req.method, headers: req.headers, body: ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? undefined : body }), env);
+      res.writeHead(r.status, Object.fromEntries(r.headers)); res.end(Buffer.from(await r.arrayBuffer()));
+    });
+    return new Promise(r => srv.listen(0, () => r({ srv, url: 'http://localhost:' + srv.address().port })));
+  }
+  async function virtualAuthenticator(ctx, page) {
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('WebAuthn.enable');
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  }
+  async function setupApi(page, proxyUrl) {
     await page.goto(BASE + '#config'); await page.waitForSelector('#ai-mode');
     await page.locator('#ai-mode .pick-btn', { hasText: 'Claude API' }).click();
-    await page.fill('#ai-proxy-url', PROXY);
-    await page.fill('#ai-token', 'test-token');
+    await page.fill('#ai-proxy-url', proxyUrl);
     await page.check('#ai-consent-api');
     await page.click('#ai-save');
+  }
+
+  await step('23. Claude API: パスキー（Face ID相当）で本人だけが使える → 撮影するだけで自動入力、オフライン分は復帰後に確認してまとめて読み取り・一括登録。APIキーはブラウザに無い', async () => {
+    const proxy = await startProxy();
+    const { ctx, page } = await launch('ai-api');
+    await virtualAuthenticator(ctx, page);
+    await setupApi(page, proxy.url);
+    // ログインしていない状態では読み取れない（通常の利用にはログイン不要）
+    assert.ok(/未ログイン/.test(await page.textContent('#ai-login-state')));
+    // 初回: 登録コード → パスキー登録
+    await page.click('#ai-register');
+    await page.fill('#ai-setup-code', SETUP);
+    await page.click('#ai-reg-next');
+    await page.waitForSelector('#ai-reg-go:not([hidden])', { timeout: 10000 });
+    await page.click('#ai-reg-go');
+    await page.waitForFunction(() => AI.loggedIn(), null, { timeout: 15000 });
+    await page.waitForFunction(() => /ログイン中/.test(document.getElementById('ai-login-state').textContent), null, { timeout: 10000 });
     await page.click('#ai-test');
     await page.waitForFunction(() => /接続できました/.test(document.querySelector('#ai-status').textContent), null, { timeout: 10000 });
-    assert.ok(/上限 \$1/.test(await page.textContent('#ai-status')), '利用額・上限が表示されていない');
-    // ブラウザ側に Anthropic の APIキーが存在しないこと（保存されているのは中継サーバー用のトークンのみ）
+    assert.ok(/上限 \$1/.test(await page.textContent('#ai-status')) && /登録端末 1台/.test(await page.textContent('#ai-status')));
     const stored = await page.evaluate(() => JSON.stringify(localStorage));
-    assert.ok(!/sk-ant-/.test(stored), 'ブラウザに APIキーらしき値が保存されている');
+    assert.ok(!/sk-ant-/.test(stored), 'ブラウザに APIキーが保存されている');
 
     // オンラインで撮影 → AIが読み取り、入力フォームに自動入力される
     const f1 = await makePng(ctx, 'API online receipt 1,100', 'api_a.png');
@@ -130,65 +177,80 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     const [ch1] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-camera')]);
     await ch1.setFiles(f1);
     await page.waitForSelector('#f-amount', { timeout: 15000 });
-    await page.waitForFunction(() => /AI（Claude）で読み取りました/.test((document.getElementById('ocr-state') || {}).textContent || ''), null, { timeout: 20000 });
+    await page.waitForFunction(() => /AI（Claude）で読み取りました/.test((document.getElementById('ocr-state') || {}).textContent || ''), null, { timeout: 30000 });
     assert.strictEqual(await page.inputValue('#f-amount'), '1100');
-    assert.ok((await page.inputValue('#f-payee')).startsWith('API見本店'));
-    const sent = calls.find(c => c.body);
-    assert.ok(sent && sent.body.items[0].label === 'R1' && sent.body.items[0].mime === 'image/jpeg' && sent.body.items[0].data.length > 100, '画像が送られていない');
-    assert.ok(sent.body.context.categories.includes('交通費'), 'カテゴリー一覧が送られていない');
+    const sent = upstreamCalls[0];
+    assert.ok(sent.messages[0].content.some(c => c.type === 'image'), '画像が送られていない');
+    assert.strictEqual(sent.output_config.format.type, 'json_schema');
     await page.click('#tx-save');
     await page.waitForFunction(() => Store.txs().length === 1, null, { timeout: 10000 });
 
     // オフラインで撮影 → 画像は保存され、AIには送らない
     await ctx.setOffline(true);
-    const nCalls = calls.length;
+    const nCalls = upstreamCalls.length;
     const f2 = await makePng(ctx, 'API offline receipt 2,200', 'api_b.png');
     const f3 = await makePng(ctx, 'API offline receipt 3,300', 'api_c.png');
     await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-file');
     const [ch2] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-file')]);
     await ch2.setFiles([f2, f3]);
     await page.waitForFunction(() => Store.rcs().length === 3, null, { timeout: 15000 });
-    assert.strictEqual(calls.length, nCalls, 'オフラインなのに送信しようとした');
+    assert.strictEqual(upstreamCalls.length, nCalls, 'オフラインなのに送信しようとした');
     assert.strictEqual(await page.evaluate(() => AI.pending().length), 2, '未処理として2件たまっていない');
-    // オンライン復帰 → 案内が出る → 本人が確認して読み取る → 一括確認 → 一括登録
+    // オンライン復帰 → 案内 → 本人の確認 → まとめて読み取り（1枚ずつ送信）→ 一括確認 → 一括登録
     await ctx.setOffline(false);
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await page.waitForSelector('#ai-banner-pending', { timeout: 10000 });
-    assert.ok(/2 件/.test(await page.textContent('#ai-banner-pending')));
     await page.click('#ai-read-pending');
     await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok');
-    await page.waitForSelector('#ai-review .ai-row', { timeout: 20000 });
+    await page.waitForSelector('#ai-review .ai-row', { timeout: 30000 });
     assert.strictEqual(await page.locator('#ai-review .ai-row').count(), 2);
+    assert.strictEqual(upstreamCalls.length, nCalls + 2, '1枚ずつ送信されていない');
     await page.click('#ai-register');
     await page.waitForFunction(() => Store.txs().length === 3, null, { timeout: 15000 });
-    const methods = await page.evaluate(() => Store.txs().map(t => t.method));
-    assert.ok(methods.filter(m => m === '電子決済').length >= 2, '支払い方法（電子決済）が反映されていない');
     assert.strictEqual(await page.evaluate(() => AI.pending().length), 0);
-    await ctx.close();
+
+    // ログアウト → 次の読み取りでは Face ID で本人確認してから読み取る
+    await page.evaluate(() => AI.setCfg({ session: null }));
+    const f4 = await makePng(ctx, 'API after logout 4,400', 'api_d.png');
+    await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-file');
+    const [ch3] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-file')]);
+    await ch3.setFiles([f4]);
+    await page.waitForFunction(() => AI.pending().length === 1, null, { timeout: 15000 });
+    await closeSheets(page);
+    await page.waitForSelector('#ai-api-start', { timeout: 10000 });
+    await page.click('#ai-api-start');
+    await page.waitForSelector('#ai-login-go:not([disabled])', { timeout: 10000 });
+    await page.click('#ai-login-go');
+    await page.waitForSelector('#dlg-ok', { timeout: 15000 }); await page.click('#dlg-ok');
+    await page.waitForSelector('#ai-review .ai-row', { timeout: 30000 });
+    await closeSheets(page);
+    await ctx.close(); proxy.srv.close();
   });
 
-  await step('24. Claude API: 月の上限超過・接続エラー時も画像は失われず未処理に残り、端末内OCRで読み取りを続ける', async () => {
+  await step('24. Claude API: 月の上限超過時はサーバーが拒否し、画像は失われず端末内OCRで読み取りを続ける（予備の登録コードログイン）', async () => {
+    const proxy = await startProxy({ MONTHLY_BUDGET_USD: '0.000001' });
     const { ctx, page } = await launch('ai-api-limit');
-    await ctx.route(PROXY + '/**', route => {
-      const cors = { 'access-control-allow-origin': 'http://localhost:' + PORT, 'access-control-allow-headers': 'authorization, content-type' };
-      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
-      return route.fulfill({ status: 402, headers: cors, contentType: 'application/json', body: JSON.stringify({ error: 'budget_exceeded', message: '今月の利用上限（1ドル）に達するため読み取りを止めました。画像は端末に保存されています。' }) });
-    });
-    await page.evaluate(p => AI.setCfg({ mode: 'api', proxyUrl: p, token: 't', consentApi: new Date().toISOString(), autoOnCapture: true }), PROXY);
+    await setupApi(page, proxy.url);
+    // パスキーが使えない場合の予備ログイン（登録コード）
+    await page.click('#ai-register');
+    await page.fill('#ai-setup-code', SETUP);
+    await page.click('#ai-code-login');
+    await page.waitForFunction(() => AI.loggedIn(), null, { timeout: 10000 });
+    const before = upstreamCalls.length;
     const f = await makePng(ctx, 'Budget test receipt 2026/11/05 合計 ¥500', 'api_budget.png');
     await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-camera');
     const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-camera')]);
     await ch.setFiles(f);
     await page.waitForSelector('#f-amount', { timeout: 15000 });
-    // AIが使えなくても端末内OCRにフォールバックし、画面が固まらない
     await page.waitForFunction(() => { const t = (document.getElementById('ocr-state') || {}).textContent || ''; return t && !/読み取り中/.test(t); }, null, { timeout: 60000 });
     const rc = await page.evaluate(() => Store.rcs()[0]);
-    assert.ok(rc && rc.aiErr && /上限/.test(rc.aiErr), 'AIの失敗理由が記録されていない');
+    assert.ok(rc && rc.aiErr && /上限/.test(rc.aiErr), 'AIの失敗理由（上限）が記録されていない: ' + (rc && rc.aiErr));
+    assert.strictEqual(upstreamCalls.length, before, '上限超過なのに Claude API を呼んだ');
     assert.ok(await page.evaluate(id => Store.imageBlob(Store.st.rc.get(id)).then(b => !!b && b.size > 0), rc.id), '画像が保存されていない');
     await closeSheets(page);
-    await ctx.close();
+    await ctx.close(); proxy.srv.close();
   });
-
+  upstream.close();
   serverProc.kill();
   console.log('\n=== 結果（AI） ===');
   const pass = results.filter(r => r[0] === 'PASS').length, fail = results.filter(r => r[0] === 'FAIL');

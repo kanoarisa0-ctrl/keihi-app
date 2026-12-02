@@ -15,9 +15,11 @@ const AiPrompt = (() => {
       is_receipt: { type: 'boolean' },
       date: nullable('string'),
       date_certain: { type: 'boolean' },
+      time: nullable('string'),
       total: nullable('number'),
       currency: nullable('string'),
       tax: nullable('number'),
+      tax_rate: nullable('number'),
       payee: nullable('string'),
       payment_method: { type: 'string', enum: ['cash', 'card', 'emoney', 'unknown'] },
       category: nullable('string'),
@@ -26,7 +28,7 @@ const AiPrompt = (() => {
       invoice_reg_no: nullable('string'),
       notes: nullable('string'),
     },
-    required: ['label', 'is_receipt', 'date', 'date_certain', 'total', 'currency', 'tax', 'payee', 'payment_method', 'category', 'description', 'receipt_number', 'invoice_reg_no', 'notes'],
+    required: ['label', 'is_receipt', 'date', 'date_certain', 'time', 'total', 'currency', 'tax', 'tax_rate', 'payee', 'payment_method', 'category', 'description', 'receipt_number', 'invoice_reg_no', 'notes'],
     additionalProperties: false,
   };
   const RESULT_SCHEMA = {
@@ -50,9 +52,11 @@ const AiPrompt = (() => {
       '- currency: ISO 4217 の3文字コード（JPY, USD, EUR, CNY, TWD, HKD など）。¥ は日本の領収書なら JPY、中国本土なら CNY（「元」「人民币」）。記号だけで判断できない場合は店舗所在地から判断。',
       '- date: 利用日を YYYY-MM-DD（西暦）で。和暦（令和）・民國紀年は西暦に変換。日付が印字されていなければ null。年が印字されておらず推定した場合は date_certain を false。読めない・自信がない場合も date_certain を false。',
       '- 撮影日や今日の日付で補完しないこと。',
+      '- time: 利用時刻（24時間表記 HH:MM）。印字されていなければ null。',
       '- payee: 店名・会社名（支店名は短く含めてよい）。住所・電話番号・「領収書」などの見出しは含めない。',
       '- payment_method: 領収書に支払い方法が印字されている場合のみ。現金/CASH/お預り→cash、クレジット/VISA/Master/JCB/AMEX/カード→card、電子マネー/交通系IC/QR決済（PayPay, Alipay, WeChat Pay など）→emoney。書かれていなければ unknown（推測しない）。',
       '- tax: 消費税・VAT・GST などの税額（分かる場合のみ、total と同じ通貨の数値）。',
+      '- tax_rate: 主な税率（%の数値。例: 10, 8, 20）。複数ある場合は金額の大きい方。分からなければ null。',
       '- category: 次の一覧から最も適切なものを1つ（一覧にない場合や判断できない場合は null）: ' + (cats.length ? cats.join(' / ') : '（一覧なし: null）'),
       '- description: 品目の要約（例: 「昼食」「タクシー」「ホテル2泊」）。20文字以内。',
       '- receipt_number: 領収書番号・レシート番号（あれば）。invoice_reg_no: 日本の適格請求書発行事業者登録番号（T+13桁、あれば）。',
@@ -73,7 +77,7 @@ const AiPrompt = (() => {
       rules(ctx),
       '',
       '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。',
-      '{"batch":"' + ctx.batchId + '","receipts":[{"label":"R1","is_receipt":true,"date":"2026-01-31","date_certain":true,"total":1234,"currency":"JPY","tax":112,"payee":"店名","payment_method":"cash","category":"食費","description":"昼食","receipt_number":null,"invoice_reg_no":null,"notes":null}]}',
+      '{"batch":"' + ctx.batchId + '","receipts":[{"label":"R1","is_receipt":true,"date":"2026-01-31","date_certain":true,"time":"12:35","total":1234,"currency":"JPY","tax":112,"tax_rate":10,"payee":"店名","payment_method":"cash","category":"食費","description":"昼食","receipt_number":null,"invoice_reg_no":null,"notes":null}]}',
       '画像の枚数分（' + labels.length + ' 件）を必ず返してください。',
     ].join('\n');
   }
@@ -137,6 +141,9 @@ const AiPrompt = (() => {
     if (cur) f.cur = cur;
     const date = validDate(r.date, ctx.today);
     if (date) { f.date = date; f.dateConfident = r.date_certain === true; } else if (r.date) issues.push('日付');
+    if (typeof r.time === 'string' && /^([01]?\d|2[0-3]):[0-5]\d/.test(r.time.trim())) f.time = r.time.trim().slice(0, 5).padStart(5, '0');
+    const rate = numOrNull(r.tax_rate);
+    if (rate != null && rate >= 0 && rate <= 30) f.taxRate = rate;
     const tax = numOrNull(r.tax);
     if (tax != null && tax >= 0 && (f.amount == null || tax < f.amount)) f.tax = tax;
     const payee = str(r.payee, 40);

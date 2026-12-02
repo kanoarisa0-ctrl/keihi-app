@@ -21,6 +21,7 @@ const Calc = (() => {
 
   /* 個人収支に含めるか（管理区分が「個人」以外のプロジェクトは除外） */
   function isPersonal(t, projects) {
+    if (t.scope) return t.scope === '個人'; // 取引ごとに管理区分を指定した場合はそれを優先（未指定ならプロジェクトに従う）
     if (!t.projId) return true;
     const p = projects.get ? projects.get(t.projId) : projects[t.projId];
     return !p || !p.scope || p.scope === '個人';
