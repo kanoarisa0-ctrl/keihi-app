@@ -11,18 +11,32 @@ function openSupForm(sup) {
   const expiry = inp('sp-expiry', 'date', s.expiry || (cfg.expiryMonths > 0 ? addMonths(s.date || today(), cfg.expiryMonths) : ''));
   const pay = seg('sp-pay', [['unpaid', '未入金'], ['paid', '入金済み']], s.payStatus || 'unpaid'), paid = inp('sp-paid', 'date', s.paidDate || '');
   const memo = h('textarea', { id: 'sp-memo', class: 'inp', rows: 2 }); memo.value = s.memo || '';
+  // 応援金を収入としても記録する（二重入力をなくす）。既存の支援者で、まだ連動していないものは初期値オフ（既存の収入と重複させない）
+  const linked = sup && Store.txs().find(t => t.supId === sup.id);
+  const asIncome = h('input', { type: 'checkbox', id: 'sp-as-income', checked: !sup || !!linked });
   let ticketsTouched = !!sup;
   tickets.addEventListener('input', () => { ticketsTouched = true; });
   amount.addEventListener('input', () => { if (!ticketsTouched) tickets.value = Calc.ticketsFor(num(amount.value), cfg); });
   const foot = [h('button', { type: 'button', class: 'btn primary big', id: 'sp-save', text: '保存', onclick: () => {
     if (!name.value.trim()) { toast('支援者名を入力してください', 'err'); return; }
-    Store.put('misc', Object.assign({}, s, { name: name.value.trim(), contact: contact.value.trim(), date: date.value, amount: num(amount.value), tickets: Math.max(0, Math.round(num(tickets.value))), expiry: expiry.value || null, payStatus: pay.value, paidDate: pay.value === 'paid' ? (paid.value || today()) : null, memo: memo.value.trim() }));
-    sh.close(); toast('保存しました', 'ok');
+    const savedSup = Store.put('misc', Object.assign({}, s, { name: name.value.trim(), contact: contact.value.trim(), date: date.value, amount: num(amount.value), tickets: Math.max(0, Math.round(num(tickets.value))), expiry: expiry.value || null, payStatus: pay.value, paidDate: pay.value === 'paid' ? (paid.value || today()) : null, memo: memo.value.trim() }));
+    if (asIncome.checked) syncSupportIncome(savedSup);
+    sh.close(); toast('保存しました' + (asIncome.checked ? '（収入にも記録しました）' : ''), 'ok');
   } })];
-  if (sup) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この支援者の記録を削除しますか？', { ok: '削除', danger: true })) { Store.trash('misc', s.id); Sheet.closeAll(); } } }));
+  if (sup) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この支援者の記録を削除しますか？', { ok: '削除', danger: true, detail: linked ? '連動している収入の記録もごみ箱に移動します（ごみ箱から戻せます）。' : '' })) { Store.trash('misc', s.id); if (linked) Store.trash('tx', linked.id); Sheet.closeAll(); } } }));
   const sh = Sheet.open({ title: sup ? '支援の編集' : '支援を登録', body: h('div', { class: 'form' }, field('支援者名', name), field('連絡先', contact), h('div', { class: 'grid2' }, field('申込日', date), field('応援金額（円）', amount)),
     h('div', { class: 'grid2' }, field('チケット発行枚数', tickets, '1口' + yen(cfg.unitPrice) + 'につき' + cfg.perUnit + '枚で自動計算（変更可）'), field('有効期限', expiry, '未定なら空欄')),
-    h('div', { class: 'field' }, h('span', { class: 'field-label', text: '入金状況' }), pay), field('入金日', paid), field('メモ', memo)), footer: foot });
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: '入金状況' }), pay), field('入金日', paid), field('メモ', memo),
+    h('label', { class: 'check' }, asIncome, h('span', { text: '収入（応援金）としても記録する（収支・確定申告の集計に含める。二重入力は不要）' }))), footer: foot });
+}
+/* 支援者の記録と連動する収入（応援金）を1件だけ作成・更新する（supId で紐付け。重複しない） */
+function syncSupportIncome(sup) {
+  const S = Store.st.settings;
+  const cat = (S.incCats || []).find(c => c.name === '応援金') ? '応援金' : ((S.incCats || [])[0] || {}).name || '';
+  const cur = Store.txs().find(t => t.supId === sup.id);
+  const base = cur || Object.assign(txDefaults('inc'), { id: uid('t'), supId: sup.id, src: 'supporter' });
+  Store.put('tx', Object.assign({}, base, { kind: 'inc', date: sup.date || today(), amount: sup.amount || 0, cur: 'JPY', rate: 1, jpy: sup.amount || 0, payee: sup.name, cat: cur ? cur.cat || cat : cat,
+    payStatus: sup.payStatus || 'unpaid', paidDate: sup.payStatus === 'paid' ? (sup.paidDate || today()) : null, incCls: cur ? cur.incCls || 'misc' : 'misc', desc: cur ? cur.desc : '応援金（応援チケット）' }));
 }
 function openSupDetail(id) {
   const body = h('div', { class: 'stack' });

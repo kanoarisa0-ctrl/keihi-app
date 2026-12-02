@@ -177,6 +177,22 @@ const AI = (() => {
       if (!passkeyAvailable()) msg.textContent = 'この環境ではパスキーを使えません。「登録コードでログイン」をお使いください。'; else refresh();
     });
   }
+  /* 登録端末の一覧と失効（紛失した端末をこの画面から無効にする。その端末のログインもすべて無効になる） */
+  async function openDevices() {
+    const list = h('div', { class: 'tx-list', id: 'ai-device-list' });
+    const draw = devs => {
+      clear(list);
+      if (!devs.length) { list.append(empty('登録されている端末はありません', '')); return; }
+      devs.forEach(d => list.append(h('div', { class: 'tx-row static' },
+        h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: d.name || '端末' }), h('span', { class: 'tx-sub', text: '登録 ' + fmtDate(localDate(new Date(d.createdAt).toISOString())) + (d.lastUsed ? ' / 最終利用 ' + fmtDate(localDate(new Date(d.lastUsed).toISOString())) : '') })),
+        btn('削除', { cls: 'sm danger-text', onclick: async () => {
+          if (!(await confirmDlg('この端末（' + (d.name || '端末') + '）を削除しますか？', { detail: 'この端末のパスキーとログインは使えなくなります。保存データには影響しません。', ok: '削除する', danger: true }))) return;
+          try { const j = await call('/v1/auth/revoke', { deviceId: d.id }); draw(j.devices || []); toast('削除しました', 'ok'); } catch (e) { toast(e.message, 'err'); }
+        } }))));
+    };
+    Sheet.open({ title: '登録端末の管理', body: h('div', { class: 'stack' }, h('p', { class: 'note', text: '紛失・買い替えた端末はここで削除してください。iCloud キーチェーンで同期されたパスキー（iPhone と Mac）は1台として表示されることがあります。' }), list) });
+    try { draw((await call('/v1/auth/devices')).devices || []); } catch (e) { clear(list).append(h('p', { class: 'note warn-note', text: e.message })); }
+  }
   async function logoutAll() {
     if (!(await confirmDlg('すべての端末のAI読み取りのログインを解除しますか？', { detail: '保存データには影響しません。次に使うときにもう一度本人確認が必要になります。', ok: '解除する' }))) return;
     try { await call('/v1/auth/logout-all', {}); } catch (e) { /* 期限切れでも端末側は解除する */ }
@@ -527,10 +543,11 @@ const AI = (() => {
                   ' モデル: ' + (j.modelName || j.model) + ' / 今月の利用額: $' + (j.spentUsd || 0).toFixed(4) + '（上限 $' + j.budgetUsd + '）/ 今月 ' + (j.monthReceipts || 0) + '枚 / 登録端末 ' + ((j.devices || []).length) + '台' }));
               } catch (e) { clear(stEl).append(h('p', { class: 'note warn-note', text: (e.code === 'login_required' ? '本人確認が必要です。「本人確認（ログイン）」を押してください。' : '接続できませんでした: ' + e.message) })); }
             } }),
+            loggedIn(c) ? btn('登録端末の管理', { cls: 'sm', id: 'ai-devices', onclick: () => openDevices() }) : null,
             loggedIn(c) ? btn('すべての端末をログアウト', { cls: 'sm danger-text', id: 'ai-logout', onclick: async () => { await logoutAll(); draw(); } }) : null),
           stEl,
-          est ? h('div', { class: 'note' }, h('p', { text: '費用の目安（' + est.name + '・1ドル＝' + est.usdJpy + '円換算）: 1枚 約' + est.perReceiptJpy.toFixed(2) + '円' }),
-            h('p', { text: est.monthly.map(m => '月' + m.count + '枚 約' + m.jpy + '円（$' + m.usd.toFixed(2) + '）').join(' / ') }),
+          est ? h('div', { class: 'note' }, h('p', { text: '費用の目安（' + est.name + '・1ドル＝' + est.usdJpy + '円換算）: 1枚 約' + est.perReceiptJpy.toFixed(2) + '〜' + est.perReceiptJpyHigh.toFixed(2) + '円（上限1ドルで月' + est.receiptsPerDollar + '枚以上）' }),
+            h('p', { text: est.monthly.map(m => '月' + m.count + '枚 約' + m.jpy + '〜' + m.jpyHigh + '円').join(' / ') }),
             h('p', { text: '料金は前払い制（または上位プランの API クレジット）で、自動チャージはオフのまま使います。中継サーバーの月上限（初期値1ドル）を超える読み取りは、同時に送っても自動で止まります。中国本土・香港では Claude API を利用できないため、画像を保存して後でまとめて読み取ってください。' })) : null);
       }
     }

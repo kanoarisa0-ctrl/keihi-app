@@ -402,9 +402,45 @@ function openTxForm(kind, existing, pre) {
   const foot = [saveBtn];
   if (isNew && isExp) foot.unshift(h('button', { type: 'button', class: 'btn big', id: 'tx-save-next', text: '保存して次を撮影', onclick: async () => { if (await save(true)) Receipts.capture(true); } }));
   if (!isNew) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', id: 'tx-delete', text: '削除', onclick: async () => {
-    if (await confirmDlg('この取引を削除しますか？', { detail: 'ごみ箱に移動します。メニュー「ごみ箱」から元に戻せます。', ok: '削除', danger: true })) { Store.trash('tx', t.id); sheet.close(); toast('ごみ箱に移動しました'); }
+    if (await confirmDlg('この取引を削除しますか？', { detail: 'ごみ箱に移動します。メニュー「ごみ箱」から元に戻せます。', ok: '削除', danger: true })) { finished = true; clearDraft(); Store.trash('tx', t.id); sheet.close(); toast('ごみ箱に移動しました'); }
   } }));
-  const sheet = Sheet.open({ title: (isNew ? '新規' : '') + (isExp ? '支出' : '収入') + (isNew ? '' : 'の編集'), body, footer: foot });
+  /* ---- 入力途中の内容の自動保存（下書き）と、誤って閉じたときの確認 ----
+     本人が入力・タップしたときだけ下書きを保存する（OCR・AIによる自動入力だけでは保存・確認しない）。
+     アプリが終了・再読み込みされても、次に同じ種類の入力画面を開いたときに復元できる */
+  const DRAFT_KEY = 'kh_draft_tx';
+  const draftVals = () => ({ amount: fAmount.value, rate: fRate.value, jpy: fJpy.value, billed: fBilled.value, date: fDate.value, payee: fPayee.value, desc: fDesc.value, memo: fMemo.value,
+    cur: fCur.value, cat: fCat.value, tax: fTax.value, method: fMethod ? fMethod.value : '', burden: fBurden ? fBurden.value : '', trip: fTrip.value, proj: fProj.value, scope: fScope.value });
+  let userEdited = false, finished = false;
+  const writeDraft = debounce(() => { if (finished || !userEdited) return; try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ kind, id: t.id, isNew, rcIds: [...t.receiptIds], values: draftVals(), at: nowIso() })); } catch (e) { /* 容量不足等 */ } }, 300);
+  const markEdited = e => { if (!e.isTrusted) return; if (e.type === 'click' && !(e.target.closest && e.target.closest('.pick-btn, .seg button, button[role=radio]'))) return; userEdited = true; writeDraft(); };
+  body.addEventListener('input', markEdited); body.addEventListener('change', markEdited); body.addEventListener('click', markEdited);
+  const clearDraft = () => { try { const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); if (d && d.id === t.id) localStorage.removeItem(DRAFT_KEY); } catch (e) { /* ignore */ } };
+  (() => {
+    let d = null; try { d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) { /* ignore */ }
+    if (!d || d.kind !== kind || Date.now() - Date.parse(d.at) > 7 * 86400000) return;
+    const sameTarget = isNew ? (d.isNew && JSON.stringify(d.rcIds || []) === JSON.stringify(t.receiptIds)) : d.id === t.id;
+    if (!sameTarget) return;
+    const box = h('div', { class: 'banner info', id: 'draft-banner' }, h('span', { text: '前回入力途中の内容があります（' + fmtDate(localDate(d.at)) + ' ' + new Date(d.at).toTimeString().slice(0, 5) + '）' }),
+      h('span', { class: 'btn-row' },
+        h('button', { type: 'button', class: 'link', id: 'draft-restore', text: '復元する', onclick: () => {
+          const v = d.values || {};
+          const setIn = (el, x) => { if (el && x != null) el.value = x; };
+          setIn(fAmount, v.amount); setIn(fRate, v.rate); setIn(fJpy, v.jpy); setIn(fBilled, v.billed); setIn(fDate, v.date); setIn(fPayee, v.payee); setIn(fDesc, v.desc); setIn(fMemo, v.memo);
+          for (const [g, x] of [[fCur, v.cur], [fCat, v.cat], [fTax, v.tax], [fMethod, v.method], [fTrip, v.trip], [fProj, v.proj], [fScope, v.scope]]) if (g && x != null && g.set) g.set(x);
+          if (fBurden && v.burden) { if (fBurden.set) fBurden.set(v.burden); else fBurden.value = v.burden; }
+          ['amount', 'date', 'payee', 'cur', 'cat', 'method'].forEach(k => touched.add(k));
+          t.id = d.id; recalc(); box.remove(); userEdited = true; writeDraft(); toast('入力途中の内容を復元しました', 'ok');
+        } }),
+        h('button', { type: 'button', class: 'link', id: 'draft-discard', text: '破棄', onclick: () => { localStorage.removeItem(DRAFT_KEY); box.remove(); } })));
+    body.insertBefore(box, body.firstChild);
+  })();
+  const sheet = Sheet.open({ title: (isNew ? '新規' : '') + (isExp ? '支出' : '収入') + (isNew ? '' : 'の編集'), body, footer: foot,
+    confirmClose: async () => {
+      if (!userEdited || finished) return true;
+      const ok = await confirmDlg('入力中の内容を破棄しますか？', { detail: '「入力に戻る」を押すと続きから入力できます。', ok: '破棄する', cancel: '入力に戻る', danger: true });
+      if (ok) clearDraft();
+      return ok;
+    } });
   if (isNew && !pre.fromReceipt) setTimeout(() => fAmount.focus(), 50);
 
   async function save(keepGoing) {
@@ -450,6 +486,7 @@ function openTxForm(kind, existing, pre) {
     for (const rid of t.receiptIds) { const rc = Store.st.rc.get(rid); if (rc && rc.txId !== o.id) Store.put('rc', Object.assign({}, rc, { txId: o.id, status: 'review' })); }
     if (existing) for (const rid of (existing.receiptIds || [])) if (!t.receiptIds.includes(rid)) { const rc = Store.st.rc.get(rid); if (rc) Store.put('rc', Object.assign({}, rc, { txId: null })); }
     if (fx && rate > 0 && S.rates[cur] !== rate) Store.saveSettings({ rates: Object.assign({}, S.rates, { [cur]: rate }) });
+    finished = true; clearDraft();
     sheet.close();
     toast((isNew ? '保存しました' : '変更を保存しました') + (rateMissing ? '（為替レート未確定。後で修正してください）' : ''), rateMissing ? 'warn' : 'ok');
     return true;

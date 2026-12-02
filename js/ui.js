@@ -38,11 +38,13 @@ function toast(msg, tone) {
 /* 画面の上に重ねる入力シート。スマホは全画面、PCは中央ダイアログ */
 const Sheet = {
   stack: [],
-  open({ title, body, footer, wide, onClose }) {
+  /* confirmClose: ×・背景のタップで閉じる前に呼ばれ、false を返すと閉じない（入力途中の内容を誤って消さないため） */
+  open({ title, body, footer, wide, onClose, confirmClose }) {
     const host = $('#sheets');
-    const closeBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': '閉じる', onclick: () => api.close() }, icon('x'));
+    const requestClose = async () => { if (confirmClose && !(await confirmClose())) return; api.close(); };
+    const closeBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': '閉じる', onclick: requestClose }, icon('x'));
     const el = h('div', { class: 'sheet-wrap' },
-      h('div', { class: 'sheet-bg', onclick: () => api.close() }),
+      h('div', { class: 'sheet-bg', onclick: requestClose }),
       h('section', { class: 'sheet' + (wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
         h('header', { class: 'sheet-head' }, h('h2', { text: title }), closeBtn),
         h('div', { class: 'sheet-body' }, body),

@@ -179,23 +179,29 @@ const AiPrompt = (() => {
   }
 
   /* ---- 費用の目安（API） ----
-     2026-12 時点の Claude API 料金（100万トークンあたりUSD）。料金改定時はここと worker/src/index.js を更新する。
-     1枚あたり: 画像（長辺1600pxに縮小 → 約1,200×1,600px ≒ 2,500トークン）＋指示文 約1,200トークン、出力（思考を含む）約800トークン */
+     2026-12 時点の Claude API 料金（100万トークンあたりUSD）。料金改定時はここと worker の料金計算（同じ表を使用）を確認する。
+     1枚あたりのトークン数（2026-12-02 実測ベースの見積もり）:
+       画像: 長辺1600pxに縮小。⌈幅/28⌉×⌈高さ/28⌉ → 一般的なレシート 1200×1600 ＝ 2,494、最大（正方形1600）＝ 3,364
+       指示文 約1,050（日本語887文字＋英数字）、出力形式（JSON Schema）と構造化出力の付帯分 約750
+       出力: 読み取り結果のJSON 約150 ＋ 思考（effort: low）0〜1,000程度
+     → 標準: 入力 約4,300・出力 約500 ／ 多めの見積もり: 入力 約5,200・出力 約1,200 */
   const PRICES = {
     'claude-haiku-5-5': { name: 'Claude Haiku 5.5', in: 0.10, out: 0.50 },
     'claude-sonnet-5-5': { name: 'Claude Sonnet 5.5', in: 2.00, out: 10.00 },
     'claude-opus-5-5': { name: 'Claude Opus 5.5', in: 4.00, out: 20.00 },
   };
-  const PER_RECEIPT_TOKENS = { in: 3700, out: 800 };
+  const PER_RECEIPT_TOKENS = { in: 4300, out: 500 };
+  const PER_RECEIPT_TOKENS_HIGH = { in: 5200, out: 1200 };
   const USD_JPY = 150; // 円換算の前提（目安）
   function estimate(model) {
     const p = PRICES[model];
     if (!p) return null;
-    const usd = (PER_RECEIPT_TOKENS.in * p.in + PER_RECEIPT_TOKENS.out * p.out) / 1e6;
-    const row = n => ({ count: n, usd: usd * n, jpy: Math.round(usd * n * USD_JPY) });
-    return { model, name: p.name, perReceiptUsd: usd, perReceiptJpy: usd * USD_JPY, monthly: [100, 300, 500].map(row), usdJpy: USD_JPY };
+    const cost = t => (t.in * p.in + t.out * p.out) / 1e6;
+    const usd = cost(PER_RECEIPT_TOKENS), high = cost(PER_RECEIPT_TOKENS_HIGH);
+    const row = n => ({ count: n, usd: usd * n, jpy: Math.round(usd * n * USD_JPY), usdHigh: high * n, jpyHigh: Math.round(high * n * USD_JPY) });
+    return { model, name: p.name, perReceiptUsd: usd, perReceiptJpy: usd * USD_JPY, perReceiptUsdHigh: high, perReceiptJpyHigh: high * USD_JPY, monthly: [100, 300, 500].map(row), usdJpy: USD_JPY, receiptsPerDollar: Math.floor(1 / high) };
   }
 
-  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, rules, chatgptPrompt, apiPrompt, extractJson, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, USD_JPY };
+  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, rules, chatgptPrompt, apiPrompt, extractJson, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
 })();
 if (typeof module !== 'undefined') module.exports = AiPrompt;

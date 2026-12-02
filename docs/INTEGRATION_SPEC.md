@@ -77,14 +77,22 @@ MY FINANCE（本人の iPhone / Mac）
 }
 ```
 
-アプリ側での登録先（対応表）:
+アプリ側での登録先（対応表。2026-12-02 に既存のデータ構造と照合済み）:
 
-| type | 登録先 |
-|---|---|
-| lesson_booking / coaching_visit / talk / camp / event | 収入（`kind: inc`、未入金）＋任意でプロジェクト |
-| sponsor / support | 支援者（`_t: 'sup'`）＋収入 |
-| ticket | 応援チケット |
-| practice | （収入がなければ登録しない）|
+| type | 登録先（既存の構造） | 備考 |
+|---|---|---|
+| lesson_booking（個人レッスン） | 収入 `tx`（`kind:'inc'`, `cat:'個人レッスン'`, `payStatus:'unpaid'`, `incCls:'misc'`） | 入金確認で `payStatus:'paid'`・`paidDate` |
+| coaching_visit（出張指導） | 収入 `cat:'出張指導'` | 関連経費（交通費等）は同じ `projId`/`tripId` で紐付け |
+| talk（講演） | 収入 `cat:'講演'` | |
+| camp / event / practice（キャンプ・イベント・練習会の参加費） | 収入 `cat:'合宿・イベント'` | 活動ごとの収支は `projId`（プロジェクト）で集計 |
+| sponsor（スポンサー入金） | 収入 `cat:'スポンサー収入'`（現物は `incType:'inkind'`） | |
+| support / ticket（応援金・応援チケット） | 支援者 `misc`（`_t:'sup'`: name, date, amount, tickets, expiry, payStatus, paidDate）＋ **連動する収入1件**（`tx.supId` で紐付け、`cat:'応援金'`） | 支援者を保存すると収入が自動で作成・更新される（v2.3.0〜、二重入力・二重計上なし）。チケット使用は `_t:'use'`（supId, count, date） |
+| payment_confirmed（入金確認） | 対応する収入／支援者の `payStatus` を更新 | `externalId` で特定 |
+| expense（活動ごとの経費） | 支出 `tx`（`kind:'exp'`）＋ `projId` | 立替の場合は `burden:'adv_company'/'adv_other'` → 精算画面へ |
+
+- カテゴリー名は利用者が設定で変更できるため、連携では **type → カテゴリー名の対応表を設定で持つ**（未設定なら上の既定名）
+- 1つの申し込みは **`src`＋`externalId` で1件**。同じ通知が再送されても更新になり、重複しない（取り込み処理で検索してから作成）
+- 支援者の連絡先など個人情報は、HP側の管理を正とし、アプリには表示名など必要最小限だけを送る
 
 ## 5. 取り込み・出力の仕様（現在使えるもの）
 

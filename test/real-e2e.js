@@ -103,6 +103,7 @@ function makeReceiptPng(dir) {
     const afterAdd = await page.evaluate(() => Store.txs().length);
     assert.strictEqual(afterAdd, before + 1, '支出が追加されていない');
     const added = await page.evaluate(() => Store.txs().find(t => t.payee === 'テスト商店'));
+    if (!added) throw new Error('登録した取引が見つからない: ' + JSON.stringify(await page.evaluate(() => ({ txs: Store.txs().map(t => [t.amount, t.payee, t.date, t.created]), hash: location.hash, sheets: Sheet.stack.length }))));
     assert.strictEqual(added.amount, 12345);
 
     // 編集

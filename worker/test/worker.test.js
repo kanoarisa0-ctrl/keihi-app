@@ -139,6 +139,44 @@ await t('予備のログイン（登録コード）でもセッションを得�
   const r = await post(env, '/v1/auth/code-login', { setupCode: SETUP });
   assert.strictEqual(r.status, 200); assert.ok((await r.json()).token);
 });
+await t('登録コードは使い捨て: 端末を登録した後は、同じコードで登録も予備ログインもできない（漏えい・再利用対策）', async () => {
+  const env = makeEnv();
+  await registerAndLogin(env);
+  const r1 = await post(env, '/v1/auth/register/options', { setupCode: SETUP });
+  assert.strictEqual(r1.status, 403); assert.strictEqual((await r1.json()).error, 'code_used');
+  const r2 = await post(env, '/v1/auth/code-login', { setupCode: SETUP });
+  assert.strictEqual(r2.status, 403);
+  // ALLOW_CODE_LOGIN="true" のときだけ再利用できる
+  const env2 = makeEnv({ ALLOW_CODE_LOGIN: 'true' });
+  await registerAndLogin(env2);
+  assert.strictEqual((await post(env2, '/v1/auth/code-login', { setupCode: SETUP })).status, 200);
+});
+await t('登録コードを変更すると、古いコードで得た予備ログインのセッションは無効になる', async () => {
+  const env = makeEnv();
+  const { token } = await (await post(env, '/v1/auth/code-login', { setupCode: SETUP })).json();
+  assert.strictEqual((await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).status, 200);
+  env.SETUP_CODE = 'rotated-new-setup-code-0987654321';
+  assert.strictEqual((await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).status, 401);
+});
+await t('登録コードの総当たりでロックされても、本人のパスキーでのログインは止まらない', async () => {
+  const env = makeEnv();
+  const { a } = await registerAndLogin(env);
+  for (let i = 0; i < 5; i++) await post(env, '/v1/auth/code-login', { setupCode: 'guess' + i });
+  assert.strictEqual((await post(env, '/v1/auth/code-login', { setupCode: 'x' })).status, 429);
+  const lo = await (await post(env, '/v1/auth/login/options', {})).json();
+  assert.strictEqual((await post(env, '/v1/auth/login/verify', { credential: await a.get(lo.challenge) })).status, 200);
+});
+await t('端末を失効させると、その端末のパスキーとセッションは使えなくなる', async () => {
+  const env = makeEnv();
+  const { a, token } = await registerAndLogin(env);
+  const list = await (await call(env, '/v1/auth/devices', { headers: { authorization: 'Bearer ' + token } })).json();
+  assert.strictEqual(list.devices.length, 1);
+  const r = await post(env, '/v1/auth/revoke', { deviceId: list.devices[0].id }, token);
+  assert.strictEqual(r.status, 200); assert.strictEqual((await r.json()).devices.length, 0);
+  assert.strictEqual((await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).status, 401, '失効した端末のセッションが残っている');
+  const lo = await post(env, '/v1/auth/login/options', {});
+  assert.strictEqual(lo.status, 400, '失効後もログインできてしまう');
+});
 await t('すべての端末をログアウトすると、以前のセッションは使えない', async () => {
   const env = makeEnv();
   const { token } = await registerAndLogin(env);

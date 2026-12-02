@@ -12,6 +12,7 @@
      POST /v1/auth/register/options, /v1/auth/register/verify … 端末の登録（登録コードが必要）
      POST /v1/auth/login/options, /v1/auth/login/verify       … Face ID / Touch ID でログイン
      POST /v1/auth/code-login                                  … 予備のログイン（登録コード。パスキーが使えない場合）
+     GET  /v1/auth/devices, POST /v1/auth/revoke                … 登録端末の一覧・個別の失効
      POST /v1/auth/logout-all                                  … すべての端末をログアウト
      GET  /v1/status                                           … 今月の利用額・上限・登録端末
      POST /v1/extract                                          … 領収書画像（最大5枚）を読み取る */
@@ -139,6 +140,8 @@ async function route(request, env, cfg, deps) {
   if (m === 'POST' && p === '/v1/auth/login/options') return json(await guard(env, 'loginOptions', {}));
   if (m === 'POST' && p === '/v1/auth/login/verify') return json(await guard(env, 'loginVerify', { credential: body.credential }));
   if (m === 'POST' && p === '/v1/auth/code-login') return json(await guard(env, 'codeLogin', { setupCode: body.setupCode }));
+  if (m === 'GET' && p === '/v1/auth/devices') return json(await guard(env, 'devices', { token: bearer(request) }));
+  if (m === 'POST' && p === '/v1/auth/revoke') return json(await guard(env, 'revokeDevice', { token: bearer(request), deviceId: body.deviceId }));
   if (m === 'POST' && p === '/v1/auth/logout-all') return json(await guard(env, 'logoutAll', { token: bearer(request) }));
   if (m === 'GET' && p === '/v1/status') {
     const st = await guard(env, 'status', { token: bearer(request) });
