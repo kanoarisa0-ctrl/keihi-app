@@ -5,7 +5,7 @@
    - Cache Storage 以外（IndexedDB・localStorage＝利用者のデータ）には一切触れない
    - BUILD_ID は GitHub Actions のデプロイ時にアプリ本体のハッシュへ置換される（.github/workflows/deploy.yml）。
      そのため、アプリのファイルが変わればこのファイルのバイト列も変わり、ブラウザが自動で更新を検知する */
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const BUILD_ID = 'dev';
 const APP_CACHE = 'keihi-app-' + APP_VERSION + '-' + BUILD_ID;
 const VENDOR_CACHE = 'keihi-vendor-v1';

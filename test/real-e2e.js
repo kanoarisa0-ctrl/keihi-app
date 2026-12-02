@@ -687,10 +687,10 @@ function makeReceiptPng(dir) {
     assert.strictEqual(await vendorDate(), d1, '更新時に言語データ（約17MB）を再ダウンロードしている');
     // 本人が押すまでは切り替わらない（入力途中の画面を守る）: 旧版が動いたまま、旧キャッシュも残っている
     assert.strictEqual(await pageU.evaluate(() => window.__e2eBuild), undefined, '押す前に新版へ切り替わっている');
-    assert.ok((await pageU.evaluate(() => caches.keys())).includes('keihi-app-2.3.0-dev'), '押す前に旧版のキャッシュが消えている');
+    assert.ok((await pageU.evaluate(() => caches.keys())).includes('keihi-app-2.4.0-dev'), '押す前に旧版のキャッシュが消えている');
     await Promise.all([pageU.waitForNavigation({ waitUntil: 'networkidle', timeout: 30000 }), pageU.click('#update-now')]);
     await pageU.waitForSelector('#app:not([hidden])', { timeout: 10000 });
-    await pollUntil(async () => { const k = await caches.keys(); return k.includes('keihi-app-2.3.0-e2e-new') && !k.includes('keihi-app-2.3.0-dev'); }, null, '旧版キャッシュの削除');
+    await pollUntil(async () => { const k = await caches.keys(); return k.includes('keihi-app-2.4.0-e2e-new') && !k.includes('keihi-app-2.4.0-dev'); }, null, '旧版キャッシュの削除');
     assert.strictEqual(await pageU.evaluate(() => window.__e2eBuild), 'e2e-new', '更新後も古い版のファイルが使われている');
     assert.strictEqual(await pageU.evaluate(() => Store.txs().length), nBefore, '更新でデータ件数が変化した');
     assert.ok(await pageU.evaluate(() => Store.txs().some(t => t.payee === '更新テスト商店')), '更新後に既存の取引が見つからない');
@@ -716,7 +716,7 @@ function makeReceiptPng(dir) {
     await pageU.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await pageU.waitForSelector('#update-banner', { timeout: 60000 });
     await Promise.all([pageU.waitForNavigation({ waitUntil: 'networkidle', timeout: 30000 }), pageU.click('#update-now')]);
-    await pollUntil(async () => { const k = await caches.keys(); return k.includes('keihi-app-2.3.0-e2e-new2') && !k.includes('v2.1.0:static'); }, null, '旧キャッシュからの移行');
+    await pollUntil(async () => { const k = await caches.keys(); return k.includes('keihi-app-2.4.0-e2e-new2') && !k.includes('v2.1.0:static'); }, null, '旧キャッシュからの移行');
     assert.strictEqual(await vendorDate(), legacyDate, '旧キャッシュの言語データを引き継がず再ダウンロードしている');
     const keys = await pageU.evaluate(() => caches.keys());
     assert.ok(keys.includes('other-app-cache'), '同じオリジンの他アプリのキャッシュを削除してしまった');
