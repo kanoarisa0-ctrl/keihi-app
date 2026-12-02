@@ -191,7 +191,8 @@ const Backup = (() => {
 
   /* ================= 作成 ================= */
   async function imageInventory() {
-    const keys = await DB.getAllKeys('images');
+    // 一覧用の縮小画像（'thumb:<id>'）は端末で作り直せるためバックアップに含めない
+    const keys = (await DB.getAllKeys('images')).filter(k => !String(k).startsWith('thumb:'));
     const items = [];
     for (const key of keys) {
       const rec = await DB.get('images', key);

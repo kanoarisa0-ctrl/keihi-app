@@ -26,7 +26,8 @@ const IO = (() => {
     ws['!cols'] = keys.map(k => ({ wch: Math.min(40, Math.max(k.length * 2, ...rows.slice(0, 200).map(r => String(r[k] == null ? '' : r[k]).length * 1.3)) + 2) }));
     return ws;
   }
-  function saveXlsx(filename, sheets) {
+  async function saveXlsx(filename, sheets) {
+    try { await loadLib('xlsx'); } catch (e) { toast((e && e.message) || 'Excelを作成できませんでした', 'err'); return false; }
     const wb = XLSX.utils.book_new();
     for (const name in sheets) XLSX.utils.book_append_sheet(wb, toSheet(sheets[name]), name.replace(/[\\/?*[\]:]/g, '_').slice(0, 31));
     return save(filename, XLSX.write(wb, { bookType: 'xlsx', type: 'array' }));
@@ -123,6 +124,7 @@ const IO = (() => {
     ['payStatus', '入金状況', /入金状況|入金済/], ['dueDate', '入金予定日', /入金予定/], ['trip', '大会・遠征', /遠征|大会|合宿|trip/i], ['proj', 'プロジェクト', /プロジェクト|project|案件/i], ['memo', 'メモ', /メモ|備考|memo|note/i],
   ];
   async function readFile(file) {
+    await loadLib('xlsx');
     const buf = await file.arrayBuffer();
     if (/\.(csv|tsv|txt)$/i.test(file.name)) {
       let text;

@@ -23,6 +23,7 @@ const APP_ASSETS = [
   './js/backup.js',
   './js/finance.js',
   './js/views3.js',
+  './js/todo.js',
   './vendor/ocr-worker.js',   // 自作の薄いラッパーのためアプリ本体扱い
   './manifest.json',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',

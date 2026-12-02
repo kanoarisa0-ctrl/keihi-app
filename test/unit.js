@@ -475,4 +475,39 @@ t('バックアップ状況: 未実施→必要、直後→不要、14日超→�
   assert.strictEqual(Backup.shouldRemindAt(s3, '2026-11-29T11:00:00Z', now), true);
   assert.strictEqual(Backup.shouldRemindAt(s1, null, now), false);
 });
+t('ホームの「やること」: 件数の判定が取引一覧の絞り込みと同じ定義で数えられる', () => {
+  const td = '2026-12-02';
+  const base = { kind: 'exp', date: '2026-11-01', cat: '食費', payee: 'A', cur: 'JPY', amount: 100, jpy: 100, method: '現金', burden: 'self', tax: 'review' };
+  const txs = [
+    Object.assign({}, base, { id: 1 }),                                   // 何もなし（申告区分の要確認のみ）
+    Object.assign({}, base, { id: 2, cat: '' }),                          // 要確認: カテゴリー未設定
+    Object.assign({}, base, { id: 3, payee: ' ' }),                       // 要確認: 支払先未入力
+    Object.assign({}, base, { id: 4, date: '2026-12-25' }),               // 要確認: 未来の日付
+    Object.assign({}, base, { id: 5, cur: 'USD', rateMissing: true }),    // レート未確定
+    Object.assign({}, base, { id: 6, cur: 'EUR', method: 'クレジットカード', billed: null, jpy: 3200 }), // カード請求額未確定
+    Object.assign({}, base, { id: 7, cur: 'EUR', method: 'デビットカード', billed: 3300 }),             // 請求額入力済み → 対象外
+    Object.assign({}, base, { id: 8, cur: 'EUR', method: '現金' }),                                    // カード以外 → 対象外
+    Object.assign({}, base, { id: 9, burden: 'adv_company' }),                                         // 未申請（settle なし）
+    Object.assign({}, base, { id: 10, burden: 'adv_other', settle: { status: 'unfiled' } }),           // 未申請
+    Object.assign({}, base, { id: 11, burden: 'adv_company', settle: { status: 'filed' } }),           // 未精算
+    Object.assign({}, base, { id: 12, burden: 'adv_company', settle: { status: 'checking' } }),        // 未精算
+    Object.assign({}, base, { id: 13, burden: 'adv_company', settle: { status: 'settled' } }),         // 精算済み → 対象外
+    { id: 14, kind: 'inc', date: '2026-10-01', cat: '賞金', payee: 'B', cur: 'JPY', jpy: 5000, payStatus: 'unpaid', incType: 'cash', dueDate: '2026-11-01', tax: 'target' }, // 未入金（期日超過）
+    { id: 15, kind: 'inc', date: '2026-10-01', cat: '賞金', payee: 'B', cur: 'JPY', jpy: 5000, incType: 'inkind', tax: 'target' },  // 現物 → 対象外
+    { id: 16, kind: 'inc', date: '2026-10-01', cat: '賞金', payee: 'B', cur: 'JPY', jpy: 5000, payStatus: 'paid', incType: 'cash', tax: 'target' },
+  ];
+  const c = Calc.todoCounts(txs, td, '2026');
+  assert.deepStrictEqual([c.review, c.noCat, c.noPayee, c.future], [3, 1, 1, 1]);
+  assert.strictEqual(c.ratemissing, 1); assert.strictEqual(c.cardbill, 1); assert.strictEqual(c.cardbillAmt, 3200);
+  assert.deepStrictEqual([c.unfiled, c.unfiledOther, c.unsettled, c.filed, c.checking], [2, 1, 2, 1, 1]);
+  assert.deepStrictEqual([c.unpaid, c.unpaidAmt, c.late], [1, 5000, 1]);
+  assert.strictEqual(c.taxReview, 13);
+  // 一覧の絞り込み（#tx?f=...）は同じ判定を使う
+  for (const k of Calc.TX_FLAGS) {
+    const n2 = txs.filter(x => Calc.txFlag(k, x, td)).length;
+    assert.strictEqual(n2, c[k], k + ' の件数が一致しない');
+  }
+  assert.strictEqual(Calc.txFlag('nope', txs[0], td), false);
+});
+
 console.log('\n' + n + ' unit tests passed');
