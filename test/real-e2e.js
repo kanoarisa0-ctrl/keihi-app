@@ -50,10 +50,22 @@ function makeReceiptPng(dir) {
     const hasClaude = await page.evaluate(() => typeof window.claude !== 'undefined');
     assert.strictEqual(hasClaude, false, 'window.claude が定義されている（依存が残っている）');
     await page.waitForSelector('#app:not([hidden])', { timeout: 10000 });
-    const splashHidden = await page.evaluate(() => document.getElementById('splash').hidden);
-    assert.ok(splashHidden, 'スプラッシュ画面から進まない（起動失敗）');
+    // hidden プロパティだけでなく、実際の描画（CSS display）も確認する。
+    // IDセレクタのCSSが [hidden] の詳細度に勝ち、hidden=trueでも表示され続ける不具合が過去に実在したため。
+    const splashState = await page.evaluate(() => {
+      const el = document.getElementById('splash');
+      return { hiddenProp: el.hidden, computedDisplay: getComputedStyle(el).display, visibleRect: el.getBoundingClientRect().height > 0 };
+    });
+    assert.ok(splashState.hiddenProp, 'スプラッシュ画面から進まない（起動失敗）');
+    assert.strictEqual(splashState.computedDisplay, 'none', 'スプラッシュがhidden=trueでも画面上に表示され続けている（CSS詳細度バグ）: display=' + splashState.computedDisplay);
+    assert.ok(!splashState.visibleRect, 'スプラッシュが描画領域を占有し続けている');
+    const appState = await page.evaluate(() => { const el = document.getElementById('app'); return { hiddenProp: el.hidden, computedDisplay: getComputedStyle(el).display }; });
+    assert.ok(!appState.hiddenProp && appState.computedDisplay !== 'none', 'アプリ本体が表示されていない');
     const status = await page.evaluate(() => Store.st.status);
     assert.strictEqual(status, 'ready', 'Store.status が ready になっていない: ' + status);
+    // クラウド同期（Supabase）未設定の状態で「同期済み」と表示される不具合の回帰確認
+    const syncLabel = await page.textContent('#sync');
+    assert.notStrictEqual(syncLabel.trim(), '同期済み', 'Supabase未設定なのに「同期済み」と表示されている: ' + syncLabel);
   });
 
   await step('2. GitHub Pagesと同じサブディレクトリ構成（/keihi-app/）で正常動作する（404なし）', async () => {

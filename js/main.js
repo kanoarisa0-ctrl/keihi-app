@@ -23,13 +23,16 @@ function route(force) {
 
 function drawBanner() {
   const st = Store.st, b = clear($('#banner')), sync = $('#sync');
-  const pend = Store.pendingCount();
-  sync.className = 'sync ' + (st.offline || st.slow ? 'warn' : pend ? 'busy' : 'ok');
-  sync.textContent = st.offline || st.slow ? 'オフライン' : pend ? '送信中 ' + pend : '同期済み';
+  const supaOn = typeof Auth !== 'undefined' && Auth.isSupabaseConnected && Auth.isSupabaseConnected();
+  if (!supaOn) {
+    // クラウド同期が未設定の状態は「同期済み」ではなく、実態どおり「この端末に保存」と表示する
+    sync.className = 'sync';
+    sync.textContent = 'この端末に保存';
+  } else {
+    sync.className = 'sync ' + (st.offline ? 'warn' : 'ok');
+    sync.textContent = st.offline ? 'オフライン' : '同期済み';
+  }
   if (st.error) b.append(h('div', { class: 'banner err' }, h('span', { text: st.error }), h('button', { type: 'button', class: 'link', text: '閉じる', onclick: () => { st.error = null; drawBanner(); } })));
-  else if (st.slow) b.append(h('div', { class: 'banner warn', text: 'サーバーに接続できていません。表示は最新でない可能性があります。入力した内容はこの端末に一時保存され、通信が回復すると自動で送信されます。' }));
-  else if (st.offline && pend) b.append(h('div', { class: 'banner warn', text: 'オフラインです。' + pend + '件をこの端末に一時保存しています。通信が回復すると自動で送信されます。' }));
-  if (!st.isOwner) b.append(h('div', { class: 'banner warn', text: 'このアプリは所有者専用です。あなたのアカウントでは所有者のデータは表示されません。' }));
 }
 
 function buildShell() {

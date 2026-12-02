@@ -35,6 +35,9 @@
   --pos:#4fc983; --neg:#ff8078; --warn:#f2bd55; --warn-bg:#3a2e10; --ok-bg:#12331f; --err-bg:#3d1717;
   --s-inc:#338ced; --s-exp:#e76624; --shadow:0 8px 30px rgba(0,0,0,.5); color-scheme:dark }
 *{box-sizing:border-box}
+/* #splash・#app はこの下で display:grid 等をIDセレクタで指定しているため、hidden属性（UAの[hidden]ルール）より
+   詳細度が勝ってしまい、JSで hidden=true にしても表示され続けるバグがあった。明示的に最優先で非表示にする */
+[hidden]{display:none!important}
 html,body{height:100%}
 body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:16px;line-height:1.5;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
 body.sheet-open{overflow:hidden}
