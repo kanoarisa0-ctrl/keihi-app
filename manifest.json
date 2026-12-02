@@ -1,0 +1,70 @@
+{
+  "name": "アスリート収支ノート",
+  "short_name": "収支ノート",
+  "description": "オフライン対応・個人財務管理アプリ",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#000000",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'><rect fill='%23f8f8f8' width='192' height='192'/><circle cx='96' cy='96' r='70' fill='%23257de0'/><path d='M60 100h15v30H60zm35-20h15v50H95zm35 10h15v40h-15z' fill='%23fff'/></svg>",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'><rect fill='%23f8f8f8' width='180' height='180'/><circle cx='90' cy='90' r='65' fill='%23257de0'/><path d='M56 94h14v28H56zm33-19h14v47H89zm33 9h14v38h-14z' fill='%23fff'/></svg>",
+      "sizes": "180x180",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect fill='%23f8f8f8' width='512' height='512'/><circle cx='256' cy='256' r='180' fill='%23257de0'/><path d='M160 268h40v80h-40zm94-55h40v135h-40zm94 24h40v111h-40z' fill='%23fff'/></svg>",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 540 720'><rect fill='%23fff' width='540' height='720'/><text x='20' y='40' font-size='24' font-weight='bold'>アスリート収支ノート</text><text x='20' y='100' font-size='14' fill='%23666'>オフライン対応アプリ</text></svg>",
+      "sizes": "540x720",
+      "type": "image/svg+xml",
+      "form_factor": "narrow"
+    }
+  ],
+  "categories": ["finance", "productivity"],
+  "shortcuts": [
+    {
+      "name": "領収書を撮影",
+      "url": "/?action=receipt",
+      "icons": [
+        {
+          "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'><circle cx='48' cy='48' r='40' fill='%23257de0'/><path d='M28 36h40v30H28zm10 10h20v10H38z' fill='%23fff'/></svg>",
+          "sizes": "96x96"
+        }
+      ]
+    },
+    {
+      "name": "支出を入力",
+      "url": "/?action=expense",
+      "icons": [
+        {
+          "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'><circle cx='48' cy='48' r='40' fill='%23f47230'/><path d='M48 32v32M32 48h32' stroke='%23fff' stroke-width='4' stroke-linecap='round'/></svg>",
+          "sizes": "96x96"
+        }
+      ]
+    }
+  ],
+  "share_target": {
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "files": [{ "name": "receipt", "accept": ["image/*", "application/pdf"] }]
+    }
+  }
+}
