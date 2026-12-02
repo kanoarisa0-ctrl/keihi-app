@@ -379,6 +379,21 @@ App.views.config = root => {
       stat('複数端末同期', supaOn ? (st.offline ? 'オフライン' : '有効') : '未設定', { tone: supaOn && !st.offline ? 'ok' : undefined }),
       stat('取引', Store.txs().length + '件'), stat('領収書', Store.rcs().length + '件', { sub: usage && usage.usage != null ? 'この端末の使用量 ' + (usage.usage / 1048576).toFixed(1) + 'MB' : '' })),
       h('p', { class: 'note', text: 'すべてのデータはこの端末のブラウザ内（IndexedDB）に保存され、オフラインでも読み書きできます。' + (supaOn ? '' : '「設定」で Supabase を設定すると、他の端末ともデータを同期できます。') })));
+    out.append(section('オフライン利用の準備状況', null,
+      h('p', { class: 'note', text: '領収書の撮影・自動読み取りを含め、通信なしで使えるようにするため、このアプリに必要なファイル（画面・OCRエンジン・言語データなど）がこの端末にすべて保存されているかを確認できます。' }),
+      h('div', { class: 'btn-row' }, btn('確認する', { cls: 'sm primary', id: 'cf-offline-check', onclick: async () => {
+        if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) { toast('この端末ではまだオフライン機能が有効になっていません。ページを再読み込みしてください。', 'err'); return; }
+        toast('確認しています…');
+        const result = await new Promise(res => {
+          const onMsg = e => { if (e.data && e.data.type === 'CACHE_STATUS') { navigator.serviceWorker.removeEventListener('message', onMsg); res(e.data); } };
+          navigator.serviceWorker.addEventListener('message', onMsg);
+          navigator.serviceWorker.controller.postMessage({ type: 'CHECK_CACHE' });
+          setTimeout(() => { navigator.serviceWorker.removeEventListener('message', onMsg); res(null); }, 8000);
+        });
+        if (!result) { toast('確認に失敗しました（応答がありませんでした）。もう一度お試しください。', 'err'); return; }
+        if (!result.missing.length) toast('オフライン利用の準備は完了しています（必要な' + result.total + '件すべてこの端末に保存済み）。領収書の読み取りを含め、通信なしでご利用いただけます。', 'ok');
+        else toast(result.missing.length + '/' + result.total + '件のファイルがまだこの端末に保存されていません。通信環境の良い場所でページを再読み込みしてください（' + result.missing.slice(0, 3).join(', ') + (result.missing.length > 3 ? ' 他' : '') + '）', 'err');
+      } }))));
     out.append(section('カテゴリーなどのマスタ', null,
       listEditor('支出カテゴリー', S.expCats, [{ key: 'sport', label: '競技活動費', type: 'check' }], rows => { renameCats('exp', rows); Store.saveSettings({ expCats: rows.map(r => ({ name: r.name, sport: !!r.sport })) }); }),
       listEditor('収入カテゴリー', S.incCats, [{ key: 'cls', label: '所得の区分', options: INC_CLS }], rows => { renameCats('inc', rows); Store.saveSettings({ incCats: rows.map(r => ({ name: r.name, cls: r.cls || 'misc' })) }); }),

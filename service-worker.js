@@ -84,3 +84,24 @@ self.addEventListener('fetch', e => {
 function offlineResponse() {
   return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
 }
+
+/* アプリ側から「オフライン利用の準備（＝必要なファイルがすべて端末内に保存されているか）」を
+   問い合わせられるようにする。領収書OCRを含め、本当にオフラインで動くかを本人が確認できるようにするため */
+self.addEventListener('message', e => {
+  if (!e.data || e.data.type !== 'CHECK_CACHE') return;
+  e.waitUntil ? e.waitUntil(checkCache(e)) : checkCache(e);
+});
+async function checkCache(e) {
+  try {
+    const cache = await caches.open(STATIC_CACHE);
+    const missing = [];
+    for (const path of ALL_ASSETS) {
+      const res = await cache.match(new URL(path, self.location.href).href) || await cache.match(path);
+      if (!res) missing.push(path);
+    }
+    const reply = { type: 'CACHE_STATUS', total: ALL_ASSETS.length, missing };
+    if (e.source) e.source.postMessage(reply);
+  } catch (err) {
+    if (e.source) e.source.postMessage({ type: 'CACHE_STATUS', total: ALL_ASSETS.length, missing: ALL_ASSETS, error: String(err) });
+  }
+}

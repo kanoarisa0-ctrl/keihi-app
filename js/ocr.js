@@ -147,12 +147,33 @@ const Ocr = (() => {
     const letters = (s.match(/[A-Za-zぁ-んァ-ヶ一-龠]/g) || []).length;
     return letters / s.length >= 0.4;
   }
+  /* よくあるチェーン店の表記ゆれ（OCR結果・英語表記・略称など）を正規の店名に統一する。
+     支店名などが付いた固有の店名（例:「セブンイレブン渋谷店」）まで丸めてしまわないよう、
+     文字列全体がそのチェーン名・表記ゆれだけに一致する場合に限って正規化する */
+  const CHAIN_ALIASES = [
+    [/^(7-?\s?eleven|7-?11|セブン\s*-?\s*イレブン)$/i, 'セブンイレブン'],
+    [/^(family\s?mart|ファミリー\s*マート|ファミマ)$/i, 'ファミリーマート'],
+    [/^(lawson|ローソン)$/i, 'ローソン'],
+    [/^(starbucks(\s*coffee)?|スターバックス|スタバ)$/i, 'スターバックス'],
+    [/^(mcdonald'?s?|マクドナルド)$/i, 'マクドナルド'],
+    [/^(uniqlo|ユニクロ)$/i, 'ユニクロ'],
+    [/^(don\s*quijote|ドン\s*キホーテ|ドンキ(ホーテ)?)$/i, 'ドン・キホーテ'],
+    [/^(muji|無印良品)$/i, '無印良品'],
+    [/^(amazon(\.co\.jp)?|アマゾン)$/i, 'Amazon'],
+  ];
+  function normalizeChainName(s) {
+    const t = String(s || '').trim();
+    for (const [re, canon] of CHAIN_ALIASES) if (re.test(t)) return canon;
+    return t;
+  }
   /* OCRで読み取った支払先を、過去の登録履歴と照合して訂正する。
      近い名称が履歴にあればそちらを採用（OCRの誤認識を自動訂正・confident:true）。
      無ければ読み取り結果をそのまま使うが、文字列が不自然なら confident:false にして確認を促す。 */
   function correctPayee(raw, history) {
     raw = String(raw || '').trim();
     if (!raw) return null;
+    const aliased = normalizeChainName(raw);
+    if (aliased !== raw) return { payee: aliased, confident: true }; // 既知チェーンの表記ゆれは確定的に正規化
     const names = [...new Set((history || []).map(t => t.payee).filter(Boolean))];
     let best = null, bestDist = Infinity;
     for (const name of names) {
@@ -170,16 +191,44 @@ const Ocr = (() => {
   /* ---- Tesseract（端末内OCR。画像は外部に送信されない） ---- */
   let workerP = null;
   const vendor = () => new URL('vendor/', document.baseURI).href;
-  function getWorker(onProgress) {
+  /* Promiseにタイムアウトを付ける。WASM/Workerの初期化が（ブラウザ固有の問題などで）
+     応答しなくなった場合でも、アプリが無反応のまま固まらないようにする */
+  function withTimeout(promise, ms, message) {
+    let timer;
+    const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(message)), ms); });
+    return Promise.race([promise, timeout]).then(v => { clearTimeout(timer); return v; }, e => { clearTimeout(timer); throw e; });
+  }
+  /* ワーカーを破棄する（タイムアウト・致命的エラー後、次回は新しいワーカーで再試行できるようにする） */
+  function resetWorker() {
+    const p = workerP; workerP = null;
+    if (p) p.then(w => w.terminate && w.terminate()).catch(() => {});
+  }
+  /* 初回のページ読み込み時に <script src="vendor/tesseract.min.js"> が何らかの理由で失敗していた場合、
+     「再読み取り」操作のたびに毎回動的に読み込みを試みる。ページを再読み込みしなくても、通信や端末の
+     状態が回復していれば次の再試行で復帰できるようにするため（静的な<script>タグは一度失敗すると
+     二度と再試行されないため、再読み取りボタンが永久に失敗し続けてしまう問題への対策） */
+  let scriptLoadP = null;
+  function ensureTesseractScript() {
+    if (window.Tesseract) return Promise.resolve();
+    if (scriptLoadP) return scriptLoadP;
+    scriptLoadP = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = vendor() + 'tesseract.min.js';
+      s.onload = () => { window.Tesseract ? resolve() : reject(new Error('tesseract.min.js は読み込めましたが内容が不正です。')); };
+      s.onerror = () => reject(new Error('OCRエンジン（vendor/tesseract.min.js）を読み込めませんでした。この端末に保存されていないか、通信できない可能性があります。'));
+      document.head.appendChild(s);
+    }).catch(e => { scriptLoadP = null; throw e; });
+    return scriptLoadP;
+  }
+  function getWorker() {
     if (!workerP) {
-      if (!window.Tesseract) return Promise.reject(new Error('OCRエンジンを読み込めませんでした'));
       const v = vendor();
       // 言語データは同梱ファイルから読み込む（vendor/ocr-worker.js が取得先を差し替える）。外部サーバーへは取りに行かない
-      workerP = Tesseract.createWorker(['jpn', 'eng'], 1, {
+      workerP = ensureTesseractScript().then(() => Tesseract.createWorker(['jpn', 'eng'], 1, {
         workerPath: v + 'ocr-worker.js', corePath: v.replace(/\/$/, ''), langPath: v.replace(/\/$/, ''),
         workerBlobURL: false, gzip: true,
         logger: m => { if (Ocr.onProgress) Ocr.onProgress(m); },
-      }).catch(e => { workerP = null; throw e; });
+      })).catch(e => { workerP = null; throw e; });
     }
     return workerP;
   }
@@ -196,19 +245,27 @@ const Ocr = (() => {
     await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
     return { text: text.trim(), canvas };
   }
-  /* blob(画像/PDF) → {text, fields} */
+  /* blob(画像/PDF) → {text, fields}。各段階にタイムアウトを設け、WASM/Workerが応答しなくなっても
+     「保存したまま無反応」にはならず、一定時間で必ずエラーとして確定する（再試行できる状態になる） */
   async function recognize(blob) {
     let source, text = '';
     if (blob.type === 'application/pdf') {
-      const p = await pdfFirstPage(blob);
+      const p = await withTimeout(pdfFirstPage(blob), 20000, 'PDFの読み込みがタイムアウトしました。');
       if (p.text.replace(/\s/g, '').length >= 20) return { text: p.text, fields: parse(p.text), via: 'pdf-text' };
       source = p.canvas;
-    } else source = await Img.toCanvas(blob, 2200);
-    const w = await getWorker();
-    const r = await w.recognize(source);
-    text = (r.data && r.data.text) || '';
-    return { text, fields: parse(text), via: 'tesseract' };
+    } else source = await withTimeout(Img.toCanvas(blob, 2200), 15000, '画像の読み込みがタイムアウトしました。');
+    try {
+      const w = await withTimeout(getWorker(), 30000, 'OCRエンジンの準備がタイムアウトしました（端末内に保存されたデータを読み込めない可能性があります）。');
+      const r = await withTimeout(w.recognize(source), 45000, '文字の読み取りがタイムアウトしました。');
+      text = (r.data && r.data.text) || '';
+      return { text, fields: parse(text), via: 'tesseract' };
+    } catch (e) {
+      resetWorker();
+      throw e;
+    }
   }
-  return { parse, parseAmt, suggestCat, recognize, correctPayee, looksSanePayee, detectCurrency, onProgress: null };
+  /* 「再試行」操作からの明示的なリセット用 */
+  function resetOcrEngine() { resetWorker(); }
+  return { parse, parseAmt, suggestCat, recognize, correctPayee, looksSanePayee, normalizeChainName, resetOcrEngine, detectCurrency, onProgress: null };
 })();
 if (typeof module !== 'undefined') module.exports = Ocr;

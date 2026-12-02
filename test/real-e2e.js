@@ -337,6 +337,9 @@ function makeReceiptPng(dir) {
     const before = await pageC.evaluate(() => Store.txs().length);
     await pageC.click('#q-exp');
     await pageC.waitForSelector('#f-amount');
+    // フォームを開くと前回使った通貨（USD）がデフォルトで入り、自動取得が走る。
+    // それが完全に収まってから通貨をEURへ切り替えないと、2つの自動取得が競合してテストが不安定になるため待つ
+    await pageC.waitForFunction(() => !/自動取得しています/.test(document.querySelector('.fx-box-wrap .note').textContent), { timeout: 10000 });
     await pageC.fill('#f-amount', '200');
     await pageC.fill('#f-payee', 'レート不明テスト');
     await pageC.selectOption('#f-cat', { index: 1 });
@@ -375,6 +378,127 @@ function makeReceiptPng(dir) {
 
   await ctxC.close();
 
+  // ---- 完全オフライン環境での撮影〜画像即保存〜OCR〜登録〜再起動後の保持 ----
+  const profileDir4 = path.join(OUT, 'profile-offline-capture');
+  fs.rmSync(profileDir4, { recursive: true, force: true });
+  let rcIdD;
+  await step('15. 完全オフライン環境で撮影した領収書が即座に保存され、OCR・取引登録・再起動後も画像が残る', async () => {
+    let ctxD = await chromium.launchPersistentContext(profileDir4, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+    let pageD = await ctxD.newPage();
+    // 初回だけはどのPWAも通信が必要（ファイル自体をダウンロードするため）。SWのインストール完了まで待つ
+    const swReady = pageD.waitForEvent('console', m => /App\] Service Worker registered/.test(m.text())).catch(() => {});
+    await pageD.goto(BASE, { waitUntil: 'networkidle' });
+    await pageD.waitForSelector('#app:not([hidden])');
+    await swReady;
+    await pageD.waitForTimeout(2000); // install/activateでのキャッシュ書き込み完了を待つ
+
+    // ここから先は完全にネットワークを遮断する
+    await ctxD.setOffline(true);
+    await pageD.reload({ waitUntil: 'domcontentloaded' });
+    await pageD.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+
+    const shotPage = await ctxD.newPage();
+    await shotPage.setContent('<body style="font:22px sans-serif;padding:24px;background:#fff;color:#000"><div style="font-size:28px;font-weight:bold">7-ELEVEN</div><div>2026年11月28日</div><div style="font-size:26px;font-weight:bold">合計　　¥540</div></body>');
+    const receiptPng = path.join(OUT, 'receipt_offline.png');
+    await shotPage.screenshot({ path: receiptPng });
+    await shotPage.close();
+
+    await pageD.goto(BASE + '#receipts');
+    await pageD.waitForSelector('#rc-file');
+    const [chooser] = await Promise.all([pageD.waitForEvent('filechooser'), pageD.click('#rc-file')]);
+    await chooser.setFiles(receiptPng);
+
+    // 画像はOCRの完了を待たず、即座にIndexedDBへ保存されているはず
+    await pageD.waitForSelector('.rc-card', { timeout: 10000 });
+    const rcId = await pageD.evaluate(() => Store.rcs()[0] && Store.rcs()[0].id);
+    assert.ok(rcId, '領収書がIndexedDBに保存されていない');
+    const hasImageRightAway = await pageD.evaluate(async id => { const rc = Store.st.rc.get(id); const blob = await Store.imageBlob(rc); return !!blob; }, rcId);
+    assert.ok(hasImageRightAway, '画像がIndexedDBに即座に保存されていない（撮影後に何も起きない不具合の回帰確認）');
+
+    // 1件だけの取り込みなので、OCR完了を待つ間に支出フォームが自動で開いている（これはそのまま使う。
+    // 裏の領収書一覧を別途クリックしようとすると、開いているシートに遮られてしまうため）
+    await pageD.waitForSelector('#f-amount', { timeout: 10000 });
+
+    // 完全オフラインのまま端末内OCRが完了し、フォームの支払先欄にチェーン名の表記ゆれ正規化が反映される
+    await pageD.waitForFunction(id => { const rc = Store.st.rc.get(id); return rc && (rc.ocr || rc.ocrErr); }, rcId, { timeout: 60000 });
+    const rcAfterOcr = await pageD.evaluate(id => Store.st.rc.get(id), rcId);
+    assert.ok(rcAfterOcr.ocr, 'オフラインで端末内OCRが完了しなかった: ' + JSON.stringify(rcAfterOcr.ocrErr));
+    await pageD.waitForFunction(() => document.getElementById('f-payee').value === 'セブンイレブン', { timeout: 5000 })
+      .catch(async () => { throw new Error('支払先欄にチェーン名の表記ゆれ正規化（7-ELEVEN→セブンイレブン）が反映されていない。読み取り結果: ' + JSON.stringify(rcAfterOcr.ocr.fields) + ' / 現在の入力値: ' + await pageD.inputValue('#f-payee')); });
+
+    await pageD.fill('#f-amount', '540');
+    await pageD.selectOption('#f-cat', { index: 1 });
+    await pageD.click('#tx-save');
+    await pageD.waitForTimeout(300);
+    rcIdD = rcId;
+    await ctxD.close();
+
+    // 完全ネットワーク遮断状態のまま、プロファイルを閉じて再起動する
+    const ctxD2 = await chromium.launchPersistentContext(profileDir4, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium', offline: true });
+    const pageD2 = await ctxD2.newPage();
+    await pageD2.goto(BASE, { waitUntil: 'domcontentloaded' });
+    await pageD2.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    const stillThere = await pageD2.evaluate(async id => { const rc = Store.st.rc.get(id); if (!rc) return false; const blob = await Store.imageBlob(rc); return !!blob; }, rcId);
+    assert.ok(stillThere, '完全ネットワーク遮断下での再起動後、領収書画像が失われている');
+    const txSaved = await pageD2.evaluate(() => Store.txs().some(t => t.amount === 540 && t.payee === 'セブンイレブン'));
+    assert.ok(txSaved, '再起動後に取引が残っていない');
+    await ctxD2.close();
+  });
+
+  // ---- OCRエンジンが初期化できない状況でも画像は保存され、エラー表示・再読み取りができること ----
+  // (実機iPhoneで報告された「オフライン撮影後に何も起きない」不具合の疑わしい原因は、WebKit固有の
+  //  Service Worker と専用Workerのフェッチ横取りの既知のギャップだが、本サンドボックスにWebKitは
+  //  インストールされておらず実機検証はできない。ここでは「OCRエンジンが読み込めない」という
+  //  同種の失敗モードを人為的に再現し、画像の保持とエラー表示・再試行が機能することを検証する)
+  const profileDir5 = path.join(OUT, 'profile-ocr-engine-fail');
+  fs.rmSync(profileDir5, { recursive: true, force: true });
+  const ctxE = await chromium.launchPersistentContext(profileDir5, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  let blockTesseract = true;
+  // page.route() はこのページ自身のリクエストしか横取りできず、Service Workerが自分でインストール時に
+  // 行うキャッシュ取得（cache.addAll）までは横取りできない。ここでは「OCRエンジン本体が本当にどこからも
+  // 取得できない」状況を再現したいので、ブラウザコンテキスト単位の ctx.route() を使う（SW自身のフェッチも含めて横取りできる）
+  await ctxE.route(url => /tesseract\.min\.js$/.test(url.pathname), route => blockTesseract ? route.abort('failed') : route.continue());
+  const pageE = await ctxE.newPage();
+  await step('16. OCRエンジンが読み込めない状況でも領収書画像は保存され、エラーと再読み取りが提示される（画像を失わない）', async () => {
+    await pageE.goto(BASE, { waitUntil: 'networkidle' });
+    await pageE.waitForSelector('#app:not([hidden])');
+
+    const shotPage = await ctxE.newPage();
+    await shotPage.setContent('<body style="font:22px sans-serif;padding:24px;background:#fff;color:#000">テスト領収書（OCRエンジン不調時）</body>');
+    const png = path.join(OUT, 'receipt_ocrfail.png');
+    await shotPage.screenshot({ path: png });
+    await shotPage.close();
+
+    await pageE.goto(BASE + '#receipts');
+    await pageE.waitForSelector('#rc-file');
+    const [chooser] = await Promise.all([pageE.waitForEvent('filechooser'), pageE.click('#rc-file')]);
+    await chooser.setFiles(png);
+
+    await pageE.waitForSelector('.rc-card', { timeout: 10000 });
+    const rcId = await pageE.evaluate(() => Store.rcs()[0].id);
+    const hasImage = await pageE.evaluate(async id => !!(await Store.imageBlob(Store.st.rc.get(id))), rcId);
+    assert.ok(hasImage, 'OCRエンジンが読み込めない状況でも画像は保存されるはずが、保存されていない');
+
+    await pageE.waitForFunction(id => { const rc = Store.st.rc.get(id); return rc && rc.ocrErr; }, rcId, { timeout: 20000 });
+    const rc1 = await pageE.evaluate(id => Store.st.rc.get(id), rcId);
+    assert.ok(rc1.ocrErr, 'OCR失敗の理由（ocrErr）が記録されていない');
+    assert.ok(!rc1.ocr, 'OCRが失敗したはずなのに読み取り結果が入っている');
+
+    // 1件だけの取り込みで自動的に開いた支出フォーム（OCR失敗のため空のまま）を閉じてから一覧へ
+    await pageE.evaluate(() => Sheet.closeAll());
+    await pageE.goto(BASE + '#receipts');
+    assert.ok(await pageE.locator('.rc-card', { hasText: '読み取り失敗' }).count(), '一覧に「読み取り失敗」の表示がない');
+    assert.ok(await pageE.locator('.rc-card button', { hasText: '再読み取り' }).count(), '「再読み取り」ボタンが表示されていない');
+
+    // エンジンの不調が解消したあとに再読み取りすると成功すること
+    blockTesseract = false;
+    await pageE.locator('.rc-card button', { hasText: '再読み取り' }).click();
+    await pageE.waitForFunction(id => { const rc = Store.st.rc.get(id); return rc && rc.ocr; }, rcId, { timeout: 60000 }); // 初回のOCRエンジン初期化は遅いことがある
+    const rc2 = await pageE.evaluate(id => Store.st.rc.get(id), rcId);
+    assert.ok(rc2.ocr && !rc2.ocrErr, '再読み取り後もOCRが成功していない');
+  });
+  await ctxE.close();
+
   stopServer();
 
   console.log('\n=== 結果 ===');
@@ -382,4 +506,5 @@ function makeReceiptPng(dir) {
   console.log(pass + '/' + results.length + ' PASS');
   if (fail.length) { console.log('FAILED:'); fail.forEach(f => console.log(' - ' + f[1] + ': ' + f[2])); process.exitCode = 1; }
   fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
+  process.exit(process.exitCode || 0); // 稀に残るブラウザ/子プロセスのハンドルでプロセスが終了しない場合があるため明示的に終了する
 })().catch(e => { console.error('FATAL', e); stopServer(); process.exit(1); });

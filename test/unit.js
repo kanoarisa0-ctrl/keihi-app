@@ -33,6 +33,19 @@ t('OCR: 支払先の誤認識訂正・意味不明な文字列の除外', () => 
   assert.strictEqual(Ocr.correctPayee(null, history), null);
 });
 
+t('OCR: よくあるチェーン店の表記ゆれを正規の店名に統一する（支店名は残す）', () => {
+  assert.strictEqual(Ocr.normalizeChainName('7-ELEVEN'), 'セブンイレブン');
+  assert.strictEqual(Ocr.normalizeChainName('7-11'), 'セブンイレブン');
+  assert.strictEqual(Ocr.normalizeChainName('7-eleven'), 'セブンイレブン');
+  assert.strictEqual(Ocr.normalizeChainName('セブン-イレブン'), 'セブンイレブン');
+  assert.strictEqual(Ocr.normalizeChainName('ファミマ'), 'ファミリーマート');
+  assert.strictEqual(Ocr.normalizeChainName('スタバ'), 'スターバックス');
+  // 支店名が付いている場合は丸めない（固有の店舗名として履歴に残す）
+  assert.strictEqual(Ocr.normalizeChainName('セブンイレブン渋谷店'), 'セブンイレブン渋谷店');
+  assert.deepStrictEqual(Ocr.correctPayee('7-ELEVEN', []), { payee: 'セブンイレブン', confident: true });
+  assert.deepStrictEqual(Ocr.correctPayee('7-11', []), { payee: 'セブンイレブン', confident: true });
+});
+
 t('OCR: カテゴリー提案は直近の登録を優先する（修正内容が次回に反映される）', () => {
   const history = [
     { kind: 'exp', payee: 'ABC商店', cat: '食費', date: '2026-01-01' },

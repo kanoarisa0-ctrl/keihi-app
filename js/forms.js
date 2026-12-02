@@ -17,27 +17,38 @@ const Receipts = {
     }
     return rc.status === 'review' ? 'review' : 'new';
   },
-  /* ファイル群を保存してOCRを予約。保存できた領収書の配列を返す */
+  /* ファイル群を保存してOCRを予約。保存できた領収書の配列を返す。
+     画像の保存を最優先にし、ハッシュ計算・圧縮・OCRのどこで問題が起きても、画像そのものは必ず残す。 */
   async addFiles(files, opts) {
     opts = opts || {};
     const out = [];
     for (const file of [...files]) {
-      const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
-      if (!isPdf && !/^image\//.test(file.type) && !/\.(jpe?g|png|heic|heif|webp)$/i.test(file.name || '')) { toast('対応していないファイルです: ' + (file.name || ''), 'err'); continue; }
-      const hash = await Img.hash(file);
-      const dup = Store.rcs().find(r => r.hash === hash);
-      if (dup && !(await confirmDlg('同じ領収書がすでに登録されています。もう一度追加しますか？', { detail: (dup.name || '') + '（' + fmtDate((dup.created || '').slice(0, 10)) + ' 登録）', ok: '追加する' }))) continue;
-      const id = uid('r');
-      let blob;
-      try { blob = isPdf ? new Blob([await file.arrayBuffer()], { type: 'application/pdf' }) : await Img.compress(file, 1800, 0.82); }
-      catch (e) { toast('画像を読み込めませんでした: ' + (file.name || ''), 'err'); continue; }
-      let ref;
-      try { ref = await Store.saveImage(id, blob); }
-      catch (e) { toast('領収書を保存できませんでした（' + ((e && (e.message || e.code)) || '不明') + '）', 'err'); continue; }
-      const rc = Store.put('rc', Object.assign({ id, status: 'new', hash, name: file.name || (isPdf ? 'receipt.pdf' : 'photo.jpg'), size: blob.size, txId: opts.txId || null }, ref));
-      Receipts.blobs.set(id, blob);
-      out.push(rc);
-      Receipts.runOcr(id);
+      try {
+        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+        if (!isPdf && !/^image\//.test(file.type) && !/\.(jpe?g|png|heic|heif|webp)$/i.test(file.name || '')) { toast('対応していないファイルです: ' + (file.name || ''), 'err'); continue; }
+        const hash = await Img.hash(file).catch(() => null);
+        if (hash) {
+          const dup = Store.rcs().find(r => r.hash === hash);
+          if (dup && !(await confirmDlg('同じ領収書がすでに登録されています。もう一度追加しますか？', { detail: (dup.name || '') + '（' + fmtDate((dup.created || '').slice(0, 10)) + ' 登録）', ok: '追加する' }))) continue;
+        }
+        const id = uid('r');
+        let blob;
+        try { blob = isPdf ? new Blob([await file.arrayBuffer()], { type: 'application/pdf' }) : await Img.compress(file, 1800, 0.82); }
+        catch (e) {
+          console.error('[Receipts] 画像の圧縮に失敗。元データのまま保存します', e);
+          blob = file; // 圧縮に失敗しても画像を失わないことを最優先し、元ファイルのまま保存する
+        }
+        let ref;
+        try { ref = await Store.saveImage(id, blob); }
+        catch (e) { toast('領収書を保存できませんでした（' + ((e && (e.message || e.code)) || '不明') + '）', 'err'); continue; }
+        const rc = Store.put('rc', Object.assign({ id, status: 'new', hash, name: file.name || (isPdf ? 'receipt.pdf' : 'photo.jpg'), size: blob.size, txId: opts.txId || null }, ref));
+        Receipts.blobs.set(id, blob);
+        out.push(rc);
+        Receipts.runOcr(id).catch(e => console.error('[Receipts] OCR起動エラー', e));
+      } catch (e) {
+        console.error('[Receipts] 領収書の取り込みに失敗', e);
+        toast('領収書を取り込めませんでした（' + ((e && e.message) || '不明なエラー') + '）。画像は保存できていません。もう一度お試しください。', 'err');
+      }
     }
     return out;
   },
@@ -60,28 +71,35 @@ const Receipts = {
       Store.put('rc', next);
       (Receipts.waiters.get(id) || []).forEach(f => { try { f(next); } catch (e) { /* ignore */ } });
       Receipts.waiters.delete(id);
-    });
+    }).catch(e => console.error('[Receipts] runOcr queue error', e));
     return Receipts.queue;
   },
   onOcr(id, f) { const a = Receipts.waiters.get(id) || []; a.push(f); Receipts.waiters.set(id, a); },
-  /* ファイル選択を開く。capture=true でカメラ起動 */
+  /* ファイル選択を開く。capture=true でカメラ起動。false なら写真ライブラリ・ファイルから選択（複数可） */
   pick({ capture, multiple }) {
-    return new Promise(res => {
-      const i = h('input', { type: 'file', accept: capture ? 'image/*' : 'image/*,application/pdf', multiple: !!multiple, style: { display: 'none' } });
-      if (capture) i.setAttribute('capture', 'environment');
-      i.addEventListener('change', () => { res([...i.files]); i.remove(); });
-      i.addEventListener('cancel', () => { setTimeout(() => { if (!i.files.length) { res([]); i.remove(); } }, 400); });
-      document.body.appendChild(i); i.click();
+    return new Promise((res, rej) => {
+      try {
+        const i = h('input', { type: 'file', accept: capture ? 'image/*' : 'image/*,application/pdf', multiple: !!multiple, style: { display: 'none' } });
+        if (capture) i.setAttribute('capture', 'environment');
+        i.addEventListener('change', () => { res([...i.files]); i.remove(); });
+        i.addEventListener('cancel', () => { setTimeout(() => { if (!i.files.length) { res([]); i.remove(); } }, 400); });
+        document.body.appendChild(i); i.click();
+      } catch (e) { rej(e); }
     });
   },
-  /* 撮影→保存→（1枚ならそのまま支出フォームへ） */
+  /* 撮影・写真選択→保存→（1枚ならそのまま支出フォームへ）。どの段階で失敗しても必ず結果をトーストで表示する */
   async capture(capture) {
-    const files = await Receipts.pick({ capture, multiple: !capture });
+    let files;
+    try { files = await Receipts.pick({ capture, multiple: !capture }); }
+    catch (e) { console.error('[Receipts] pick', e); toast((capture ? 'カメラ' : '写真・ファイル選択') + 'を開けませんでした（' + ((e && e.message) || '不明') + '）', 'err'); return; }
     if (!files.length) return;
     toast('領収書を保存しています…');
-    const saved = await Receipts.addFiles(files);
+    let saved;
+    try { saved = await Receipts.addFiles(files); }
+    catch (e) { console.error('[Receipts] capture addFiles', e); toast('領収書の取り込み中にエラーが発生しました（' + ((e && e.message) || '不明') + '）', 'err'); return; }
+    if (!saved.length) { toast('保存できる領収書がありませんでした', 'err'); return; }
     if (saved.length === 1) openTxForm('exp', null, { fromReceipt: saved[0] });
-    else if (saved.length > 1) { toast(saved.length + '件を保存しました。読み取り後「確認待ち」に入ります', 'ok'); location.hash = 'receipts'; }
+    else { toast(saved.length + '件を保存しました。読み取り後「確認待ち」に入ります', 'ok'); location.hash = 'receipts'; }
   },
   async view(rc) {
     const url = await Store.imageUrl(rc);
@@ -257,8 +275,13 @@ function openTxForm(kind, existing, pre) {
       btn('撮影', { icon: 'camera', cls: 'sm', onclick: () => addRc(true) }), btn('写真・PDFを追加', { icon: 'image', cls: 'sm', onclick: () => addRc(false) })));
   }
   async function addRc(capture) {
-    const files = await Receipts.pick({ capture, multiple: !capture });
-    const saved = await Receipts.addFiles(files, { txId: isNew ? null : t.id });
+    let files;
+    try { files = await Receipts.pick({ capture, multiple: !capture }); }
+    catch (e) { toast((capture ? 'カメラ' : '写真・ファイル選択') + 'を開けませんでした（' + ((e && e.message) || '不明') + '）', 'err'); return; }
+    if (!files.length) return;
+    let saved;
+    try { saved = await Receipts.addFiles(files, { txId: isNew ? null : t.id }); }
+    catch (e) { toast('領収書の取り込み中にエラーが発生しました（' + ((e && e.message) || '不明') + '）', 'err'); return; }
     for (const rc of saved) { t.receiptIds.push(rc.id); if (t.receiptIds.length === 1) { ocrState.textContent = '読み取り中…'; Receipts.onOcr(rc.id, applyOcr); } }
     drawRc();
   }

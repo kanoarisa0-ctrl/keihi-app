@@ -202,15 +202,27 @@ App.views.receipts = root => {
         h('button', { type: 'button', class: 'rc-card-main', onclick: () => t && !t.del ? openTxForm(t.kind, t) : openTxForm('exp', null, { fromReceipt: r }) },
           Receipts.thumb(r, 'lg'),
           h('span', { class: 'rc-info' }, h('span', { class: 'rc-title', text: title }), h('span', { class: 'rc-amt', text: amount }), h('span', { class: 'rc-date', text: date ? fmtDate(date) : '日付未読取' }),
-            pill(RC_STATUS[s], s === 'new' || s === 'review' || s === 'wait' ? 'warn' : 'ok'))),
+            pill(RC_STATUS[s], s === 'new' || s === 'review' || s === 'wait' ? 'warn' : 'ok'),
+            r.ocrErr && !r.ocr ? pill('読み取り失敗', 'warn') : null)),
         h('div', { class: 'rc-card-acts' },
           h('button', { type: 'button', class: 'link', text: '画像', onclick: () => Receipts.view(r) }),
+          !r.ocr ? h('button', { type: 'button', class: 'link', text: '再読み取り', title: r.ocrErr || '', onclick: async () => { toast('読み取り直しています…'); await Receipts.runOcr(r.id); toast('完了しました', 'ok'); refresh(); } }) : null,
           !t || t.del ? h('button', { type: 'button', class: 'link danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この領収書を削除しますか？', { detail: 'ごみ箱に移動します。', ok: '削除', danger: true })) { Store.trash('rc', r.id); toast('ごみ箱に移動しました'); } } }) : null));
     })));
   };
   root.append(h('div', { class: 'toolbar' },
     btn('撮影', { icon: 'camera', cls: 'primary', id: 'rc-camera', onclick: () => Receipts.capture(true) }),
-    btn('写真・PDF', { icon: 'image', id: 'rc-file', onclick: () => Receipts.capture(false) }), q), tabs, out);
+    btn('写真・PDF', { icon: 'image', id: 'rc-file', onclick: () => Receipts.capture(false) }),
+    btn('未処理を再読み取り', { icon: 'spark', cls: 'sm', id: 'rc-retry-all', onclick: async () => {
+      const targets = Store.rcs().filter(r => !r.ocr);
+      if (!targets.length) { toast('未処理の領収書はありません', 'ok'); return; }
+      if (!(await confirmDlg(targets.length + '件の未処理の領収書を読み取り直しますか？', { detail: '通信環境・端末の状態が改善していれば読み取れる場合があります。', ok: '読み取る' }))) return;
+      toast(targets.length + '件を読み取っています…');
+      for (const r of targets) await Receipts.runOcr(r.id);
+      toast('読み取りが完了しました', 'ok');
+      refresh();
+    } }),
+    q), tabs, out);
   return refresh;
 };
 
