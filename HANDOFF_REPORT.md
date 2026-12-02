@@ -14,7 +14,7 @@
 |---|---|
 | 正本（唯一の保存場所） | GitHub `https://github.com/kanoarisa0-ctrl/keihi-app`（公開リポジトリ） |
 | 本番ブランチ | `main`（最新: `2f9678b`、アプリ本体の最終変更は `2e23c5f`） |
-| 引き継ぎ資料の更新ブランチ | `handoff/2026-12-02-docs`（今回の資料更新。**push 済みかどうかは下記 7. を確認**） |
+| 引き継ぎ資料の更新ブランチ | `handoff/2026-12-02-docs`（GitHub に push 済み。main への反映はユーザー確認後） |
 | 公開URL（PWA） | `https://kanoarisa0-ctrl.github.io/keihi-app/`（変更しない） |
 | 作業時のローカルパス | Claude Code クラウド環境では `/home/user/keihi-app`（セッションごとに新しく取得される一時領域。保存場所ではない） |
 | ユーザーの実データ | iPhone の Safari（ホーム画面アプリ）内の IndexedDB / localStorage のみ。GitHub・Claude には無い |
@@ -44,7 +44,7 @@
 ## 4. 公開中のPWAと開発中バージョンの違い
 
 - 開発中（`main`）＝ v2.2.0 相当（`2e23c5f`）。以降のコミットは資料のみで、公開されるファイル（index.html, manifest.json, service-worker.js, js/, vendor/）は `2e23c5f` から変わっていない
-- 公開版が `2e23c5f` を反映済みかは **未確認**（前セッションは「デプロイ実行中」で終了、今回の環境からは github.io / GitHub API に接続できなかった）
+- 公開版は `2e23c5f` の内容を反映済み（GitHub Actions の最新デプロイ `2f9678b` が成功していることを、個人アカウント連携後に確認）
 - 未公開の開発途中コード：**なし**
 
 ## 5. データ保護

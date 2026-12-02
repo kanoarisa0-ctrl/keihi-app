@@ -7,10 +7,10 @@
 
 ## 🚩 次の Claude Code が最初に取り組むべき作業（P0：状態確認とデータ保護）
 
-1. [ ] 引き継ぎ資料を読む：CLAUDE.md → MASTER_BRIEF.md → DEVELOPMENT_STATUS.md → TODO.md
+1. [x] 引き継ぎ資料を読む：CLAUDE.md → MASTER_BRIEF.md → DEVELOPMENT_STATUS.md → TODO.md
 2. [ ] `git status` / `git log --oneline -5` / `git branch -a` を確認。引き継ぎブランチ `handoff/2026-12-02-docs` が main に未反映なら、ユーザーの了承を得て main に反映（資料のみの変更。アプリ本体は変わらない）
-3. [ ] `npm install && npm test` → 単体20/20・E2E19/19 PASS を確認
-4. [ ] **公開版の確認**：`https://kanoarisa0-ctrl.github.io/keihi-app/service-worker.js` と `js/forms.js` を取得し main と一致するか確認（v2.2.0＝`2e23c5f` が反映済みか）。GitHub Actions の直近実行が成功しているか確認（`gh run list` 等）。環境のネットワーク設定で github.io が遮断されていたら、ユーザーに許可を依頼
+3. [x] `npm install && npm test` → 単体20/20・E2E19/19 PASS を確認
+4. [x] **公開版の確認**（2026-12-02 完了：Actions 成功、公開中＝v2.2.0）：`https://kanoarisa0-ctrl.github.io/keihi-app/service-worker.js` と `js/forms.js` を取得し main と一致するか確認（v2.2.0＝`2e23c5f` が反映済みか）。GitHub Actions の直近実行が成功しているか確認（`gh run list` 等）。環境のネットワーク設定で github.io が遮断されていたら、ユーザーに許可を依頼
 5. [ ] **ユーザーに依頼**：iPhone のアプリで「メニュー → 出力・バックアップ → 暗号化バックアップ」を作成し、iCloud Drive 等に保存してもらう（以後の開発前の安全策）
 6. [ ] **ユーザーに依頼（実機確認）**：iPhone のホーム画面アプリで
    - 既存の領収書・取引・設定が表示されるか
