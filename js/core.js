@@ -72,6 +72,9 @@ function num(v) {
   if (v == null) return 0;
   let s = String(v).trim().replace(/[０-９．－]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
   let neg = /^\(.*\)$/.test(s) || /^[-−▲△]/.test(s);
+  // 小数点にカンマを使う表記（欧州の領収書・地域設定が欧州のiPhoneの数字キー: 28,50 / 1.234,56）。1,234 のような3桁区切りは従来どおり
+  const digits = s.replace(/[^0-9.,]/g, '');
+  if (/^\d+,\d{1,2}$/.test(digits) || /^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(digits)) s = digits.replace(/\./g, '').replace(',', '.');
   s = s.replace(/[^0-9.]/g, '');
   const n = parseFloat(s);
   return isFinite(n) ? (neg ? -n : n) : 0;

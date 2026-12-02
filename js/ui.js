@@ -99,8 +99,11 @@ function passwordDialog(title, opts) {
 }
 
 /* ---- フォーム部品 ---- */
+/* 入力欄1つなら <label>（文字をタップで入力欄へ）。ボタンの並び（pickGrid・seg）などは <div>。
+   <label> の中に複数のボタンがあると、iPhone の Safari でタップが先頭のボタン（例: JPY）に回される恐れがあるため */
 function field(label, control, hint) {
-  return h('label', { class: 'field' }, h('span', { class: 'field-label', text: label }), control, hint ? h('span', { class: 'field-hint', text: hint }) : null);
+  const single = control && /^(INPUT|SELECT|TEXTAREA)$/.test(control.tagName || '');
+  return h(single ? 'label' : 'div', { class: 'field' }, h('span', { class: 'field-label', text: label }), control, hint ? h('span', { class: 'field-hint', text: hint }) : null);
 }
 function inp(id, type, value, attrs) {
   const base = { id, type: type || 'text', class: 'inp', value: value == null ? '' : value, autocomplete: 'off' };
@@ -120,8 +123,10 @@ function sel(id, options, value, attrs) {
 function seg(id, options, value, onChange) {
   const el = h('div', { class: 'seg', id, role: 'radiogroup' });
   el.value = value;
-  const draw = () => { clear(el); for (const [v, l] of options) el.appendChild(h('button', { type: 'button', role: 'radio', 'aria-checked': String(v === el.value), class: v === el.value ? 'on' : '', text: l, onclick: () => { el.value = v; draw(); if (onChange) onChange(v); } })); };
-  draw(); el.set = v => { el.value = v; draw(); };
+  // タップしたボタンは作り直さず、選択の表示だけを切り替える（iPhone でタップ中のボタンが消えると操作が効かないことがあるため）
+  const mark = () => { for (const b of el.children) { const on = b.dataset.v === String(el.value); b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); } };
+  for (const [v, l] of options) el.appendChild(h('button', { type: 'button', role: 'radio', 'data-v': v, text: l, onclick: () => { el.value = v; mark(); if (onChange) onChange(v); } }));
+  mark(); el.set = v => { el.value = v; mark(); };
   return el;
 }
 /* タップ選択式のボタングリッド（プルダウンの代替）。よく使う項目を優先表示し、残りは「その他」展開で選べる。
@@ -141,8 +146,10 @@ function pickGrid(id, options, value, opts) {
   const el = h('div', { class: 'pick-grid', id, role: 'radiogroup' });
   el.value = value == null ? '' : value;
   let expanded = !!(el.value && rest.some(o => o[0] === el.value));
-  const mk = ([v, l]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(v === el.value),
-    class: 'pick-btn' + (v === el.value ? ' on' : ''), onclick: () => { el.value = v; draw(); if (opts.onChange) opts.onChange(v); } }, l);
+  // タップしたボタンは作り直さず、選択の表示だけを切り替える（iPhone でタップ中のボタンが消えると操作が効かないことがあるため）
+  const mark = () => { for (const b of el.querySelectorAll('.pick-btn[data-v]')) { const on = b.dataset.v === String(el.value); b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); } };
+  const mk = ([v, l]) => h('button', { type: 'button', role: 'radio', 'data-v': v, 'aria-checked': String(v === el.value),
+    class: 'pick-btn' + (v === el.value ? ' on' : ''), onclick: () => { el.value = v; mark(); if (opts.onChange) opts.onChange(v); } }, l);
   function draw() {
     clear(el);
     if (opts.noneLabel) el.appendChild(mk(['', opts.noneLabel]));
