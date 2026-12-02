@@ -68,7 +68,8 @@
 - 無駄な整形変更をしない。コメントは「なぜ」が非自明な場合のみ
 - `main` への push は即本番反映（＝ユーザーのiPhoneに配信）。**force push 禁止**
 - 機能開発はブランチで行い、テスト後に main へ反映するのが望ましい
-- コミット作成者に会社のメールアドレスを使わない（`git config user.email` を個人用 or GitHub の noreply アドレスに設定）
+- コミット作成者には GitHub の noreply アドレスを使う: `git config user.name kanoarisa0-ctrl` / `git config user.email 363140584+kanoarisa0-ctrl@users.noreply.github.com`（会社のメールアドレスは使用禁止）
+- **force push・Git履歴の書き換えはユーザーの明示的な承認なしに実行しない**（会社アドレスの履歴削除手順は GIT_HISTORY_CLEANUP.md）
 
 ## セキュリティ・プライバシー
 
@@ -92,7 +93,6 @@
 - iPhone 実機（WebKit）での動作は未確認の項目が多い（特にオフライン撮影）。クラウド環境では Chromium でしか検証できない
 - Supabase 同期は実プロジェクトで未検証、画像同期は未接続
 - 中国語OCRは未対応、傾き補正・切り抜きは未実装
-- `test/unit.js` には実物レシートのOCR結果を模した文字列が含まれる（TODO.md 参照）
 
 ## ファイル構成の要点
 
