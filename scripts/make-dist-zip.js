@@ -8,7 +8,7 @@ const OUT = process.argv[2] || path.join(path.dirname(ROOT), 'keihi-app-dist.zip
 const INCLUDE = [
   'index.html', 'manifest.json', 'service-worker.js',
   'js', 'vendor', 'icons', '.github',
-  'package.json', 'README.md', 'SETUP_GUIDE.md', '.env.example', '.gitignore',
+  'package.json', 'README.md', 'DEPLOYMENT_GUIDE.md', '.env.example', '.gitignore',
   'test/unit.js', 'test/real-server.js', 'test/real-e2e.js',
 ];
 

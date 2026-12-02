@@ -1,6 +1,7 @@
 # 開発ガイド: MY FINANCE（旧称: アスリート収支ノート / リポジトリ名 keihi-app）
 
-> 新しい Claude Code セッションは、まずこのファイル → MASTER_BRIEF.md → DEVELOPMENT_STATUS.md → TODO.md の順に読むこと。
+> 新しいセッション（別アカウント・別のAIを含む）は、まずこのファイル → **HANDOFF.md**（現状・未完了・不具合・次の作業）→ MASTER_BRIEF.md（**L節＝確定仕様の総覧**、K節）→ TODO.md → CHANGELOG.md（過去の不具合。元に戻さない）→ DATA_SCHEMA.md の順に読むこと。
+> **最新の開発ブランチは `feature/update-management`（v2.4.0・未公開）。`main` は本番（v2.2.0）**。公開後は HANDOFF.md 0章を更新する。
 
 ## アプリの目的
 
@@ -80,7 +81,7 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト（v2.4.0、すべて実ブラウザ Chromium・模擬なし）: `npm test` ＝ 単体43件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）。中継サーバーは `npm run test:worker`（16件）
+- テスト（v2.4.0、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体44件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 6×2（`touch-e2e`、WebKit と Chromium）**。中継サーバーは `npm run test:worker`（16件）
   - `ai-e2e.js` は `worker/node_modules`（`@anthropic-ai/sdk`）が必要: 初回は `npm run test:worker` か `cd worker && npm install`
   - 並行してテストする場合はポートを変える: `E2E_PORT=8866 AI_E2E_PORT=8868 UX_E2E_PORT=8870 PERF_E2E_PORT=8880 SYNC_E2E_PORT=8883 SYNC_E2E_SB_PORT=8884 npm test`
   - `npm test` は最初に失敗したテストファイルで止まる（後のファイルは実行されない）点に注意
@@ -106,7 +107,7 @@
 ## 開発ルール
 
 - 作業前に `git status` と `git log` で状態を確認
-- 変更後は必ず `npm test`（全9ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
+- 変更後は必ず `npm test`（全10ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
 - コミット前に `node --check js/*.js` で構文確認（1行の文の途中に `//` コメントを入れると以降が無効になり、アプリが起動しなくなった事例あり）
 - 新機能・修正には対応するテストを追加
 - **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、「新しいバージョンがあります」バナーを表示（本人のタップで切替、次回起動時は自動）。**手動でキャッシュ名を上げる必要はない**
@@ -121,8 +122,18 @@
 - コミット作成者には GitHub の noreply アドレスを使う: `git config user.name kanoarisa0-ctrl` / `git config user.email 363140584+kanoarisa0-ctrl@users.noreply.github.com`（会社のメールアドレスは使用禁止）
 - **force push・Git履歴の書き換えはユーザーの明示的な承認なしに実行しない**。**過去の履歴は現時点では書き換えず維持する**（会社アドレスの履歴削除手順は将来用として GIT_HISTORY_CLEANUP.md に保管）
 - **会社アカウントに依存しない**（会社の GitHub・Claude・メール・クラウドサービスを使わない）
-- 機能の状態は **「実装済み」「テスト済み（自動テスト）」「実機確認済み／実機未確認」** を区別して DEVELOPMENT_STATUS.md に記録する
-- **引き継ぎ資料を常に最新に保つ**：作業の区切りごとに DEVELOPMENT_STATUS.md と TODO.md を更新し、仕様の追加・変更は MASTER_BRIEF.md に追記する
+- 機能の状態は **「実装済み」「テスト済み（自動テスト）」「実機確認済み／実機未確認」** を区別して HANDOFF.md に記録する（未実装を実装済みと混同しない）
+- **資料更新のルール（必須・2026-12-02 ユーザー指示）**：修正・機能追加・仕様変更のたびに、同じコミット（または同じ作業の区切り）で関連資料を更新して GitHub に push する。このルール自体も維持する
+  | 変更の種類 | 必ず更新する資料 |
+  |---|---|
+  | すべての変更 | HANDOFF.md（状況・未完了・不具合）、CHANGELOG.md（版ごとの変更。不具合の修正は「過去の不具合」表にも、再発防止のテスト名と一緒に） |
+  | 仕様の追加・変更 | MASTER_BRIEF.md（L節の該当分野と、指示の原文要旨を K 節に追記） |
+  | データ構造・保存方法・同期 | DATA_SCHEMA.md（＋移行とテスト）、BACKUP_GUIDE.md（復元への影響）、SECURITY.md（外部送信が増える場合） |
+  | 公開環境・PWA・デプロイ・外部サービス | DEPLOYMENT_GUIDE.md、.env.example（名前のみ） |
+  | 操作の変更 | USER_GUIDE.md |
+  | テストの追加・変更 | TEST_GUIDE.md |
+  | ユーザーの操作が必要になったこと | TODO.md と HANDOFF.md 7章 |
+- GitHub に push できなかった場合は「保存済み」と報告しない（原因と必要な対応を報告する）。最新の状態がローカルや一時セッションにしか無い状態で作業を終えない
 
 ## セキュリティ・プライバシー
 
@@ -143,7 +154,7 @@
 7. ユーザーに確認せずに仕様を変更・追加する
 
 ### ⚠️ 注意点
-- iPhone 実機（WebKit）での動作は未確認の項目が多い（特にオフライン撮影・パスキー・共有シート）。クラウド環境では Chromium でしか検証できない
+- iPhone 実機（WebKit）での動作は未確認の項目が多い（特にオフライン撮影・パスキー・共有シート）。クラウド環境では `npx playwright install webkit` で WebKit（Safari のエンジン）を入れてタッチ操作を再現できる（ネットワーク許可 `cdn.playwright.dev` が必要な場合あり）。UI を変えたら touch-e2e を WebKit で通す
 - **iPhone/Mac 同期は `js/cloud.js`（CloudSync）**（2026-12-02 作り直し。旧 `sync.js`/`auth.js` は削除）。Supabase を fetch で直接呼ぶ（CDN 不要）。未設定なら一切通信しない。端末での保存は `Store.onWrite` → 送信待ち（IndexedDB `syncQueue`、キー `種類:ID`）→ RPC `sync_push`（base rev 付きの条件付き書き込み）。受信は `Store.applyRemote`（`updated` を変えず送信待ちにも入れない）。各データの `_sync: {r: 最後に受け取った rev, u: ユーザーID}`、領収書の `cloud: {path,size,at}` は同期用。競合は新しい `updated` を残し、もう一方を misc `_t:'conflict'`（ID 接頭辞 `syncconflict_`、この端末だけ）に保存。サーバー側は `docs/supabase/schema.sql`、手順は `docs/supabase/SETUP.md`
 - 保存の安全策（v2.3.0〜）: 設定は書き込みのたびに `st.settings` を更新／`navigator.storage.persist()` を要求／起動は端末データ優先（認証・通信を待たない）／IndexedDB の接続切れは自動で開き直す／重要な書き込みは `Store.written(id)` で完了確認
 - 中国語OCRは未対応、傾き補正・切り抜きは未実装
@@ -179,6 +190,8 @@ keihi-app/
 ## UI部品メモ
 - `h()` でDOM生成、`Sheet.open()` でモーダル
 - `pickGrid(id, options, value, opts)`（js/ui.js）: ボタン格子で選択。頻出順表示、残りは「その他」、選択中は濃紺。新しい選択UIはこれを使う
+- **ボタンの並び（pickGrid・seg・複数のボタン）を `<label>` の中に入れない**（iPhone の Safari でタップが先頭のボタンに回され、JPY 以外の通貨が選べない不具合の原因と推定・2026-12-02）。`field(label, control)` は control が入力欄1つのときだけ `<label>`、それ以外は `<div>` を作る。選択ボタンのクリック処理でボタン自体を作り直さない（表示の切替だけ）。test/touch-e2e.js の T1 が全画面で検査
+- 金額の読み取りは `num()`（js/core.js）。欧州式の小数（`28,50`）に対応済み。独自の parseFloat を書かない
 
 ## OCR の流れ
 画像を IndexedDB に保存（ここで「失われない」が確定）→ 端末内OCR（無加工＋コントラスト補正の二重読取り・採点）または有効時のみ OCR.space → チェーン名正規化・履歴照合 → 日付・支払方法の安全チェック → 「要確認」付きでフォームに表示
@@ -188,4 +201,4 @@ keihi-app/
 - 合成画像には日付を埋め込む／重複確認ダイアログに応答が必要
 
 ---
-**最終更新**: 2026年12月2日（v2.4.0：同期・分割バックアップ・やること・カード照合・精算書・性能改善を統合）
+**最終更新**: 2026年12月2日（v2.4.0 開発中。iPhone の選択ボタン修正・引き継ぎ資料一式を整備）

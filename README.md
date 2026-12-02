@@ -3,6 +3,9 @@
 個人の経費・収入・確定申告・遠征費などを管理する、ブラウザだけで完結する財務管理アプリです。
 **外部サービス・アカウント登録は一切不要**。Safari で URL を開いてホーム画面に追加するだけで使い始められます。
 
+> **開発者へ**: 現状と次の作業は [HANDOFF.md](HANDOFF.md)、ルールは [CLAUDE.md](CLAUDE.md)。最新の開発ブランチは `feature/update-management`（`main` は本番＝v2.2.0）。
+> 資料: [USER_GUIDE](USER_GUIDE.md)（使い方）／[DATA_SCHEMA](DATA_SCHEMA.md)／[BACKUP_GUIDE](BACKUP_GUIDE.md)／[TEST_GUIDE](TEST_GUIDE.md)／[DEPLOYMENT_GUIDE](DEPLOYMENT_GUIDE.md)／[SECURITY](SECURITY.md)／[CHANGELOG](CHANGELOG.md)
+
 
 ## ホーム画面のアイコンを「MY FINANCE」に変える手順（データを失わない方法）
 
@@ -82,7 +85,7 @@ snaps       { keyPath: 'id' }   … 端末内の自動スナップショット�
 syncQueue   { autoIncrement }   … 同期（cloud.js）の送信待ち。キーは「種類:ID」（任意機能）
 ```
 
-削除は `del` に日時を入れる論理削除（ごみ箱から復元可能）。
+削除は `del` に日時を入れる論理削除（ごみ箱から復元可能）。各項目の定義・関係・スキーマ変更のルールは [DATA_SCHEMA.md](DATA_SCHEMA.md)。
 
 ## 開発・テスト
 
@@ -163,8 +166,11 @@ git push origin main
   すべて1つのファイルにまとめ、パスワードで暗号化（AES-GCM + PBKDF2）して保存できます。他の端末・
   他のブラウザでそのまま復元可能です。
 - **JSONバックアップ**: 画像を含まない軽量なバックアップ（取引・設定のみ）。
+- データが多いと複数ファイルに分割されます。手順・機種変更・復元は [BACKUP_GUIDE.md](BACKUP_GUIDE.md)。
 
 ## セキュリティ
+
+方針の全体は [SECURITY.md](SECURITY.md)。
 
 - 秘密鍵・個人情報はコード・リポジトリ内に一切含まれていません。
 - Supabaseを使う場合のURL・匿名キーはこの端末の `localStorage` にのみ保存されます。
@@ -210,7 +216,7 @@ keihi-app/
 ├─ worker/             AI読み取り用の中継サーバー（Cloudflare Workers。APIキーはここにだけ保存。公開対象外）
 ├─ scripts/            配布ZIP作成スクリプト
 ├─ .github/workflows/  GitHub Pages 自動デプロイ
-└─ CLAUDE.md / MASTER_BRIEF.md / DEVELOPMENT_STATUS.md / TODO.md / HANDOFF_REPORT.md  引き継ぎ資料
+└─ CLAUDE.md / HANDOFF.md / MASTER_BRIEF.md / TODO.md / CHANGELOG.md ほか  引き継ぎ資料（一覧は HANDOFF.md 1章）
 ```
 
 公開されるのは `index.html manifest.json service-worker.js js/ vendor/` のみ（deploy.yml 参照）。資料・テストは公開サイトには含まれない。
@@ -226,12 +232,12 @@ keihi-app/
 1. **GitHub 連携**: claude.ai の個人アカウントで GitHub を接続し（https://claude.ai/connect-github）、
    Claude GitHub App をリポジトリ `kanoarisa0-ctrl/keihi-app` にインストールする（push に必要）
 2. **新しいセッションを開始**: Claude Code（Web/アプリ）で、リポジトリ `kanoarisa0-ctrl/keihi-app` を選んで開始
-3. **最初の指示**: HANDOFF_REPORT.md「新しい Claude Code に最初に入力する指示文」をそのまま入力
-4. Claude は `CLAUDE.md → MASTER_BRIEF.md → DEVELOPMENT_STATUS.md → TODO.md` を読み、`npm install && npm test` で状態を確認してから作業する
-5. 未マージの引き継ぎブランチ（`handoff/2026-12-02-docs` など）が残っていれば、内容を確認して main に反映する
+3. **最初の指示**: HANDOFF.md 9章「コピペ用の引き継ぎ指示文」をそのまま入力
+4. Claude は `CLAUDE.md → HANDOFF.md → MASTER_BRIEF.md → TODO.md` を読み、`npm install && npm test` で状態を確認してから作業する
+5. 開発は最新の開発ブランチ（2026-12-02 時点 `feature/update-management`。HANDOFF.md 0章）から行う。`main` は本番
 
 アプリ利用者側（iPhone）は何もする必要はない。Claude のアカウントを切り替えてもアプリ・URL・データには影響しない。
 
 ## バージョン
 
-- アプリバージョン: 2.3.0 / データ形式: v1 / IndexedDB version 3
+- アプリバージョン: 2.4.0（開発ブランチ・未公開。本番 `main` は 2.2.0）/ データ形式: v1 / IndexedDB version 3。変更履歴は [CHANGELOG.md](CHANGELOG.md)

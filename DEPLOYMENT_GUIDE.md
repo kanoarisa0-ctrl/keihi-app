@@ -1,182 +1,90 @@
-# アスリート収支ノート v2.0 セットアップガイド
+# 公開・更新・復旧ガイド（DEPLOYMENT_GUIDE）
 
-**初回セットアップ手順（iPhone で実施可能）**
-
-> ⚠️ 2026-12-02 追記：このガイドは **最初の公開時の手順** で、すでに完了しています（公開URL: `https://kanoarisa0-ctrl.github.io/keihi-app/`）。
-> 現在のアプリを使い続ける場合、ステップ1〜4を **やり直さないでください**（別URLになると既存データが見えなくなります）。
-> また「Supabase セットアップ」の `.env.local` / `VITE_*` 変数は現在のアプリでは使われていません。Supabase を使う場合はアプリの「メニュー → 複数端末での同期」から入力します。
+MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホーム画面アプリ）へ更新が届く仕組み、問題が起きたときの戻し方をまとめます。
+（旧 SETUP_GUIDE.md の内容をこのファイルに統合しました。初期構築手順は現在は不要です）
 
 ---
 
-## ステップ 1: GitHub リポジトリ作成（5分）
+## 1. 公開の構成（変更禁止の項目あり）
 
-### iPhone Safari で実施:
+| 項目 | 値 | 変更 |
+|---|---|---|
+| 公開URL | `https://kanoarisa0-ctrl.github.io/keihi-app/` | **禁止**（変えると別のアプリ扱いになり、ホーム画面のアプリから既存データが見えなくなる） |
+| リポジトリ | GitHub `kanoarisa0-ctrl/keihi-app`（公開リポジトリ） | 名前・所有者の変更**禁止** |
+| 公開方法 | GitHub Pages（Settings → Pages → Source: **GitHub Actions**） | 変更禁止 |
+| 自動公開 | `.github/workflows/deploy.yml`：`main` に push すると公開 | — |
+| 公開されるファイル | `index.html` `manifest.json` `service-worker.js` `js/` `vendor/` `icons/` のみ（資料・テスト・`worker/` は公開されない） | — |
+| PWA | `manifest.json` の `start_url: "./"`・`scope: "./"`、`id` は無し、アイコン `icons/` | `start_url`・`scope`・アイコンの変更、`id` の追加は**禁止**（ホーム画面のアプリを作り直す必要が出る） |
+| データ | 利用者の端末の IndexedDB `keihi-app`（version 3）と localStorage | DB名の変更・version を下げる・ストア削除は**禁止**（DATA_SCHEMA.md） |
 
-1. [github.com](https://github.com) を開く
-2. 右上 `+` をタップ → "New repository"
-3. 以下を入力:
-   - **Repository name**: `keihi-app`
-   - **Description**: "Personal Finance Management App"
-   - **Visibility**: Public（✓ チェック）
-   - **Initialize this repository with**: "Add a README file"（✓ チェック）
-4. 下の "Create repository" をタップ
+**`main` への push ＝ 即本番（ユーザーの iPhone に配信）**。開発はブランチで行い、テスト全件合格・ユーザーの暗号化バックアップ確認の後に `main` へ反映します。
 
-**完了**: リポジトリが作成されます
+## 2. 公開の手順（毎回）
 
-→ URL: `https://github.com/YOUR_USERNAME/keihi-app`
-
----
-
-## ステップ 2: アプリケーションコードをアップロード
-
-### PC/Mac で実施（必須）:
-
-以下のコマンドを実行してください:
-
-```bash
-# 1. ローカルでリポジトリをセットアップ
-cd /home/user/keihi-app-v2
-git remote set-url origin https://github.com/YOUR_USERNAME/keihi-app.git
-git branch -M main
-git push -u origin main
-```
-
-**完了後**: GitHub ページに最新コードが表示されます
-
----
-
-## ステップ 3: GitHub Pages を有効化（3分）
-
-このリポジトリには `.github/workflows/deploy.yml`（GitHub Actions によるビルド・公開）が
-あらかじめ含まれています。**「Deploy from a branch」ではなく「GitHub Actions」を選んでください。**
-
-### iPhone Safari で実施:
-
-1. GitHub リポジトリを開く（`https://github.com/YOUR_USERNAME/keihi-app`）
-2. **Settings** タブをタップ
-3. 左メニュー "Pages" をタップ
-4. **Build and deployment**:
-   - Source: **`GitHub Actions`** を選択（「Deploy from a branch」は選ばない）
-5. `main` ブランチに push 済みであれば、Actions タブで自動的にワークフローが実行されます
-
-**完了後**（数分待機後）:
-- ページが表示されます: `https://YOUR_USERNAME.github.io/keihi-app/`
-- リポジトリの "Actions" タブで緑のチェックマーク ✓ が表示されたら準備完了
-
----
-
-## ステップ 4: アプリをiPhoneにインストール
-
-### iPhone Safari で実施:
-
-1. `https://YOUR_USERNAME.github.io/keihi-app` にアクセス
-2. 下部メニュー → 共有（↑ 矢印アイコン）
-3. "ホーム画面に追加"
-4. アプリ名: "収支ノート"（デフォルト）→ "追加"
-
-**完了**: ホーム画面に「収支ノート」アイコンが追加されます
-
----
-
-## ステップ 5: 機内モードでテスト（確認のみ）
-
-### iPhone で実施:
-
-1. ホーム画面から "収支ノート" をタップ
-2. 設定 → 機内モードを ON
-3. 再度アプリを開く → **起動することを確認**
-4. 領収書を撮影してみる（ファイルが保存されることを確認）
-
----
-
-## ステップ 6: Mac でも同じURLでアクセス
-
-1. Mac の Safari / Chrome で `https://YOUR_USERNAME.github.io/keihi-app` を開く
-2. ブックマークに追加（オプション）
-3. ホーム画面に追加する場合（Safari on Mac）:
-   - Cmd+Shift+D でホーム画面に追加
-
----
-
-## Supabase セットアップ（クラウド同期が必要な場合のみ）
-
-複数デバイス間でデータを同期したい場合のみ実施してください。ローカルのみの利用なら不要です。
-
-### 後日、以下を実施:
-
-1. [supabase.com](https://supabase.com) にアクセス
-2. 個人アカウント作成
-3. 新規プロジェクト作成:
-   - Organization: 新規作成
-   - Project name: `keihi-app`
-   - Password: 任意の強力なパスワード
-   - Region: `Tokyo`
-4. プロジェクト作成完了後、Settings → API → Keys をコピー:
-   - Project URL
-   - Anon public key
-5. `.env.local` ファイルを作成:
+1. 開発ブランチで変更 → `node --check js/*.js` → `npm test`（全ファイル合格）。`worker/` を変えたら `npm run test:worker`
+2. 版数を上げる（機能追加時）：`js/core.js` の `APP_VERSION`、`service-worker.js` の `APP_VERSION`、`package.json` の `version` を**同じ値**に（単体テストで検査）
+3. CHANGELOG.md・HANDOFF.md ほか関連資料を更新
+4. **ユーザーに暗号化バックアップの作成を依頼し、完了の連絡を受ける**（USER_GUIDE.md / BACKUP_GUIDE.md）
+5. `main` に反映（fast-forward またはマージコミット。**force push 禁止**）
+   ```bash
+   git checkout main && git pull
+   git merge --no-ff feature/xxxx      # またはプルリクエストでマージ
+   git push origin main
    ```
-   VITE_SUPABASE_URL=https://your-project.supabase.co
-   VITE_SUPABASE_ANON_KEY=your-anon-public-key
+6. GitHub の Actions タブで「Deploy to GitHub Pages」が成功したことを確認
+7. 公開URLを開き、起動と版数（メニュー → 設定 →「このアプリについて」）を確認
+8. 公開した版にタグを付ける：`git tag v2.4.0 && git push origin v2.4.0`（戻すときの目印）
+
+## 3. 利用者の端末への更新の届き方（PWA）
+
+- `service-worker.js` がアプリの全ファイルをキャッシュし、オフラインでも起動する
+- 公開時に GitHub Actions がアプリ本体の内容ハッシュを `service-worker.js` の `BUILD_ID` に埋め込む（`const BUILD_ID = 'dev';` の行の形を変えないこと）
+- アプリのファイルが変わると、次にアプリを開いたときに新しい Service Worker が届き、画面に「新しいバージョンがあります」→「今すぐ更新」。本人がタップすると切り替わる（次回起動時は自動）
+- **手動でキャッシュ名を上げる必要はない**。資料だけの変更では BUILD_ID は変わらない
+- Service Worker が消すのはこのアプリのキャッシュ（`keihi-app-*` / `keihi-vendor-*` / `keihi-dynamic-*` と旧 `v*:static`）だけ。**IndexedDB・localStorage には触れない**（データは更新で消えない）
+- `vendor/` のライブラリは不変扱い（中身を変えるときはファイル名を変える）。`js/`・`vendor/` にファイルを追加したら `service-worker.js` の APP_ASSETS / VENDOR_ASSETS に追加（漏れは単体テストで検出）
+- **PWA の再インストールは不要**（URL・manifest の start_url/scope/アイコンを変えない限り）
+
+## 4. 不具合が出たときの戻し方（復旧）
+
+データは端末にあるため、アプリのコードを戻してもデータは消えません（ただし新しい版でデータ形式を変えた場合は、古い版が新しい項目を無視するだけで読めることを事前に確認しておく。DATA_SCHEMA.md「スキーマ変更のルール」）。
+
+1. 直前の正常な版を確認：`git log --oneline origin/main` またはタグ（`git tag`）
+2. **履歴を書き換えずに戻す**（force push は禁止）：
+   ```bash
+   git checkout main && git pull
+   git revert --no-edit <問題のコミット>     # マージコミットなら: git revert -m 1 <マージコミット>
+   git push origin main
    ```
-6. ローカルでテスト、コミット、GitHub に push
+3. Actions の成功を確認 → 利用者の端末に「新しいバージョンがあります」が出る → 更新
+4. 端末側で画面が開かない場合：ホーム画面のアプリを**削除しない**。Safari で公開URLを開き直す／しばらく待って再度開く。データが見えない場合は BACKUP_GUIDE.md の復元手順へ
+5. 原因・対処を CHANGELOG.md と HANDOFF.md「既知の不具合」に記録
 
----
+GitHub Actions が使えない場合の一時対応：リポジトリの Settings → Pages の設定は変えずに、Actions の「Re-run」または `workflow_dispatch`（Actions タブの「Run workflow」）で再実行。
 
-## トラブルシューティング
+## 5. 開発環境
 
-### Q: "GitHub Pages が見つかりません" エラー
+- 必要なもの：Node.js（18 以上）、Git。ビルド工程は無い（HTML/CSS/JS をそのまま公開）
+- 起動（ローカル確認）：`node test/real-server.js 8080 /keihi-app` → `http://localhost:8080/keihi-app/`
+- テスト：`npm install`（Playwright）→ `npm test`。詳細は TEST_GUIDE.md
+- iPhone の Safari に近い確認：`npx playwright install webkit`（WebKit。クラウド環境ではネットワーク許可が必要な場合あり）
+- 本番と別の確認用環境（プレビュー）：本番以外のアドレスで開くと自動的に「プレビュー版」になり、保存場所が本番と別（保存できない環境ではメモリ）。サンプルデータを入れられる（`js/preview.js`）。本番データには一切影響しない
 
-**A**: Settings → Pages を確認
-- ✓ Build and deployment の Source が **"GitHub Actions"** になっているか（"Deploy from a branch" ではない）
-- ✓ Actions タブで最新のデプロイが成功（緑のチェック）しているか
-- **5分待ってから** リロード
+## 6. 任意の外部サービス（未設定でもアプリは動く）
 
-### Q: アプリが "このサイトは表示できません" と出る
+| サービス | 用途 | 設定場所 | 手順 | 費用 |
+|---|---|---|---|---|
+| Supabase | iPhone と Mac の同期（画像・PDF含む） | アプリの設定画面（URL・公開キーを端末に保存） | `docs/supabase/SETUP.md` | 無料プラン |
+| Cloudflare Workers | Claude API の中継サーバー（APIキーはここだけに保存） | `worker/`（`wrangler secret`） | `worker/README.md` | 無料プラン |
+| Anthropic（Claude API） | 領収書のAI読み取り | Cloudflare の暗号化シークレット | `worker/README.md` | 1枚 約0.1〜0.2円、月上限1ドル（上位プランのAPIクレジット利用可） |
+| OCR.space | 予備の読み取り（任意） | アプリの設定画面 | — | 無料枠 |
+| frankfurter.app | 為替レート（キー不要） | 不要 | — | 無料 |
 
-**A**: URL を確認
-- ✓ `https://YOUR_USERNAME.github.io/keihi-app/`（最後に `/`）
-- ✓ GitHub ユーザー名は小文字か
+環境変数・秘密情報の一覧は `.env.example`。**秘密情報をリポジトリ・資料に書かない**（SECURITY.md）。
 
-### Q: ホーム画面に追加できない
+## 7. アカウント・権限の分離
 
-**A**: Safari でのみ対応
-- Chrome では追加できません
-- Safari でアクセス → 共有 → ホーム画面に追加
-
-### Q: データが保存されない
-
-**A**: ブラウザのプライベートモードを確認
-- プライベートモードでは IndexedDB が使えません
-- 通常のモードで開いてください
-
----
-
-## 次のステップ
-
-✅ **完了**:
-- アプリは起動・利用可能
-- オフラインで動作
-- 領収書撮影・登録可能
-- Excel インポート・エクスポート可能
-
-📌 **今後のアップデート**:
-- 修正・新機能追加時は、ここからお知らせします
-- アプリの再読み込みで自動に最新版に更新されます
-
----
-
-## よくある質問
-
-**Q: 2026年の Excel データはどうやって読み込む？**
-A: メニュー → インポート → ファイル選択 → 列の対応 → プレビュー → 取り込み
-
-**Q: バックアップはどうやってする？**
-A: メニュー → 出力・バックアップ → "全データをバックアップ" で JSON ダウンロード
-
-**Q: Supabase 同期はいつ設定すればいい？**
-A: ローカルで十分なら不要。複数デバイスで同期したい時に設定。
-
----
-
-**サポート**: README.md / README内のトラブルシューティングセクションを参照してください。
+- GitHub・Cloudflare・Anthropic・Supabase はすべて**個人アカウント**で作成・所有する（会社のアカウント・メールは使わない）
+- 開発用の Claude（個人・会社どちらでも）には **GitHub リポジトリへのアクセスだけ**を渡す。利用者の実データ・領収書画像・APIキーは渡さない（コードと資料・テスト用のダミーデータだけで修正できる構成）
+- コミットの作成者は `kanoarisa0-ctrl` / `363140584+kanoarisa0-ctrl@users.noreply.github.com`（会社のメールアドレス禁止）
+- 会社の Claude アカウントから開発する場合も、push 権限は個人の GitHub 側で付与・取り消しする（HANDOFF.md「アカウント切り替えの手順」）
