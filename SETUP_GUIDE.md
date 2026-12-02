@@ -2,6 +2,10 @@
 
 **初回セットアップ手順（iPhone で実施可能）**
 
+> ⚠️ 2026-12-02 追記：このガイドは **最初の公開時の手順** で、すでに完了しています（公開URL: `https://kanoarisa0-ctrl.github.io/keihi-app/`）。
+> 現在のアプリを使い続ける場合、ステップ1〜4を **やり直さないでください**（別URLになると既存データが見えなくなります）。
+> また「Supabase セットアップ」の `.env.local` / `VITE_*` 変数は現在のアプリでは使われていません。Supabase を使う場合はアプリの「メニュー → 複数端末での同期」から入力します。
+
 ---
 
 ## ステップ 1: GitHub リポジトリ作成（5分）
@@ -124,9 +128,8 @@ git push -u origin main
 ### Q: "GitHub Pages が見つかりません" エラー
 
 **A**: Settings → Pages を確認
-- ✓ Build and deployment が "Deploy from a branch" になっているか
-- ✓ Branch が `main` になっているか
-- ✓ Folder が `/` になっているか
+- ✓ Build and deployment の Source が **"GitHub Actions"** になっているか（"Deploy from a branch" ではない）
+- ✓ Actions タブで最新のデプロイが成功（緑のチェック）しているか
 - **5分待ってから** リロード
 
 ### Q: アプリが "このサイトは表示できません" と出る

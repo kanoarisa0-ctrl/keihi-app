@@ -1,197 +1,129 @@
 # 開発ガイド: アスリート収支ノート（keihi-app）
 
+> 新しい Claude Code セッションは、まずこのファイル → MASTER_BRIEF.md → DEVELOPMENT_STATUS.md → TODO.md の順に読むこと。
+
 ## アプリの目的
 
-**オフラインファースト PWA による個人財務管理**
+**アスリート本人の事務作業（領収書管理・経費精算・収支管理）にかかる時間を大幅に削減する、毎日使える実用アプリ。**
+見た目より「安定して毎日使えること」を重視する。
 
-- 経費管理・精算・確定申告対応・遠征管理・応援チケット管理を1つのアプリで
-- 外部サービス・クラウド登録不要（Supabase 同期は任意）
-- 領収書撮影 → OCR自動読取 → 経費登録がほぼ完了する「ほぼ自動化」が最優先
-- iPhone Safari でホーム画面に追加して、オフラインでも完全に動作
+- オフラインファースト PWA（iPhone Safari でホーム画面に追加して使用中）
+- 経費管理・精算・確定申告用データ・遠征/プロジェクト管理・応援チケット管理を1つのアプリで
+- 外部サービス登録不要（Supabase 同期・OCR.space は任意）
+- 公開URL（変更禁止）: `https://kanoarisa0-ctrl.github.io/keihi-app/`
 
-## 重要な優先順位（開発時に常に意識）
+## ユーザーの要望・優先順位（開発判断に迷ったらこれに従う）
 
 > **「アプリを多機能にすることより、領収書を撮影して保存するだけで経費登録がほぼ完了することを最優先にしてください。」**
 
-開発判断に迷ったときは、この優先順位に従う：
+1. **既存データを絶対に失わない・必ず動作する・画像が失われない**
+2. **ほぼ自動で完了する**（OCR精度、自動補完、スマートな既定値）
+3. **スマホで簡単**（縦スクロール＋タップで完結、大きいボタン、ドロップダウンよりボタン選択）
+4. 多機能より、使いやすさ・精度・確実性
 
-1. **必ず動作する・画像が失われない** ← 安全性が最優先
-2. **ほぼ自動で完了する** ← OCR精度、自動補完、スマートなデフォルト値
-3. **スマートフォンでの操作が簡単** ← UIは画面を縦スクロールして完結、ボタンは大きく
-4. 多機能よりも、使いやすさ・精度・確実性
+### 移行時（2026-12-02）にユーザーから明示された開発ルール
+- **ゼロから作り直さない**／これまでの指示・仕様を引き継ぐ
+- **実装済みの機能を不用意に変更しない**
+- **既存データを消失させない**
+- 現在の GitHub リポジトリ・公開URL・PWA を継続利用する
+- 「実装済み」と記載された機能も、実際のコードと動作を確認してから扱う
+- **不明点を勝手に推測して仕様変更しない** → 不明な点はユーザーに質問する
 
-## 技術構成と重要な制約
+## 技術構成
 
-### フレームワークの不使用
-- 純粋な HTML/CSS/JavaScript のみ
-- React・Vue・TypeScript 等は使用しない
-- 理由：外部依存ゼロ、GitHubPages（静的）で動作、カスタマイズの自由度
+- 純粋な HTML/CSS/JavaScript（React・Vue・TypeScript・jQuery・ビルド工程なし）
+- ホスティング: GitHub Pages（GitHub Actions `.github/workflows/deploy.yml` で `main` push 時に自動デプロイ）
+- 保存先: IndexedDB（DB名 `keihi-app`, version 3）＋一部設定は localStorage
+- オフライン: Service Worker（`service-worker.js`）が全ファイル・OCR言語データをキャッシュ
+- OCR: Tesseract.js（WASM・端末内、日本語/英語）＋ 任意の OCR.space（オプトイン）
+- 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
+- 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
+- 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
+- テスト: `test/unit.js`（20件）＋ `test/real-e2e.js`（Playwright/Chromium、19件）
 
-### データ保存
-- **唯一の保存先は IndexedDB** （ブラウザのローカル永続化）
-- Supabase 同期は「追加機能」であり、設定しなくても・失敗しても問題なし
-- 重要：削除は論理削除（`del` フィールドに日時）→ ごみ箱から復元可能
+## データ管理方法（最重要）
 
-### オフライン対応
-- Service Worker がすべてのファイルをキャッシュ
-- 初回のみネット接続が必要（HTML/JS/言語データの一括DL）
-- 2回目以降は完全オフラインで動作
-- 対策：OCR失敗時は画像を必ず保存 → 通信復帰後に再読取り可能
+ユーザーの実データ（領収書画像・取引・設定）は **iPhone の Safari 内（オリジン `https://kanoarisa0-ctrl.github.io`）の IndexedDB / localStorage にのみ存在** する。GitHub にもこの開発環境にも無い。
 
-### OCR戦略（最新版）
-- **デフォルト：Tesseract.js（WASM・端末内処理）** → 画像は外部送信なし
-- **任意オプション：OCR.space（高精度・クラウド）** → ユーザーが無料APIキーを設定した場合のみ、その時だけ送信
-- **デュアル・パス判定**：無加工版とコントラスト補正版の両方で読取 → より多くの項目が抽出できた方を採用
-- **安全性第一**：
-  - 日付が不確実な場合は「要確認」と表示 → 撮影日を勝手に利用日にしない
-  - 支払い方法に手がかりがない場合は未選択のまま → 誤分類を防止
-  - 読取できない情報は無理に入力しない → ユーザーが確認
+- IndexedDB のストア: `misc` / `tx` / `rc` / `images` / `snaps` / `syncQueue`（README.md 参照）
+- localStorage の主なキー: `kh_user_id`, `kh_last`, `kh_fx_cache_v1`, `sb_url`, `sb_key`, OCR.space 設定（ON/OFF・APIキー）
+- 削除は論理削除（`del` に日時）→ ごみ箱から復元可能
+- バックアップ: アプリ内「メニュー → 出力・バックアップ」の暗号化バックアップ（画像込み）、端末内自動スナップショット（14日）
 
-### Form と UI 部品
-- `h()` 関数で DOM を組み立て
-- `Sheet.open()` でモーダル表示
-- **新式：`pickGrid(id, options, value, opts)`** ← タップ可能なボタン格子で選択
-  - 頻出項目を最初に表示
-  - 稀な項目は「その他」で折りたたみ
-  - 既選択項目は濃紺色でハイライト
-  - このコンポーネントは「大会・遠征、プロジェクト、支払い方法、カテゴリー」等で頻用
+### データを失わないための絶対ルール
+1. **URL（ユーザー名 `kanoarisa0-ctrl`・リポジトリ名 `keihi-app`・パス）を変えない**。変えると別オリジン/別パス扱いになり、ホーム画面のアプリから既存データが見えなくなる
+2. **IndexedDB の DB名 `keihi-app` を変えない。version を下げない。既存ストアを削除しない**。スキーマ変更は version を上げ、`onupgradeneeded` で既存データを移行する
+3. データ形式を変える場合は、旧形式を読めるマイグレーションとテストを必ず追加
+4. Service Worker の `activate` で消してよいのは **Cache Storage（アプリのファイル）だけ**。IndexedDB/localStorage を消す処理を入れない
+5. GitHub Pages の公開設定（Settings → Pages → Source: GitHub Actions）を変更しない
+6. 大きな変更をリリースする前に、ユーザーに **暗号化バックアップの作成** を依頼する
 
-## 開発時のルール
+## 開発ルール
 
-### コミット・変更時
-- **先に `git status` で確認** → 意図しない変更がないか確認してから作業
-- 無駄なホワイトスペース変更・形式付けは避ける
-- コメントは必要な場合のみ（WHYが非自明な場合だけ）
+- 作業前に `git status` と `git log` で状態を確認
+- 変更後は必ず `npm test`（単体20件＋E2E19件）を全件PASSさせてからコミット
+- 新機能・修正には対応するテストを追加
+- **アプリのJS/HTML/CSSを変更してリリースするときは、`service-worker.js` の `CACHE_VERSION` を必ず上げる**（SW がアプリ本体を cache-first で配信するため、上げないと利用者の端末に古いファイルが残る可能性がある）
+- 版数表記（`js/core.js` APP_VERSION、`service-worker.js` CACHE_VERSION、`package.json` version）は現在不統一。次のリリースで統一する（TODO.md）
+- 無駄な整形変更をしない。コメントは「なぜ」が非自明な場合のみ
+- `main` への push は即本番反映（＝ユーザーのiPhoneに配信）。**force push 禁止**
+- 機能開発はブランチで行い、テスト後に main へ反映するのが望ましい
+- コミット作成者に会社のメールアドレスを使わない（`git config user.email` を個人用 or GitHub の noreply アドレスに設定）
 
-### テスト
-- `npm test` ← 20個の単体テスト + 19個のE2Eテストが全部パスする状態を保つ
-- 新機能追加時は必ずテストを追加
-- E2E テストは実ブラウザ（Chromium）に対して、模擬オブジェクト一切なし
+## セキュリティ・プライバシー
 
-### デプロイ
-- `main` ブランチに push → 自動で GitHub Pages に反映（`.github/workflows/deploy.yml` による）
-- 本番には `dist/` ディレクトリにコンパイル・フィルタリングされたファイルがアップロードされる
-- 本番 URL は変わらない：`https://kanoarisa0-ctrl.github.io/keihi-app/`
+- APIキー・認証情報・パスワードをコード・資料・コミットに書かない（Supabase URL/キー、OCR.space キーは利用者の端末の localStorage にのみ保存する設計）
+- 個人情報・会社の機密情報（会社名・会社メール・会社カードの明細など）をリポジトリに入れない
+- **実物の領収書画像を絶対にコミット・push しない**（リポジトリは公開）。検証用の実画像は `/tmp` 等 git 管理外で扱う
+- 外部への画像送信は、ユーザーが設定で明示的に有効にした場合のみ（無料運用を維持）
 
-### セキュリティ・データ保護
-- **APIキー・認証情報をコミットしない** → `.env.example` のみリポジトリに
-- **個人情報（会社の機密情報含む）をリポジトリに入れない**
-- Supabase URL・キーは localStorage に保存（ユーザーの選択）
-- 領収書画像はローカル IndexedDB にのみ保存
-
-## 禁止事項・注意点
+## 禁止事項・注意事項
 
 ### ❌ してはいけないこと
-1. **実際の領収書画像をリポジトリに追加しない**（プライバシー・セキュリティ）
-   - テスト用の合成画像は OK（例：`/tmp/test.png`）
-   - 本物の写真は **絶対に GitHub に push しない**
-2. 撮影日を無条件に利用日に設定しない
-3. 支払い方法を推測で自動設定しない（OCR で明確に「現金」「クレジット」と書かれていない限り）
-4. 外部サービスへの通信を暗黙的に行わない（全部ユーザーの許可が必要）
-5. jQuery・React・フレームワークを追加しない
+1. 撮影日を利用日として自動確定する
+2. 支払方法を推測で自動設定する（本文に「現金」「クレジット」等の明確な手がかりがある場合のみ）
+3. 読み取れなかった情報を無理に埋める（未確認として扱う）
+4. 外部サービスへの暗黙の通信
+5. フレームワーク・ビルドツールの導入、ゼロからの作り直し
+6. 公開URL・DB名の変更、既存データを消す可能性のある処理
+7. ユーザーに確認せずに仕様を変更・追加する
 
 ### ⚠️ 注意点
-- Supabase 多端末同期は実装だけで、本番テスト未実施（実際の Supabase プロジェクト環境が必要）
-- 中国語（簡体字・繁体字）OCR は言語データが Git LFS で入手不可のため未実装
-- iOS Safari の制約：WebKit と Service Worker 間のフェッチ重複発生の可能性 → 実機テストが必須
-- 領収書画像の傾き補正・背景除去は実装なし（グレースケール+コントラスト補正のみ）
+- iPhone 実機（WebKit）での動作は未確認の項目が多い（特にオフライン撮影）。クラウド環境では Chromium でしか検証できない
+- Supabase 同期は実プロジェクトで未検証、画像同期は未接続
+- 中国語OCRは未対応、傾き補正・切り抜きは未実装
+- `test/unit.js` には実物レシートのOCR結果を模した文字列が含まれる（TODO.md 参照）
 
 ## ファイル構成の要点
 
 ```
-keihi-app-v2/
-├─ index.html                       アプリのHTML本体
-├─ manifest.json                    PWA マニフェスト
-├─ service-worker.js                オフラインキャッシュ・フェッチ戦略
+keihi-app/
+├─ index.html            アプリ本体のHTML/CSS、SW登録
+├─ manifest.json         PWAマニフェスト
+├─ service-worker.js     オフラインキャッシュ（CACHE_VERSION に注意）
 ├─ js/
-│  ├─ core.js                      共通関数・マスター定義
-│  ├─ db.js                        IndexedDB 低レベルAPI
-│  ├─ store.js                     データ読み書き（Store オブジェクト）・暗号化
-│  ├─ calc.js                      集計ロジック（精算・税額計算等）
-│  ├─ ocr.js                       Tesseract.js ラッパー・チェーン正規化・日付判定
-│  ├─ ui.js                        h()・Sheet・pickGrid 等 UI 部品
-│  ├─ forms.js                     トランザクション・旅・プロジェクト入力フォーム
-│  ├─ auth.js                      Supabase 認証接続（任意）
-│  ├─ sync.js                      Supabase 同期ロジック
-│  ├─ views1.js / views2.js         各画面（リスト・設定等）
-│  ├─ io.js                        Excel/CSV/ZIP出力
-│  └─ main.js                      起動・画面遷移
-├─ vendor/                          Tesseract.js, PDF.js, JSZip, SheetJS (全ローカル同梱)
-├─ test/
-│  ├─ unit.js                      単体テスト（20件）
-│  ├─ real-server.js               テスト用の素のHTTPサーバー
-│  └─ real-e2e.js                  実ブラウザE2Eテスト（19件）
-├─ .github/workflows/deploy.yml     GitHub Actions 自動デプロイ
-├─ package.json                     npm スクリプト
-├─ README.md                        ユーザー向けドキュメント（このファイルが詳細）
-└─ CLAUDE.md / MASTER_BRIEF.md等    開発ガイド
+│  ├─ core.js   共通関数・初期マスタ    ├─ db.js     IndexedDB
+│  ├─ store.js  データ読み書き・暗号化  ├─ calc.js   集計（精算・確定申告・チケット）
+│  ├─ ocr.js    OCR・解析・OCR.space   ├─ fx.js     為替レート
+│  ├─ ui.js     h()/Sheet/pickGrid     ├─ forms.js  入力フォーム
+│  ├─ views1.js / views2.js  各画面    ├─ io.js     Excel/CSV/ZIP入出力
+│  ├─ auth.js / sync.js  Supabase（任意） └─ main.js 起動・タブ切替
+├─ vendor/               同梱ライブラリ・OCR言語データ
+├─ test/                 unit.js / real-server.js / real-e2e.js
+├─ scripts/              make-dist-zip.js
+└─ .github/workflows/deploy.yml
 ```
 
-## 新しいセッションで開発を再開する手順
+## UI部品メモ
+- `h()` でDOM生成、`Sheet.open()` でモーダル
+- `pickGrid(id, options, value, opts)`（js/ui.js）: ボタン格子で選択。頻出順表示、残りは「その他」、選択中は濃紺。新しい選択UIはこれを使う
 
-1. **リポジトリをクローン**
-   ```bash
-   git clone https://github.com/kanoarisa0-ctrl/keihi-app.git
-   cd keihi-app
-   git checkout main  # 最新の main ブランチを確認
-   ```
+## OCR の流れ
+画像を IndexedDB に保存（ここで「失われない」が確定）→ 端末内OCR（無加工＋コントラスト補正の二重読取り・採点）または有効時のみ OCR.space → チェーン名正規化・履歴照合 → 日付・支払方法の安全チェック → 「要確認」付きでフォームに表示
 
-2. **環境セットアップ**
-   ```bash
-   npm install
-   ```
-
-3. **ローカルで動作確認**
-   ```bash
-   npm run dev
-   # ブラウザで http://localhost:8766/keihi-app/ にアクセス
-   ```
-
-4. **テスト実行**
-   ```bash
-   npm test
-   # 20個の単体テスト + 19個のE2Eテストが全てパスすることを確認
-   ```
-
-5. **開発開始**
-   - このドキュメント（CLAUDE.md）とMASTER_BRIEF.md を確認
-   - TODO.md と DEVELOPMENT_STATUS.md で現在の状況を把握
-   - 変更を加えて、必ず `npm test` でテストを実行してからコミット
-
-## 特に気をつけるべき実装の詳細
-
-### OCR の流れ（v2.2.0 以降）
-1. 領収書画像をアップロード
-2. 画像を IndexedDB に保存（この時点で「失われない」が確定）
-3. OCR 処理を開始（Tesseract.js 通常版 + コントラスト補正版を並列）
-4. どちらの結果が多くの項目を抽出したか比較
-5. より良い結果を採用
-6. チェーン店名の正規化を適用
-7. 日付・支払い方法の安全性チェック
-8. ユーザーに「要確認」フラグ付きで提示
-
-### Form の新しい流れ（v2.2.0 以降）
-1. 撮影 / 画像読み込み
-2. OCR 結果表示（金額・日付・通貨・支払先）
-3. カテゴリー選択（`pickGrid`）
-4. 負担区分（すでに pickGrid）
-5. 支払い方法（`pickGrid`）
-6. 大会・遠征（`pickGrid` + 新規作成可）
-7. プロジェクト（`pickGrid` + 新規作成可）
-8. 保存ボタン
-9. 詳細設定（折りたたみ内）
-10. 「保存して次を撮影」ボタン
-
-### テストの特徴
-- **ctx.route()** を使用してサービスワーカーの fetch まで傍受（`page.route()` では不十分）
-- 合成画像は日付を埋め込む（受け取り日が必須になったため）
-- OCR 重複確認ダイアログには答える必要があり（同じ画像を２回アップロードしない）
-
-## 連絡先・相談先
-このドキュメントに「書いてないことが起きた」場合は、MASTER_BRIEF.md と DEVELOPMENT_STATUS.md も確認してください。
-それでも不明な場合は、実装コードを見て、テストを見て、実際に npm test で動作を確認すること。
+## テストの特徴
+- `ctx.route()` で Service Worker 経由の fetch まで傍受（`page.route()` では不十分）
+- 合成画像には日付を埋め込む／重複確認ダイアログに応答が必要
 
 ---
-
-**最終更新**: 2026年12月2日  
-**バージョン**: 2.2.0
+**最終更新**: 2026年12月2日（アカウント移行準備・実コード検証後）

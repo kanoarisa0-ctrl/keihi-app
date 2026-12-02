@@ -60,7 +60,7 @@ syncQueue   { autoIncrement }   … Supabase同期用の送信待ちキュー（
 ```bash
 npm install
 npm run dev     # http://localhost:8766/keihi-app/ （GitHub Pagesと同じサブディレクトリ構成を再現）
-npm test        # 単体テスト（13件）+ 実ブラウザE2Eテスト（10件）
+npm test        # 単体テスト（20件）+ 実ブラウザE2Eテスト（19件）
 npm run package # 配布用ZIPを作成（node_modules・テスト出力などを除外）
 ```
 
@@ -77,7 +77,13 @@ git commit -m "update"
 git push origin main
 ```
 
-数分後に `https://<ユーザー名>.github.io/keihi-app/` で公開されます。
+数分後に `https://kanoarisa0-ctrl.github.io/keihi-app/` に反映されます（GitHub の Actions タブで成否を確認）。
+
+**更新時の注意（既存データ保護）**
+- アプリのファイルを変更したら `service-worker.js` の `CACHE_VERSION` を必ず上げる（iPhone の古いキャッシュを確実に更新するため）
+- リポジトリ名・アカウント名・公開URLを変えない（ホーム画面のアプリから既存データが見えなくなる）
+- GitHub Pages の Source は「GitHub Actions」のまま変更しない
+- iPhone 側は、アプリを一度閉じて開き直す（必要に応じて2回）と新しい版に切り替わる
 
 ## オフライン動作
 
@@ -158,6 +164,38 @@ Supabaseへの接続に失敗しても、ローカルでの読み書きには一
   追加で改善は見られますが、完全な読み取りは保証できません。精度をさらに高めたい場合は、設定画面から
   オンライン高精度OCR（OCR.space）を有効にしてください。
 
+## フォルダ構成
+
+```
+keihi-app/
+├─ index.html / manifest.json / service-worker.js   公開されるアプリ本体
+├─ js/                 アプリのJavaScript（上表参照）
+├─ vendor/             同梱ライブラリ・OCR言語データ（公開対象）
+├─ test/               単体テスト・E2Eテスト・テスト用サーバー（公開対象外）
+├─ scripts/            配布ZIP作成スクリプト
+├─ .github/workflows/  GitHub Pages 自動デプロイ
+└─ CLAUDE.md / MASTER_BRIEF.md / DEVELOPMENT_STATUS.md / TODO.md / HANDOFF_REPORT.md  引き継ぎ資料
+```
+
+公開されるのは `index.html manifest.json service-worker.js js/ vendor/` のみ（deploy.yml 参照）。資料・テストは公開サイトには含まれない。
+
+## 開発環境の構築
+
+- Node.js 18 以上
+- `npm install`（Playwright と SheetJS をインストール）
+- E2E テストには Chromium が必要。Claude Code のクラウド環境には導入済み。手元のPCでは `npx playwright install chromium`
+
+## 別アカウントの Claude Code で開発を再開する手順
+
+1. **GitHub 連携**: claude.ai の個人アカウントで GitHub を接続し（https://claude.ai/connect-github）、
+   Claude GitHub App をリポジトリ `kanoarisa0-ctrl/keihi-app` にインストールする（push に必要）
+2. **新しいセッションを開始**: Claude Code（Web/アプリ）で、リポジトリ `kanoarisa0-ctrl/keihi-app` を選んで開始
+3. **最初の指示**: HANDOFF_REPORT.md「新しい Claude Code に最初に入力する指示文」をそのまま入力
+4. Claude は `CLAUDE.md → MASTER_BRIEF.md → DEVELOPMENT_STATUS.md → TODO.md` を読み、`npm install && npm test` で状態を確認してから作業する
+5. 未マージの引き継ぎブランチ（`handoff/2026-12-02-docs` など）が残っていれば、内容を確認して main に反映する
+
+アプリ利用者側（iPhone）は何もする必要はない。Claude のアカウントを切り替えてもアプリ・URL・データには影響しない。
+
 ## バージョン
 
-- アプリバージョン: 2.2.0 / データ形式: v1
+- アプリバージョン: 2.2.0（資料上の呼称。コード内の表記は不統一 → TODO.md）/ データ形式: v1 / IndexedDB version 3
