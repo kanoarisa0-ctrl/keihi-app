@@ -90,7 +90,13 @@ const HomeTodo = (() => {
     if (bk) add({ id: 'backup', icon: 'down', label: 'バックアップ', count: 1, countText: bk.days != null ? bk.days + '日前' : '未実施', tone: 'warn', href: '#export',
       hint: '前回のバックアップ: ' + (bk.days != null ? bk.days + '日前' : '未実施') + '。暗号化バックアップを作成してください' });
     // 11. 確定申告の区分が「要確認」（従来の「対応が必要な項目」から引き継ぎ）
-    add({ id: 'tax', icon: 'doc', label: '確定申告の区分が未確認', count: c.taxReview, tone: 'info', href: '#tax', hint: year + '年の取引の申告区分が「要確認」です' });
+    //     新しい取引は既定で「要確認」のため、常に表示すると件数が大きいだけの案内になる。確定申告の時期（1月〜3月15日）に前年分だけ表示する
+    const now = new Date(), season = now.getMonth() <= 1 || (now.getMonth() === 2 && now.getDate() <= 15);
+    if (season) {
+      const py = String(now.getFullYear() - 1);
+      const n = Store.txs().filter(t => (t.date || '').startsWith(py) && (t.tax || 'review') === 'review').length;
+      add({ id: 'tax', icon: 'doc', label: '確定申告の区分が未確認', count: n, tone: 'info', href: '#tax', hint: py + '年の取引の申告区分が「要確認」です（確定申告の準備）' });
+    }
     return out;
   }
 

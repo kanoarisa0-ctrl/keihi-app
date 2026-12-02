@@ -58,11 +58,6 @@ App.views.home = root => {
     const block = (title, s, id) => h('div', { class: 'hero', id },
       h('div', { class: 'hero-top' }, h('span', { class: 'hero-l', text: title + 'の収支' }), h('span', { class: 'hero-v ' + (s.balance < 0 ? 'neg' : ''), text: (s.balance < 0 ? '−' : '') + yen(Math.abs(s.balance)) })),
       h('div', { class: 'hero-row' }, h('span', {}, h('small', { text: '収入' }), h('b', { class: 'pos', text: yen(s.income) })), h('span', {}, h('small', { text: '支出（自己負担）' }), h('b', { text: yen(s.expense) }))));
-    out.append(
-      h('div', { class: 'quick' },
-        h('button', { type: 'button', class: 'quick-main', id: 'q-camera', onclick: () => Receipts.capture(true) }, icon('camera', 26), h('span', { text: '領収書を撮影' })),
-        h('button', { type: 'button', class: 'quick-sub', id: 'q-exp', onclick: () => openTxForm('exp') }, icon('exp', 20), h('span', { text: '支出' })),
-        h('button', { type: 'button', class: 'quick-sub', id: 'q-inc', onclick: () => openTxForm('inc') }, icon('inc', 20), h('span', { text: '収入' }))));
     if (App.mode === 'month') out.append(block(ymLabel(App.period), cur, 'hero-month'));
     out.append(block(App.year() + '年', yr, 'hero-year'));
     if (yr.salary || yr.inkind) out.append(h('p', { class: 'note', text: '上記の収入に含めていないもの（' + App.year() + '年）: ' + [yr.salary ? '給与 ' + yen(yr.salary) : '', yr.inkind ? '現物支援 ' + yen(yr.inkind) : ''].filter(Boolean).join(' / ') }));
@@ -80,7 +75,12 @@ App.views.home = root => {
       ? h('div', { class: 'tx-list' }, recent.map(txRow))
       : empty('まだ取引がありません', '領収書を撮影するか、支出・収入を登録するとここに表示されます。')));
   };
-  root.append(todoBox, periodSwitch(refresh), out);
+  // いちばん使う「撮影」を最上部に（やることが多い日でも、すぐ撮れるように）
+  const quick = h('div', { class: 'quick', id: 'home-quick' },
+    h('button', { type: 'button', class: 'quick-main', id: 'q-camera', onclick: () => Receipts.capture(true) }, icon('camera', 26), h('span', { text: '領収書を撮影' })),
+    h('button', { type: 'button', class: 'quick-sub', id: 'q-exp', onclick: () => openTxForm('exp') }, icon('exp', 20), h('span', { text: '支出' })),
+    h('button', { type: 'button', class: 'quick-sub', id: 'q-inc', onclick: () => openTxForm('inc') }, icon('inc', 20), h('span', { text: '収入' })));
+  root.append(quick, todoBox, periodSwitch(refresh), out);
   return refresh;
 };
 

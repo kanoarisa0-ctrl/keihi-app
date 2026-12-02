@@ -84,16 +84,19 @@ async function todoCount(page, id) { const el = await page.$('#todo-' + id); ret
     assert.deepStrictEqual(got, { receipts: EXPECT.rcTodo, 'ai-review': EXPECT.aiReview, review: EXPECT.review, ratemissing: EXPECT.ratemissing, cardbill: EXPECT.cardbill, unfiled: EXPECT.unfiled, unsettled: EXPECT.unsettled, unpaid: EXPECT.unpaid });
     assert.ok(await page.$('#todo-backup'), 'バックアップの案内が無い');
     assert.match(await page.textContent('#todo-backup'), /40日前/);
-    const taxN = await page.evaluate(() => Store.txs().filter(t => t.date.startsWith(App.year()) && (t.tax || 'review') === 'review').length);
-    assert.strictEqual(await todoCount(page, 'tax'), taxN);
+    // 確定申告の区分は申告時期（1月〜3月15日）だけ前年分を表示する
+    const season = await page.evaluate(() => { const n = new Date(); return n.getMonth() <= 1 || (n.getMonth() === 2 && n.getDate() <= 15); });
+    if (season) { const taxN = await page.evaluate(() => { const py = String(new Date().getFullYear() - 1); return Store.txs().filter(t => t.date.startsWith(py) && (t.tax || 'review') === 'review').length; }); assert.strictEqual(await todoCount(page, 'tax'), taxN); }
+    else assert.ok(!(await page.$('#todo-tax')), '申告時期以外に確定申告の案内が出ている');
     assert.ok(!(await page.$('#todo-clear')));
     assert.ok(!(await page.$('#todo-sync')), 'Store.pendingCount()=0 なのに未同期が表示された');
     // スマホでは上位5項目だけを表示し、残りは「ほか n 項目」で開ける
     assert.strictEqual(await page.$$eval('.home-todo-item', els => els.filter(e => e.offsetParent).length), 5);
-    assert.match(await page.textContent('#todo-more'), /ほか 5 項目/);
+    const nItems = await page.$$eval('.home-todo-item', x => x.length);
+    assert.match(await page.textContent('#todo-more'), new RegExp('ほか ' + (nItems - 5) + ' 項目'));
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'home-todo-iphone.png') });
     await page.click('#todo-more');
-    assert.strictEqual(await page.$$eval('.home-todo-item', els => els.filter(e => e.offsetParent).length), 10);
+    assert.strictEqual(await page.$$eval('.home-todo-item', els => els.filter(e => e.offsetParent).length), nItems);
     // タップしやすい大きさ（高さ56px以上）
     const minH = await page.$$eval('.home-todo-main', els => Math.min(...els.map(e => e.getBoundingClientRect().height)));
     assert.ok(minH >= 56, '項目のタップ領域が小さい: ' + minH);
@@ -144,7 +147,7 @@ async function todoCount(page, id) { const el = await page.$('#todo-' + id); ret
     await tapTo('unsettled', '#settle');
     assert.match(await page.textContent('#view .tabs button.on'), /申請済み/);
     await tapTo('backup', '#export');
-    await tapTo('tax', '#tax');
+    if (await page.$('#todo-tax')) await tapTo('tax', '#tax');
     await goHome(page);
     await page.click('#todo-ai-review .home-todo-main');
     await page.waitForSelector('#ai-review');
