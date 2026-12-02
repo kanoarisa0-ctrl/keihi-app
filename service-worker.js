@@ -21,6 +21,8 @@ const APP_ASSETS = [
   './js/forms.js', './js/views1.js', './js/views2.js', './js/io.js', './js/main.js',
   './js/db.js', './js/auth.js', './js/sync.js', './js/fx.js', './js/ai-prompt.js', './js/ai.js',
   './js/backup.js',
+  './js/finance.js',
+  './js/views3.js',
   './vendor/ocr-worker.js',   // 自作の薄いラッパーのためアプリ本体扱い
   './manifest.json',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',

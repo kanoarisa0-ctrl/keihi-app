@@ -54,20 +54,48 @@ const IO = (() => {
       'プロジェクト別': Store.all('proj').map(p => { const r = Calc.projectSummary(p, all); return { 'プロジェクト': p.name, '種類': p.type || '', '管理区分': p.scope || '個人', '収入': r.income, '支出': r.expense, '収支': r.balance, '入金済み': r.received, '未入金': r.unpaid }; }),
     };
   }
+  /* 領収書のファイル名（確定申告用Excelの「ファイル名」列と領収書ZIPの中身で同じ名前にする） */
+  function rcFileName(rc, t) {
+    const base = t ? safeName(t.date + '_' + (t.payee || '') + '_' + Math.round(Calc.eff(t))) : '未登録';
+    return base + '_' + rc.id + ((rc.mime || '').includes('pdf') ? '.pdf' : '.jpg');
+  }
+  function rcNamesOf(t) { return (t.receiptIds || []).map(id => Store.st.rc.get(id)).filter(rc => rc && !rc.del).map(rc => rcFileName(rc, t)); }
   function taxWorkbook(year) {
-    const all = Store.txs(), r = Calc.taxReport(all, Store.st.misc, year);
+    const all = Store.txs(), r = Calc.taxReport(all, Store.st.misc, year), S = Store.st.settings;
     const exp = r.targets.filter(t => t.kind === 'exp'), inc = r.targets.filter(t => t.kind === 'inc');
     const withTax = list => txRows(list).map((row, i) => Object.assign(row, { '経費算入額': list[i].kind === 'exp' ? Calc.taxAmt(list[i]) : '' }));
     const yearRc = Store.rcs().map(rc => ({ rc, t: rc.txId && Store.st.tx.get(rc.txId) })).filter(x => x.t && !x.t.del && (x.t.date || '').startsWith(String(year)));
+    const inYear = all.filter(t => (t.date || '').startsWith(String(year)) && Calc.isPersonal(t, Store.st.misc)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    const incCls = [];
+    const incCats = Object.entries(r.incByCat).sort((a, b) => b[1] - a[1]);
+    incCats.forEach(([k, v]) => incCls.push({ '収入区分': '副業・雑所得など（申告対象）', 'カテゴリー': k, '金額': v, '件数': inc.filter(t => (t.cat || '未分類') === k && t.incCls !== 'salary' && t.incType !== 'inkind').length }));
+    incCls.push({ '収入区分': '副業・雑所得など（申告対象）', 'カテゴリー': '小計', '金額': r.miscIncome, '件数': '' });
+    incCls.push({ '収入区分': '給与（別集計）', 'カテゴリー': '', '金額': r.salary, '件数': inc.filter(t => t.incCls === 'salary').length });
+    incCls.push({ '収入区分': '現物支援（別集計）', 'カテゴリー': '', '金額': r.inkind, '件数': inc.filter(t => t.incType === 'inkind' && t.incCls !== 'salary').length });
+    const expCat = new Map();
+    for (const t of exp) { const k = t.cat || '未分類', o = expCat.get(k) || { 'カテゴリー': k, '勘定科目（参考）': '', '支払額': 0, '自己負担額': 0, '経費算入額（自己負担×算入割合）': 0, '件数': 0 }; o['支払額'] += Calc.eff(t); o['自己負担額'] += Calc.selfOf(t); o['経費算入額（自己負担×算入割合）'] += Calc.taxAmt(t); o['件数']++; expCat.set(k, o); }
+    const acc = Fin.accounts(S);
+    const expCatRows = [...expCat.values()].sort((a, b) => b['経費算入額（自己負担×算入割合）'] - a['経費算入額（自己負担×算入割合）']).map(o => Object.assign(o, { '勘定科目（参考）': acc.exp[o['カテゴリー']] || acc.expDefault }));
+    const detail = inYear.map(t => { const why = Fin.reviewReasons(t); return Object.assign(txRows([t])[0], { '経費算入額': t.kind === 'exp' ? Calc.taxAmt(t) : '', '領収書ファイル名': rcNamesOf(t).join(' / '), '要確認': why.length ? '要確認' : '', '確認事項': why.join('・') }); });
+    const unconfirmed = inYear.filter(t => Fin.reviewReasons(t).length).map(t => ({ '日付': t.date, '種別': t.kind === 'exp' ? '支出' : '収入', '支払先/支払元': t.payee || '', 'カテゴリー': t.cat || '', '金額(円)': t.kind === 'exp' ? Calc.eff(t) : (t.jpy || 0), '確定申告': TAX_LABEL[t.tax || 'review'], '確認事項': Fin.reviewReasons(t).join('・'), 'ID': t.id }));
     return {
       'サマリー': [['申告対象の収入（給与・現物除く）', r.miscIncome], ['申告対象の経費（算入割合適用後）', r.miscExpense], ['差引', r.net], ['給与として記録（別集計）', r.salary], ['現物支援（別集計）', r.inkind], ['個人負担分（全支出）', r.self], ['会社負担分', r.company], ['立替精算分', r.advSettled], ['要確認の件数', r.review.length], ['対象外の件数', r.excluded.length]].map(([k, v]) => ({ '項目': k, '値': v }))
-        .concat([{ '項目': '※この資料は記録の整理であり、税務上の判断を示すものではありません。', '値': '' }]),
+        .concat([{ '項目': '※この資料は記録の整理であり、税務上の判断を示すものではありません。最終判断はご本人・税理士が行ってください。', '値': '' }, { '項目': '※立替経費の精算で戻ったお金は収入に含めていません。', '値': '' }]),
+      '収入区分別集計': incCls, '経費カテゴリー別': expCatRows,
+      '明細': detail, '未確認一覧': unconfirmed.length ? unconfirmed : [{ '日付': '', '確認事項': '未確認の取引はありません' }],
+      '仕訳（会計ソフト用）': Fin.journalRows(r, acc),
       '収入(申告対象)': withTax(inc), '経費(申告対象)': withTax(exp),
-      '収入カテゴリー別': Object.entries(r.incByCat).map(([k, v]) => ({ 'カテゴリー': k, '金額': v })), '経費カテゴリー別': Object.entries(r.expByCat).map(([k, v]) => ({ 'カテゴリー': k, '経費算入額': v })),
+      '収入カテゴリー別': Object.entries(r.incByCat).map(([k, v]) => ({ 'カテゴリー': k, '金額': v })),
       '要確認': txRows(r.review), '申告対象外': txRows(r.excluded),
       '月別': Calc.monthly(all, Store.st.misc, year).map(x => ({ '月': x.ym, '収入': x.income, '支出(自己負担)': x.expense, '収支': x.balance })),
-      '領収書一覧': yearRc.map(({ rc, t }) => ({ '日付': t.date, '支払先': t.payee || '', '金額(円)': Calc.eff(t), 'カテゴリー': t.cat || '', 'ファイル名': rc.id + ((rc.mime || '').includes('pdf') ? '.pdf' : '.jpg'), '確定申告': TAX_LABEL[t.tax || 'review'] })),
+      '領収書一覧': yearRc.map(({ rc, t }) => ({ '日付': t.date, '支払先': t.payee || '', '金額(円)': Calc.eff(t), 'カテゴリー': t.cat || '', 'ファイル名': rcFileName(rc, t), '確定申告': TAX_LABEL[t.tax || 'review'] })),
     };
+  }
+  /* 会計ソフト向けの汎用仕訳CSV（日付, 借方勘定科目, 借方金額, 貸方勘定科目, 貸方金額, 摘要, 取引先, 税区分） */
+  function journalCsv(year) {
+    const r = Calc.taxReport(Store.txs(), Store.st.misc, year);
+    const rows = Fin.journalRows(r, Fin.accounts(Store.st.settings));
+    return rows.length ? csvText(rows) : csvText([{ '日付': '', '借方勘定科目': '', '借方金額': '', '貸方勘定科目': '', '貸方金額': '', '摘要': '', '取引先': '', '税区分': '' }]);
   }
   async function receiptsZip(year) {
     const zip = new JSZip(); let n = 0, miss = 0;
@@ -76,8 +104,7 @@ const IO = (() => {
       try {
         const b = await Store.imageBlob(rc); if (!b) { miss++; continue; }
         const t = rc.txId && Store.st.tx.get(rc.txId);
-        const base = t ? safeName(t.date + '_' + (t.payee || '') + '_' + Math.round(Calc.eff(t))) : '未登録';
-        zip.file(base + '_' + rc.id + ((rc.mime || '').includes('pdf') ? '.pdf' : '.jpg'), b); n++;
+        zip.file(rcFileName(rc, t || null), b); n++;
       } catch (e) { miss++; }
     }
     if (!n) { toast('保存できる領収書画像がありません', 'err'); return; }
@@ -181,5 +208,5 @@ const IO = (() => {
     const imp = Store.st.misc.get(impId); if (imp) Store.put('misc', Object.assign({}, imp, { undone: nowIso() }));
     return n;
   }
-  return { save, txRows, saveXlsx, saveCsv, csvText, yearWorkbook, taxWorkbook, receiptsZip, TARGETS, readFile, sheetRows, guessHeader, guessMap, buildRows, commitImport, undoImport };
+  return { save, safeName, txRows, saveXlsx, saveCsv, csvText, yearWorkbook, taxWorkbook, journalCsv, rcFileName, receiptsZip, TARGETS, readFile, sheetRows, guessHeader, guessMap, buildRows, commitImport, undoImport };
 })();

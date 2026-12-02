@@ -164,7 +164,9 @@ App.views.tax = root => {
       btn(y + '年 確定申告用Excel', { icon: 'down', cls: 'primary', id: 'tax-xlsx', onclick: () => IO.saveXlsx('確定申告用_' + y + '.xlsx', IO.taxWorkbook(y)) }),
       btn('経費CSV', { icon: 'down', onclick: () => IO.saveCsv('確定申告_経費_' + y + '.csv', IO.txRows(r.targets.filter(t => t.kind === 'exp'))) }),
       btn('収入CSV', { icon: 'down', onclick: () => IO.saveCsv('確定申告_収入_' + y + '.csv', IO.txRows(r.targets.filter(t => t.kind === 'inc'))) }),
-      btn(y + '年の領収書画像（ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(y) }))));
+      btn(y + '年の領収書画像（ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(y) }),
+      btn('仕訳CSV（会計ソフト用）', { icon: 'down', id: 'tax-journal', onclick: () => IO.save('仕訳_' + y + '.csv', IO.journalCsv(y)) })),
+      h('p', { class: 'note', text: 'Excelには「収入区分別集計」「経費カテゴリー別（算入額＝自己負担×算入割合）」「明細（領収書ファイル名・要確認）」「未確認一覧」「仕訳」が入ります。領収書ファイル名はZIP内の名前と同じです。仕訳の勘定科目は「設定」で変更できます。税務上の扱いはアプリでは判断しません。最終判断はご本人・税理士が行ってください。' })));
   };
   root.append(yearSwitch(refresh), out);
   return refresh;
@@ -391,6 +393,7 @@ App.views.config = root => {
       listEditor('プロジェクトの種類', S.projTypes, [], rows => Store.saveSettings({ projTypes: rows.map(r => r.name) })),
       listEditor('管理区分', S.scopes, [], rows => Store.saveSettings({ scopes: [...new Set(['個人', ...rows.map(r => r.name)])] })),
       h('p', { class: 'note', text: 'カテゴリー名を変更すると、登録済みの取引のカテゴリー名も一緒に変わります。「管理区分」が「個人」以外のプロジェクトは個人の収支に含めません。' })));
+    if (typeof settleTplSection === 'function') out.append(section('精算書・会計ソフト向けの出力', null, settleTplSection(), accountMapSection()));
     const tk = S.ticket, f = k => inp('tk-' + k, 'number', tk[k], { min: 0, inputmode: 'numeric' });
     const up = f('unitPrice'), pu = f('perUnit'), be = f('bonusEvery'), bt = f('bonusTickets'), em = f('expiryMonths');
     out.append(section('応援チケットのルール', null, h('div', { class: 'filter-grid' }, field('1口の金額（円）', up), field('1口あたりの枚数', pu), field('特典: 何口ごとに', be, '0で特典なし'), field('特典: 追加枚数', bt), field('有効期限（月数）', em, '0で期限なし')),
@@ -442,7 +445,7 @@ App.views.trash = root => {
 
 /* ================= メニュー（スマホ用） ================= */
 const NAV = [
-  ['home', 'ホーム', 'home'], ['tx', '取引', 'list'], ['receipts', '領収書', 'receipt'], ['settle', '経費精算', 'building'], ['trips', '遠征・大会', 'plane'],
+  ['home', 'ホーム', 'home'], ['tx', '取引', 'list'], ['receipts', '領収書', 'receipt'], ['settle', '経費精算', 'building'], ['card', 'カード請求額', 'card'], ['trips', '遠征・大会', 'plane'],
   ['projects', 'プロジェクト', 'folder'], ['tickets', '応援チケット', 'ticket'], ['analysis', '分析', 'chart'], ['tax', '確定申告', 'doc'],
   ['import', 'インポート', 'up'], ['export', '出力・バックアップ', 'down'], ['assist', 'AI補助', 'spark'], ['config', '設定', 'gear'], ['trash', 'ごみ箱', 'trash'],
 ];

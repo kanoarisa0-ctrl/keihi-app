@@ -17,7 +17,7 @@ const ICONS = {
   spark: 'M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z', gear: 'M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', building: 'M4 21V5h10v16M14 10h6v11M8 9h2M8 13h2M8 17h2M17 14h.01M17 18h.01',
   inc: 'M12 19V5M6 11l6-6 6 6', exp: 'M12 5v14M6 13l6 6 6-6', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9h.01',
-  cloud: 'M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1 0 9z', undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',
+  cloud: 'M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1 0 9z', card: 'M3 6h18v12H3zM3 10h18M7 15h4', undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',
 };
 function icon(name, size) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
