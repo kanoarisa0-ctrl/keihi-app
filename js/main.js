@@ -50,6 +50,7 @@ function drawBanner() {
       const go = () => { if (typeof window.__updateReady === 'function') window.__updateReady(); else location.reload(); };
       if (typeof Backup !== 'undefined' && Backup.beforeUpdate) Backup.beforeUpdate(go); else go();
     } })));
+  if (typeof Preview !== 'undefined' && Preview.active) { const pb = Preview.banner(); if (pb) b.append(pb); }
   if (typeof AI !== 'undefined') { try { AI.banners().forEach(x => b.append(x)); } catch (e) { console.warn('[AI] banner', e); } }
   if (st.error) b.append(h('div', { class: 'banner err' }, h('span', { text: st.error }), h('button', { type: 'button', class: 'link', text: '閉じる', onclick: () => { st.error = null; drawBanner(); } })));
 }

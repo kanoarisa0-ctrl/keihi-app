@@ -2,6 +2,17 @@
 'use strict';
 const APP_VERSION = '2.4.0';
 const SCHEMA_VERSION = 1;
+/* プレビュー版の判定: 本番のURL（kanoarisa0-ctrl.github.io）とテスト用の localhost 以外で開かれたときだけ true。
+   プレビューでは本番データと保存場所（オリジン）が別になる。保存できない環境では、その場限りのメモリに保存する */
+const IS_PREVIEW = typeof location !== 'undefined' && !/^(kanoarisa0-ctrl\.github\.io|localhost|127\.0\.0\.1)$/.test(location.hostname);
+if (IS_PREVIEW && typeof window !== 'undefined') {
+  try { window.localStorage.setItem('__t', '1'); window.localStorage.removeItem('__t'); }
+  catch (e) {
+    const m = new Map();
+    const mem = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), clear: () => m.clear(), key: i => [...m.keys()][i] || null, get length() { return m.size; } };
+    try { Object.defineProperty(window, 'localStorage', { value: mem, configurable: true }); } catch (e2) { /* 置き換えできない環境 */ }
+  }
+}
 
 /* ---------- DOM ---------- */
 function h(tag, attrs, ...kids) {

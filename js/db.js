@@ -44,7 +44,7 @@ const DB = (() => {
 
   /* iOS Safari ではバックグラウンド復帰時などに IndexedDB の接続が切れることがある（"Connection to Indexed Database server lost"）。
      接続が切れていたら1回だけ開き直して再試行する */
-  async function query(storeName, mode, action) {
+  let query = async function (storeName, mode, action) {
     try {
       if (!dbInstance) { if (!initP) initP = openDB(); await initP; }
       return await query1(storeName, mode, action);
@@ -71,9 +71,32 @@ const DB = (() => {
     });
   }
 
+  /* メモリ上の保存先（プレビュー版で IndexedDB が使えない場合のみ） */
+  let mem = null;
+  function useMemory() {
+    mem = {}; for (const n of Object.keys(STORES)) mem[n] = new Map();
+    let seq = 0;
+    query = async (storeName, mode, action) => {
+      const m = mem[storeName];
+      const fake = { get: k => ({ result: m.get(k) }), put: o => { const k = o.id != null ? o.id : ++seq; m.set(k, o); return { result: k }; }, delete: k => { m.delete(k); return {}; },
+        clear: () => { m.clear(); return {}; }, getAll: () => ({ result: [...m.values()] }), getAllKeys: () => ({ result: [...m.keys()] }) };
+      return action(fake).result;
+    };
+    dbReady = true; console.warn('[DB] プレビュー: 端末に保存できないため、この画面を閉じるまでの一時的な保存で動作します');
+  }
   return {
-    async init() { if (!dbReady) { if (!initP) initP = openDB(); await initP; } },
+    async init() {
+      if (dbReady) return;
+      if (!initP) initP = openDB();
+      try { await initP; }
+      catch (e) {
+        // プレビュー版だけ: 保存できない環境（埋め込み表示など）ではメモリに保存して動かす（本番では使わない）
+        if (typeof IS_PREVIEW !== 'undefined' && IS_PREVIEW) { useMemory(); return; }
+        throw e;
+      }
+    },
     isReady: () => dbReady,
+    isMemory: () => !!mem,
     async get(store, key) { return query(store, 'readonly', s => s.get(key)); },
     async put(store, obj) { return query(store, 'readwrite', s => s.put(obj)); },
     async delete(store, key) { return query(store, 'readwrite', s => s.delete(key)); },
