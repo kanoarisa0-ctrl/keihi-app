@@ -81,6 +81,32 @@ async function step(name, f) {
     await page.waitForFunction(() => !Store.txs().some(t => t.supId));
     assert.ok(await page.evaluate(() => [...Store.st.tx.values()].some(t => t.supId && t.del)), '連動収入がごみ箱にない');
   });
+  await step('29. 回帰: 設定を続けて保存しても前の内容が消えず、再起動後も残る', async () => {
+    await page.evaluate(() => { Store.saveSettings({ rates: Object.assign({}, Store.st.settings.rates, { USD: 151.5 }) }); });
+    await page.evaluate(() => { Store.saveSettings({ rates: Object.assign({}, Store.st.settings.rates, { EUR: 162.25 }) }); });
+    await page.waitForTimeout(400);
+    await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])');
+    const r = await page.evaluate(() => Store.st.settings.rates);
+    assert.strictEqual(r.USD, 151.5, '先に保存した設定が消えた'); assert.strictEqual(r.EUR, 162.25);
+  });
+  await step('30. 異常系: 保存容量不足で書き込みに失敗しても、画面上のデータは残り、警告が出て、回復後に保存できる', async () => {
+    await page.evaluate(() => {
+      window.__origPut = DB.put;
+      DB.put = () => Promise.reject(Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' }));
+      Store.put('tx', { id: 'quota-test', kind: 'exp', date: '2026-11-02', amount: 777, cur: 'JPY', rate: 1, jpy: 777, payee: '容量テスト', cat: '食費', burden: 'self', tax: 'review', receiptIds: [] });
+    });
+    await page.waitForFunction(() => /保存に失敗/.test(Store.st.error || ''), null, { timeout: 5000 });
+    assert.ok(await page.evaluate(() => Store.txs().some(t => t.id === 'quota-test')), '失敗時に画面上のデータが消えた');
+    await page.waitForFunction(() => /保存に失敗/.test(document.getElementById('banner').textContent), null, { timeout: 3000 }).catch(() => { throw new Error('利用者に警告が表示されていない'); });
+    await page.evaluate(() => { DB.put = window.__origPut; Store.put('tx', Store.st.tx.get('quota-test')); });
+    await page.evaluate(id => Store.written(id), 'quota-test');
+    await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])');
+    assert.ok(await page.evaluate(() => Store.txs().some(t => t.id === 'quota-test')), '回復後の保存ができていない');
+  });
+  await step('31. 回帰: 日本時間0〜9時の記録日時が前日として表示されない', async () => {
+    const d = await page.evaluate(() => { const iso = new Date(2026, 10, 3, 2, 30).toISOString(); return [iso.slice(0, 10), localDate(iso)]; });
+    assert.strictEqual(d[1], '2026-11-03', '端末の現地日付になっていない: ' + d);
+  });
   await ctx.close(); srv.kill();
   const pass = results.filter(r => r[0] === 'PASS').length;
   console.log('\n=== 結果（UX） ===\n' + pass + '/' + results.length + ' PASS');
