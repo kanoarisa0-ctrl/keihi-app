@@ -22,6 +22,8 @@ const APP_ASSETS = [
   './js/db.js', './js/auth.js', './js/sync.js', './js/fx.js', './js/ai-prompt.js', './js/ai.js',
   './vendor/ocr-worker.js',   // 自作の薄いラッパーのためアプリ本体扱い
   './manifest.json',
+  './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
+  './icons/icon-512-maskable.png', './icons/favicon-32.png',
 ];
 
 const VENDOR_ASSETS = [

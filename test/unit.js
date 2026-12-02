@@ -221,8 +221,20 @@ t('更新管理: 版数表記が全ファイルで一致し、Service Worker が
   // デプロイ時に BUILD_ID を置換するため、この行の形を変えてはいけない（.github/workflows/deploy.yml）
   assert.ok(/^const BUILD_ID = 'dev';$/m.test(sw), "service-worker.js に const BUILD_ID = 'dev'; の行が無い");
   const listed = new Set((sw.match(/'\.\/[^']+'/g) || []).map(x => x.slice(3, -1)));
-  const files = [...fs.readdirSync(path.join(root, 'js')).map(f => 'js/' + f), ...fs.readdirSync(path.join(root, 'vendor')).map(f => 'vendor/' + f)];
+  const files = [...fs.readdirSync(path.join(root, 'js')).map(f => 'js/' + f), ...fs.readdirSync(path.join(root, 'vendor')).map(f => 'vendor/' + f), ...fs.readdirSync(path.join(root, 'icons')).map(f => 'icons/' + f)];
   const missing = files.filter(f => !listed.has(f));
   assert.deepStrictEqual(missing, [], 'Service Worker のキャッシュ一覧に無いファイルがある（オフラインで読めなくなる）');
+});
+t('マニフェスト: ホーム画面のアプリを継続利用できる（start_url/scope 不変・id なし）、アイコンが公開・キャッシュされる', () => {
+  const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..');
+  const m = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+  assert.strictEqual(m.start_url, './'); assert.strictEqual(m.scope, './');
+  assert.ok(!('id' in m), 'manifest に id を追加すると既存のホーム画面アプリと別物扱いになりうる');
+  const deploy = fs.readFileSync(path.join(root, '.github/workflows/deploy.yml'), 'utf8');
+  assert.ok(/cp -r [^\n]*\bicons\b[^\n]* dist\//.test(deploy), 'deploy.yml が icons/ を公開フォルダにコピーしていない');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const refs = [...m.icons.map(i => i.src), ...[...html.matchAll(/<link rel="(?:apple-touch-icon|icon)"[^>]*href="([^"]+)"/g)].map(x => x[1])];
+  assert.ok(refs.some(r => /apple-touch-icon/.test(html) && /icon-180\.png$/.test(r)));
+  for (const r of refs) assert.ok(fs.existsSync(path.join(root, r)), 'アイコンが無い: ' + r);
 });
 console.log('\n' + n + ' unit tests passed');
