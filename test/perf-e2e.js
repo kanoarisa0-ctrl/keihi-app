@@ -151,11 +151,11 @@ async function todoCount(page, id) { const el = await page.$('#todo-' + id); ret
     assert.strictEqual(await page.$$eval('#ai-review .ai-row', x => x.length), EXPECT.aiReview);
     await page.evaluate(() => Sheet.closeAll());
     // 同期モジュールが未送信・エラーを報告したら表示され、設定画面へ移動する
-    await page.evaluate(() => { window.CloudSync = { status: () => ({ pending: 3 }) }; location.hash = 'tx'; });
+    await page.evaluate(() => { window.__csStatus = CloudSync.status; window.__pc = Store.pendingCount; CloudSync.status = () => Object.assign(window.__csStatus(), { configured: true, signedIn: true, pending: 3 }); Store.pendingCount = () => 3; location.hash = 'tx'; });
     await goHome(page);
     assert.strictEqual(await todoCount(page, 'sync'), 3);
     await tapTo('sync', '#config');
-    await page.evaluate(() => { delete window.CloudSync; });
+    await page.evaluate(() => { CloudSync.status = window.__csStatus; Store.pendingCount = window.__pc; });
   });
 
   await step('P6. 領収書2,000件: 画面は1.5秒以内に表示され、最初は120枚以下だけ描画し、スクロールで続きを表示する（縮小画像を別に保存・元画像はそのまま）', async () => {
