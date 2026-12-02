@@ -13,8 +13,8 @@
 | 項目 | 内容 |
 |---|---|
 | 正本（唯一の保存場所） | GitHub `https://github.com/kanoarisa0-ctrl/keihi-app`（公開リポジトリ） |
-| 本番ブランチ | `main`（最新: `2f9678b`、アプリ本体の最終変更は `2e23c5f`） |
-| 引き継ぎ資料の更新ブランチ | `handoff/2026-12-02-docs`（GitHub に push 済み。main への反映はユーザー確認後） |
+| 本番ブランチ | `main`（引き継ぎ資料を反映済み。アプリ本体の最終変更は `2e23c5f`＝v2.2.0） |
+| 引き継ぎ資料の更新ブランチ | `handoff/2026-12-02-docs`（push 済み・main に反映済み） |
 | 公開URL（PWA） | `https://kanoarisa0-ctrl.github.io/keihi-app/`（変更しない） |
 | 作業時のローカルパス | Claude Code クラウド環境では `/home/user/keihi-app`（セッションごとに新しく取得される一時領域。保存場所ではない） |
 | ユーザーの実データ | iPhone の Safari（ホーム画面アプリ）内の IndexedDB / localStorage のみ。GitHub・Claude には無い |
@@ -78,17 +78,17 @@
 ```
 このリポジトリは「アスリート収支ノート」（経費管理・経費精算PWA）です。別アカウントから引き継いで開発を再開します。
 
-まず CLAUDE.md → MASTER_BRIEF.md → DEVELOPMENT_STATUS.md → TODO.md を読み、次を守ってください。
+まず CLAUDE.md → MASTER_BRIEF.md（特に「K. 開発要件（2026-12-02 確定）」）→ DEVELOPMENT_STATUS.md → TODO.md を読み、次を守ってください。K節の仕様は決定済みなので、改めて一から確認しなくてよいです。
 - ゼロから作り直さない。実装済み機能を不用意に変更しない。既存データを絶対に消さない
 - 公開URL https://kanoarisa0-ctrl.github.io/keihi-app/ と同じPWA・同じリポジトリを使い続ける
 - 不明点は推測で仕様変更せず、私に質問する
 - APIキー・個人情報・会社情報・実物の領収書画像をGitHubに入れない
 
-最初に TODO.md の「次の Claude Code が最初に取り組むべき作業（P0）」を順に実施してください。
-- git の状態確認。handoff/2026-12-02-docs ブランチが main に未反映なら、差分を見せてから反映してよいか私に確認
-- npm install と npm test（単体20件・E2E19件）
-- 公開版が main（v2.2.0）と一致しているか、GitHub Actions のデプロイ結果の確認
-その結果と、私に実機で確認してほしいこと・判断してほしいことを報告してください。新規開発はその後に、私と優先順位を決めてから始めます。
+最初に git の状態確認と npm install・npm test（単体20件・E2E19件）を行い、その後 TODO.md の「開発ロードマップ」をステップ1から進めてください。
+- コミットは noreply アドレス（CLAUDE.md 記載）で行い、承認なしに force push しない。Git の過去履歴は書き換えない
+- 有料サービスの契約・APIキー取得は事前に私の承認を得る
+- 機能の状態は「実装済み／自動テスト済み／実機未確認」を区別して DEVELOPMENT_STATUS.md に記録し、作業の区切りごとに引き継ぎ資料を更新する
+- アプリ本体を変更して main に反映する前に、バックアップ作成を私に依頼する
 
 私の最終目的は、アスリートとしての事務作業（特に領収書管理・経費精算・収支管理）にかかる時間を大幅に削減することです。見た目より、毎日使える安定した実用アプリを優先してください。
 ```
