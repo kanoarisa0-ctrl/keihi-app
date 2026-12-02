@@ -11,7 +11,7 @@ const STATIC_ASSETS = [
   './index.html',
   './js/core.js', './js/calc.js', './js/store.js', './js/ocr.js', './js/ui.js',
   './js/forms.js', './js/views1.js', './js/views2.js', './js/io.js', './js/main.js',
-  './js/db.js', './js/auth.js', './js/sync.js',
+  './js/db.js', './js/auth.js', './js/sync.js', './js/fx.js',
   './vendor/jszip.min.js', './vendor/tesseract.min.js', './vendor/pdf.min.js',
   './vendor/pdf.worker.min.js', './vendor/ocr-worker.js',
   './vendor/worker.min.js', './vendor/xlsx.full.min.js',
@@ -52,8 +52,8 @@ self.addEventListener('fetch', e => {
   if (method !== 'GET') return;
 
   const urlObj = new URL(url);
-  // Supabase API・認証情報付きリクエストはキャッシュしない
-  const isApi = urlObj.hostname.includes('supabase') || urlObj.pathname.startsWith('/api');
+  // Supabase API・為替レートAPI・認証情報付きリクエストはキャッシュしない（独自のフォールバックを別途持つため）
+  const isApi = urlObj.hostname.includes('supabase') || urlObj.hostname.includes('frankfurter.app') || urlObj.pathname.startsWith('/api');
   const isVendor = url.includes('/vendor/') || url.includes('vendor%2F');
   const isLanguage = LANGUAGE_DATA.some(p => url.endsWith(p) || url.includes(p.replace(/^\.\//,'')));
 

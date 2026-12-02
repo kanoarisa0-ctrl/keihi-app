@@ -26,10 +26,10 @@ const Ocr = (() => {
     for (const [c, re] of tests) if (re.test(T)) return c;
     return /[ぁ-んァ-ヶ]/.test(t) ? 'JPY' : '';
   }
-  const TOTAL_STRONG = /総合計|領収金額|ご請求金額|請求金額|お支払い?金額|ご利用金額|お買上げ?金額|GRANDTOTAL|AMOUNTDUE|BALANCEDUE|TOTALDUE|TOTALAMOUNT|AMOUNTPAID|TOTALTTC|GESAMTBETRAG/i;
-  const TOTAL_WEAK = /合計|お会計|TOTAL|AMOUNT|MONTANT|SUMME|TOTALE|IMPORTE|金額/i;
-  const NOT_TOTAL = /小計|SUBTOTAL|SUB-TOTAL|お預|お釣|釣銭|CHANGE|TENDER|点数|ポイント|POINT|対象|税率|内税|外税|消費税|VAT|GST|TAX/i;
-  const TAX_RE = /消費税|内税|外税|税額|VAT|GST|\bTAX\b|TVA|MWST|IVA/i;
+  const TOTAL_STRONG = /総合計|領収金額|ご請求金額|請求金額|お支払い?金額|ご利用金額|お買上げ?金額|應付金額|应付金额|實付金額|实付金额|總金額|总金额|消費合計|GRANDTOTAL|AMOUNTDUE|BALANCEDUE|TOTALDUE|TOTALAMOUNT|AMOUNTPAID|TOTALTTC|GESAMTBETRAG/i;
+  const TOTAL_WEAK = /合計|合计|總計|总计|總額|总额|應付|应付|實付|实付|お会計|TOTAL|AMOUNT|MONTANT|SUMME|TOTALE|IMPORTE|金額/i;
+  const NOT_TOTAL = /小計|小计|SUBTOTAL|SUB-TOTAL|お預|お釣|釣銭|找零|找續|折扣|CHANGE|TENDER|点数|ポイント|POINT|対象|税率|稅率|内税|外税|消費税|消费税|稅額|税额|VAT|GST|TAX/i;
+  const TAX_RE = /消費税|消费税|内税|外税|税額|稅額|税额|VAT|GST|\bTAX\b|TVA|MWST|IVA/i;
   const TITLE_RE = /^(領収[書証]|レシート|RECEIPT|INVOICE|TAXINVOICE|お買上げ?明細|ご利用明細|納品書|請求書|明細書|毎度ありがとうございます.*|THANKYOU.*)$/i;
 
   /* OCRテキスト → 入力候補。確定はせず、必ず本人が確認・修正する */
@@ -110,19 +110,61 @@ const Ocr = (() => {
     ['消耗品費', /AMAZON|アマゾン|ヨドバシ|ダイソー|文具|コピー|キンコーズ|100円/i],
     ['食費', /RESTAURANT|CAF[EÉ]|レストラン|食堂|弁当|スーパー|セブン|ファミリーマート|ローソン|STARBUCKS|スターバックス|マクドナルド|FOOD|COFFEE|BISTRO|居酒屋|カフェ|ベーカリー|BAKERY/i],
   ];
-  /* カテゴリー候補: ①過去の同じ支払先 ②キーワード。候補に過ぎないので必ず変更可能 */
+  /* カテゴリー候補: ①過去の同じ支払先（直近の登録を優先＝修正内容がそのまま次回に反映される）②キーワード */
   function suggestCat(payee, text, history, kind) {
     const k = norm(payee);
     if (k && history) {
-      const cnt = {};
-      for (const t of history) if (t.kind === (kind || 'exp') && t.cat && norm(t.payee) === k) cnt[t.cat] = (cnt[t.cat] || 0) + 1;
-      const best = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
-      if (best) return { cat: best[0], why: '過去の登録' };
+      const matches = history.filter(t => t.kind === (kind || 'exp') && t.cat && norm(t.payee) === k);
+      if (matches.length) {
+        const latest = matches.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.updated || '').localeCompare(a.updated || ''))[0];
+        return { cat: latest.cat, why: '前回の登録（' + fmtDate(latest.date) + '）' };
+      }
     }
     if (kind === 'inc') return null;
     const hay = (payee || '') + ' ' + (text || '');
     for (const [cat, re] of CAT_RULES) if (re.test(hay)) return { cat, why: 'キーワード' };
     return null;
+  }
+
+  /* ---- 支払先のOCR誤認識対策 ---- */
+  function levenshtein(a, b) {
+    a = String(a); b = String(b);
+    const m = a.length, n = b.length;
+    if (!m) return n; if (!n) return m;
+    let prev = Array.from({ length: n + 1 }, (_, i) => i);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[n];
+  }
+  /* 意味不明な文字列（記号・数字ばかり、極端に短い/長い）をそのまま確定しない */
+  function looksSanePayee(s) {
+    s = String(s || '').trim();
+    if (s.length < 2 || s.length > 40) return false;
+    if (/^[\d\s\-.:/()¥$€£,]+$/.test(s)) return false;
+    const letters = (s.match(/[A-Za-zぁ-んァ-ヶ一-龠]/g) || []).length;
+    return letters / s.length >= 0.4;
+  }
+  /* OCRで読み取った支払先を、過去の登録履歴と照合して訂正する。
+     近い名称が履歴にあればそちらを採用（OCRの誤認識を自動訂正・confident:true）。
+     無ければ読み取り結果をそのまま使うが、文字列が不自然なら confident:false にして確認を促す。 */
+  function correctPayee(raw, history) {
+    raw = String(raw || '').trim();
+    if (!raw) return null;
+    const names = [...new Set((history || []).map(t => t.payee).filter(Boolean))];
+    let best = null, bestDist = Infinity;
+    for (const name of names) {
+      if (name === raw) return { payee: raw, confident: true };
+      const d = levenshtein(norm(raw), norm(name));
+      if (d < bestDist) { bestDist = d; best = name; }
+    }
+    if (best != null) {
+      const maxLen = Math.max(norm(raw).length, norm(best).length) || 1;
+      if (bestDist > 0 && bestDist <= Math.max(1, Math.floor(maxLen * 0.3))) return { payee: best, confident: true };
+    }
+    return { payee: raw, confident: looksSanePayee(raw) };
   }
 
   /* ---- Tesseract（端末内OCR。画像は外部に送信されない） ---- */
@@ -167,6 +209,6 @@ const Ocr = (() => {
     text = (r.data && r.data.text) || '';
     return { text, fields: parse(text), via: 'tesseract' };
   }
-  return { parse, parseAmt, suggestCat, recognize, detectCurrency, onProgress: null };
+  return { parse, parseAmt, suggestCat, recognize, correctPayee, looksSanePayee, detectCurrency, onProgress: null };
 })();
 if (typeof module !== 'undefined') module.exports = Ocr;

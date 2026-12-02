@@ -95,6 +95,10 @@ textarea.inp{resize:vertical}
 .field-hint{font-size:.75rem;color:var(--ink3)}
 .form{display:flex;flex-direction:column;gap:14px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+/* 利用日(ネイティブ日付ピッカー)と支払先を横並びにする行。日付側は内容に応じた幅、支払先側が残りを使う（重なり防止） */
+.grid-date-payee{display:grid;grid-template-columns:minmax(128px,auto) 1fr;gap:10px;min-width:0}
+.grid-date-payee .field{min-width:0}
+.inp.needs-review{border-color:var(--neg);background:var(--err-bg)}
 .amount-row{display:grid;grid-template-columns:1fr 104px;gap:8px}
 .amount-inp{font-size:1.75rem;font-weight:700;min-height:60px;font-variant-numeric:tabular-nums}
 .cur-sel{min-height:60px;font-weight:600}
@@ -252,7 +256,7 @@ button.stat{border:1px solid transparent} button.stat:hover{border-color:var(--l
 .add-item.primary{background:var(--btn-bg);color:var(--btn-fg);border-color:var(--btn-bg)} .add-item.primary small{color:inherit;opacity:.8}
 #toasts{position:fixed;left:0;right:0;bottom:calc(var(--tab-h) + env(safe-area-inset-bottom,0px) + 26px);z-index:90;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;padding:0 16px}
 .toast{background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:99px;font-size:.875rem;font-weight:600;box-shadow:var(--shadow);transition:opacity .3s;max-width:100%}
-.toast.err{background:var(--neg);color:#fff} .toast.ok{background:var(--pos);color:#fff} .toast.out{opacity:0}
+.toast.err{background:var(--neg);color:#fff} .toast.ok{background:var(--pos);color:#fff} .toast.warn{background:var(--warn-bg);color:var(--warn)} .toast.out{opacity:0}
 .copy-box{display:flex;flex-direction:column;gap:6px;align-items:flex-start} .copy-ta{font-size:.875rem;line-height:1.6}
 .list-ed{display:flex;flex-direction:column;gap:6px}
 .list-ed-row{display:flex;gap:6px;align-items:center} .list-ed-row select{width:auto;flex:none}
@@ -312,6 +316,7 @@ button.stat{border:1px solid transparent} button.stat:hover{border-color:var(--l
   <script src="./js/sync.js"></script>
   <script src="./js/store.js"></script>
   <script src="./js/ocr.js"></script>
+  <script src="./js/fx.js"></script>
   <script src="./js/ui.js"></script>
   <script src="./js/forms.js"></script>
   <script src="./js/views1.js"></script>

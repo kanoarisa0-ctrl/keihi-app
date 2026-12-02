@@ -101,7 +101,11 @@ function field(label, control, hint) {
   return h('label', { class: 'field' }, h('span', { class: 'field-label', text: label }), control, hint ? h('span', { class: 'field-hint', text: hint }) : null);
 }
 function inp(id, type, value, attrs) {
-  return h('input', Object.assign({ id, type: type || 'text', class: 'inp', value: value == null ? '' : value, autocomplete: 'off' }, attrs || {}));
+  const base = { id, type: type || 'text', class: 'inp', value: value == null ? '' : value, autocomplete: 'off' };
+  // iOSのネイティブ日付ピッカーは端末のカレンダー設定が「和暦」だと和暦表示になる。
+  // lang に -u-ca-gregory を指定すると西暦（グレゴリオ暦）表示に固定され、表示幅も縮むため隣の項目との重なりも防げる
+  if ((type === 'date' || type === 'datetime-local') && !(attrs && 'lang' in attrs)) base.lang = 'ja-JP-u-ca-gregory';
+  return h('input', Object.assign(base, attrs || {}));
 }
 function sel(id, options, value, attrs) {
   const s = h('select', Object.assign({ id, class: 'inp' }, attrs || {}));

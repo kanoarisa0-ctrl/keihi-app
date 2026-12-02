@@ -295,6 +295,86 @@ function makeReceiptPng(dir) {
     await ctxB.close();
   });
 
+  // ---- 今回の修正分の回帰テスト: 為替レート自動取得、日付UI、レイアウト崩れ ----
+  const profileDir3 = path.join(OUT, 'profile-fx');
+  fs.rmSync(profileDir3, { recursive: true, force: true });
+  const ctxC = await chromium.launchPersistentContext(profileDir3, { viewport: { width: 375, height: 800 }, executablePath: '/opt/pw-browsers/chromium' });
+  const pageC = await ctxC.newPage();
+  // Service WorkerはページのfetchとCDPのネットワーク層の間で先にリクエストを処理してしまい、
+  // page.route() によるAPIモックより先にSW内部のfetch()が実行されてしまう（Playwrightの既知の制約）。
+  // このテストブロックではFXモジュール自体の挙動だけを見たいため、SW登録を無効化しておく。
+  await pageC.addInitScript(() => { try { navigator.serviceWorker.register = () => Promise.resolve({}); } catch (e) {} });
+
+  const isFrankfurter = url => url.hostname.includes('frankfurter.app');
+  // unroute()後も直前のハンドラが残るケースがあり得るため、1つのハンドラ内でモードを切り替える方式にする
+  let fxMockMode = 'success';
+  await pageC.route(isFrankfurter, route => {
+    if (fxMockMode === 'abort') return route.abort('failed');
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ amount: 1, base: 'USD', date: '2026-11-28', rates: { JPY: 150 } }) });
+  });
+  await step('11. 為替レートをオンラインで自動取得し、日本円換算額も自動入力される', async () => {
+    fxMockMode = 'success';
+    await pageC.goto(BASE, { waitUntil: 'networkidle' });
+    await pageC.waitForSelector('#app:not([hidden])');
+    await pageC.click('#q-exp');
+    await pageC.waitForSelector('#f-amount');
+    await pageC.fill('#f-amount', '100');
+    await pageC.selectOption('#f-cur', 'USD');
+    await pageC.waitForFunction(() => document.getElementById('f-rate').value === '150', { timeout: 10000 });
+    const jpy = await pageC.inputValue('#f-jpy');
+    assert.strictEqual(jpy, '15000', '日本円換算額が自動計算されていない: ' + jpy);
+    const note = await pageC.textContent('.fx-box-wrap .note');
+    assert.ok(/自動取得しました/.test(note), 'オンライン取得の説明文が表示されていない: ' + note);
+    await pageC.click('#tx-save');
+    await pageC.waitForTimeout(300);
+  });
+
+  await step('12. 為替レート取得に失敗しても領収書・外貨金額を保存できる（レート未確定）', async () => {
+    fxMockMode = 'abort';
+    await pageC.evaluate(() => localStorage.removeItem('kh_fx_cache_v1'));
+    await pageC.reload({ waitUntil: 'networkidle' });
+    await pageC.waitForSelector('#app:not([hidden])');
+    const before = await pageC.evaluate(() => Store.txs().length);
+    await pageC.click('#q-exp');
+    await pageC.waitForSelector('#f-amount');
+    await pageC.fill('#f-amount', '200');
+    await pageC.fill('#f-payee', 'レート不明テスト');
+    await pageC.selectOption('#f-cat', { index: 1 });
+    await pageC.selectOption('#f-cur', 'EUR');
+    await pageC.waitForFunction(() => /自動取得できませんでした|暫定レート/.test(document.querySelector('.fx-box-wrap .note').textContent), { timeout: 10000 });
+    await pageC.click('#tx-save'); // レート未入力のまま保存 -> ブロックされないこと
+    await pageC.waitForTimeout(300);
+    const after = await pageC.evaluate(() => Store.txs().length);
+    assert.strictEqual(after, before + 1, 'レート不明のため保存がブロックされてしまっている');
+    const saved = await pageC.evaluate(() => Store.txs().find(t => t.payee === 'レート不明テスト'));
+    assert.ok(saved && saved.rateMissing, '保存された取引に rateMissing フラグが付いていない');
+    await pageC.goto(BASE + '#tx');
+    await pageC.waitForSelector('text=レート不明テスト');
+    assert.ok(await pageC.locator('.pill', { hasText: 'レート未確定' }).count(), '一覧に「レート未確定」のピルが表示されていない');
+  });
+
+  await step('13. 日付入力欄が西暦（グレゴリオ暦）表示に固定されている', async () => {
+    await pageC.goto(BASE + '#home');
+    await pageC.click('#q-exp');
+    await pageC.waitForSelector('#f-date');
+    const lang = await pageC.getAttribute('#f-date', 'lang');
+    assert.strictEqual(lang, 'ja-JP-u-ca-gregory', '日付入力に lang=ja-JP-u-ca-gregory が設定されていない（iOSで和暦表示になる恐れ）: ' + lang);
+  });
+
+  await step('14. 利用日と支払先の入力欄が重ならない（iPhone幅）', async () => {
+    const [dateBox, payeeBox] = await Promise.all([
+      pageC.locator('#f-date').boundingBox(),
+      pageC.locator('#f-payee').boundingBox(),
+    ]);
+    assert.ok(dateBox && payeeBox, '入力欄の位置を取得できない');
+    const overlapX = Math.max(0, Math.min(dateBox.x + dateBox.width, payeeBox.x + payeeBox.width) - Math.max(dateBox.x, payeeBox.x));
+    const overlapY = Math.max(0, Math.min(dateBox.y + dateBox.height, payeeBox.y + payeeBox.height) - Math.max(dateBox.y, payeeBox.y));
+    assert.ok(!(overlapX > 2 && overlapY > 2), '利用日と支払先の入力欄が重なっている (date=' + JSON.stringify(dateBox) + ' payee=' + JSON.stringify(payeeBox) + ')');
+    await pageC.click('#tx-save').catch(() => {});
+  });
+
+  await ctxC.close();
+
   stopServer();
 
   console.log('\n=== 結果 ===');

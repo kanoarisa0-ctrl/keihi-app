@@ -63,6 +63,8 @@ function normDate(v) {
   if (m) return valid(+m[1], +m[2], +m[3]);
   m = s.match(/令和\s*(\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})/);
   if (m) return valid(2018 + +m[1], +m[2], +m[3]);
+  m = s.match(/民[國国]\s*(\d{1,3})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})/); // 台湾の民国暦（香港・台湾の領収書）
+  if (m) return valid(1911 + +m[1], +m[2], +m[3]);
   m = s.match(/^(20\d{2})(\d{2})(\d{2})$/);
   if (m) return valid(+m[1], +m[2], +m[3]);
   m = s.match(/(\d{1,2})\s*[-\/.]\s*(\d{1,2})\s*[-\/.]\s*(20\d{2})/); // 日/月/年（欧州式を優先、月>12なら入替）
@@ -115,4 +117,4 @@ const INC_CLS = [['misc', '副業・雑所得'], ['salary', '給与'], ['other',
 const INC_CLS_LABEL = Object.fromEntries(INC_CLS);
 const RC_STATUS = { new: '未処理', review: '確認待ち', done: '登録済み', wait: '精算待ち', settled: '精算済み' };
 
-if (typeof module !== 'undefined') module.exports = { num, normDate, norm, sum, groupBy, yen, today, uid, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX };
+if (typeof module !== 'undefined') module.exports = { num, normDate, norm, sum, groupBy, yen, today, uid, fmtDate, shortDate, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX };

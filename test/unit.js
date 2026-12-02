@@ -11,6 +11,43 @@ t('num / normDate', () => {
   assert.strictEqual(core.normDate('2026/3/5'), '2026-03-05'); assert.strictEqual(core.normDate('2026年11月30日'), '2026-11-30');
   assert.strictEqual(core.normDate('令和8年1月2日'), '2026-01-02'); assert.strictEqual(core.normDate(46000), '2025-12-09');
   assert.strictEqual(core.normDate('15/03/2026'), '2026-03-15'); assert.strictEqual(core.normDate('Mar 5, 2026'), '2026-03-05'); assert.strictEqual(core.normDate('abc'), '');
+  // 台湾の民国暦（香港・台湾の領収書でよく使われる）
+  assert.strictEqual(core.normDate('民國115年11月28日'), '2026-11-28'); assert.strictEqual(core.normDate('民国113年1月2日'), '2024-01-02');
+});
+
+t('OCR: 支払先の誤認識訂正・意味不明な文字列の除外', () => {
+  const history = [
+    { kind: 'exp', payee: 'セブンイレブン渋谷店', cat: '食費' },
+    { kind: 'exp', payee: 'ホテルサンプル東京', cat: '宿泊費' },
+  ];
+  // OCRの軽微な誤読（1文字違い）は過去の支払先に自動訂正される
+  assert.deepStrictEqual(Ocr.correctPayee('セブンイレブン渋谷店', history), { payee: 'セブンイレブン渋谷店', confident: true });
+  assert.strictEqual(Ocr.correctPayee('セブンイレブン渋各店', history).payee, 'セブンイレブン渋谷店');
+  assert.strictEqual(Ocr.correctPayee('セブンイレブン渋各店', history).confident, true);
+  // 初めての支払先はそのまま使うが、文字列として自然なら confident
+  assert.strictEqual(Ocr.correctPayee('新しいカフェ', history).confident, true);
+  // 記号・数字だらけの意味不明な文字列は confident:false にして確認を促す
+  assert.strictEqual(Ocr.looksSanePayee('1234-5678'), false);
+  assert.strictEqual(Ocr.looksSanePayee('###$$$'), false);
+  assert.strictEqual(Ocr.looksSanePayee('スターバックスコーヒー'), true);
+  assert.strictEqual(Ocr.correctPayee(null, history), null);
+});
+
+t('OCR: カテゴリー提案は直近の登録を優先する（修正内容が次回に反映される）', () => {
+  const history = [
+    { kind: 'exp', payee: 'ABC商店', cat: '食費', date: '2026-01-01' },
+    { kind: 'exp', payee: 'ABC商店', cat: '食費', date: '2026-02-01' },
+    { kind: 'exp', payee: 'ABC商店', cat: '消耗品費', date: '2026-03-01' }, // 利用者が最後にこちらへ修正
+  ];
+  const s = Ocr.suggestCat('ABC商店', '', history, 'exp');
+  assert.strictEqual(s.cat, '消耗品費');
+});
+
+t('OCR: 中国語（繁体字・簡体字）の合計・日付キーワード検出', () => {
+  const r1 = Ocr.parse('台北小吃店\n2026年11月28日\n合計\n總額 NT$350');
+  assert.strictEqual(r1.date, '2026-11-28');
+  const r2 = Ocr.parse('香港茶餐廳\nHK$128\n應付金額 HK$128');
+  assert.strictEqual(r2.amount, 128);
 });
 const P = new Map([['pj1', { id: 'pj1', scope: '個人' }], ['pj2', { id: 'pj2', scope: 'TEAM TOHOKU PROJECT' }]]);
 const cats = [{ name: '航空券', sport: true }, { name: '通信費', sport: false }];

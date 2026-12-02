@@ -36,6 +36,7 @@ function txRow(t) {
   if (!isExp && t.incType === 'inkind') pills.push(pill('現物'));
   if (!isExp && t.payStatus !== 'paid' && t.incType !== 'inkind') pills.push(pill('未入金', 'warn'));
   if (t.cur !== 'JPY') pills.push(pill(money(t.amount, t.cur)));
+  if (t.rateMissing) pills.push(pill('レート未確定', 'warn'));
   return h('button', { type: 'button', class: 'tx-row', 'data-id': t.id, onclick: () => openTxForm(t.kind, t) },
     h('span', { class: 'tx-date', text: shortDate(t.date) }),
     h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: t.payee || t.desc || (isExp ? '（支払先未入力）' : '（支払元未入力）') }), h('span', { class: 'tx-sub', text: sub })),
