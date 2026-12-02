@@ -133,7 +133,42 @@ const Store = (() => {
   }
   async function deleteImage(rc) {
     const u = urlCache.get(rc.id); if (u) { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } urlCache.delete(rc.id); }
+    const tp = thumbUrls.get(rc.id); if (tp) { thumbUrls.delete(rc.id); tp.then(x => x && URL.revokeObjectURL(x)).catch(() => {}); }
     try { await DB.delete('images', rc.id); } catch (e) { /* ignore */ }
+    try { await DB.delete('images', THUMB_PREFIX + rc.id); } catch (e) { /* ignore */ }
+  }
+
+  /* ---- 一覧用の縮小画像 ----
+     元画像（id = 領収書ID）には一切手を加えず、縮小版を別レコード（id = 'thumb:<領収書ID>', thumb: true）として保存する。
+     無ければ表示時に作る（大量の領収書でも一覧で元画像を毎回デコードしないため）。消えても次回また作られるだけ */
+  const THUMB_PREFIX = 'thumb:', THUMB_KEEP = 400;
+  const thumbUrls = new Map(); // 領収書ID -> Promise<objectURL>（古いものから破棄する）
+  let thumbQ = Promise.resolve();
+  async function thumbBlob(rc) {
+    try { const rec = await DB.get('images', THUMB_PREFIX + rc.id); if (rec && rec.blob) return rec.blob; } catch (e) { /* 作り直す */ }
+    const src = await imageBlob(rc);
+    if (!src) return null;
+    let small = null;
+    try { small = await Img.compress(src, 320, 0.72); } catch (e) { return src; } // 縮小できない形式は元画像で表示
+    if (!small) return src;
+    DB.put('images', { id: THUMB_PREFIX + rc.id, blob: small, mime: 'image/jpeg', size: small.size, thumb: true }).catch(() => {});
+    return small;
+  }
+  function thumbUrl(rc) {
+    const hit = thumbUrls.get(rc.id);
+    if (hit) { thumbUrls.delete(rc.id); thumbUrls.set(rc.id, hit); return hit; }
+    // 1枚ずつ順番に作る（同時に大量の画像をデコードして画面が固まらないように）
+    const run = () => thumbBlob(rc);
+    const p = (thumbQ = thumbQ.then(run, run)).then(b => (b ? URL.createObjectURL(b) : null));
+    thumbUrls.set(rc.id, p);
+    p.then(u => { if (!u && thumbUrls.get(rc.id) === p) thumbUrls.delete(rc.id); }, () => { if (thumbUrls.get(rc.id) === p) thumbUrls.delete(rc.id); });
+    while (thumbUrls.size > THUMB_KEEP) {
+      const [id, old] = thumbUrls.entries().next().value;
+      thumbUrls.delete(id);
+      // 画面に表示中のものは解放しない（表示が消えないように）
+      old.then(u => { if (u && !document.querySelector('img[src="' + u + '"]')) URL.revokeObjectURL(u); }).catch(() => {});
+    }
+    return p;
   }
 
   /* ---- バックアップ（通常のJSON） ---- */
@@ -275,7 +310,7 @@ const Store = (() => {
 
   return {
     st, init, onChange, onWrite, put, written, hardDelete, trash, restore, txs, rcs, all, trashed, saveSettings,
-    saveImage, imageUrl, imageBlob, deleteImage,
+    saveImage, imageUrl, imageBlob, deleteImage, thumbUrl,
     exportAll, encryptBackup, decryptBackup, encryptBytes, decryptBytes,
     exportEncryptedBackup, planEncryptedRestore, applyEncryptedRestore,
     planRestore, applyRestore, listSnapshots, readSnapshot, download,

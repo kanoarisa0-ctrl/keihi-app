@@ -117,11 +117,27 @@ const Receipts = {
     if (rc.ocr && rc.ocr.text) body.appendChild(h('details', { class: 'ocr-text' }, h('summary', { text: '読み取ったテキスト' }), h('pre', { text: rc.ocr.text })));
     Sheet.open({ title: rc.name || '領収書', body, wide: true });
   },
+  /* 一覧用のサムネイル。画面に近づいてから縮小画像を読み込む（大量の領収書でも一覧がすぐ表示されるように） */
   thumb(rc, cls) {
     const box = h('span', { class: 'thumb ' + (cls || '') }, icon((rc.mime || '').includes('pdf') ? 'doc' : 'image'));
-    if (!(rc.mime || '').includes('pdf')) Store.imageUrl(rc).then(u => { if (u) { clear(box).appendChild(h('img', { src: u, alt: '', loading: 'lazy' })); } }).catch(() => {});
+    if ((rc.mime || '').includes('pdf')) return box;
+    const load = () => Store.thumbUrl(rc).then(u => { if (u) clear(box).appendChild(h('img', { src: u, alt: '', decoding: 'async' })); }).catch(() => {});
+    if (typeof IntersectionObserver === 'undefined') { load(); return box; }
+    const T = Receipts.thumbLoaders;
+    if (!Receipts.thumbIO) Receipts.thumbIO = new IntersectionObserver(es => es.forEach(e => {
+      if (!e.isIntersecting) return;
+      Receipts.thumbIO.unobserve(e.target);
+      const f = T.get(e.target); T.delete(e.target); if (f) f.load();
+    }), { rootMargin: '400px 0px' });
+    // 画面の作り直しで外れた（一度も表示されなかった）要素の監視を解除する
+    const now = Date.now();
+    if (T.size > 300) for (const [el, x] of [...T]) if (!el.isConnected && now - x.at > 3000) { Receipts.thumbIO.unobserve(el); T.delete(el); }
+    T.set(box, { load, at: now });
+    Receipts.thumbIO.observe(box);
     return box;
   },
+  thumbIO: null,
+  thumbLoaders: new Map(),
 };
 
 /* ---- 国名から通貨を推測する（遠征を選んだ時の通貨初期値に使う、あくまで提案で確定はしない） ---- */

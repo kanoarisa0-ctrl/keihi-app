@@ -226,3 +226,31 @@ function monthChart(rows, onPick) {
     svg, tip);
 }
 function ymLabel(p) { return p.length === 4 ? p + '年' : p.slice(0, 4) + '年' + +p.slice(5) + '月'; }
+/* 長い一覧を少しずつ描画する（最初に first 件、残りは「さらに表示」ボタンが画面に近づいたら step 件ずつ）。
+   box に行を追加し、box の直後に置く「さらに表示」ボタンを返す（全件描画済みなら null） */
+function lazyList(box, items, render, opts) {
+  opts = Object.assign({ first: 60, step: 60, max: Infinity, id: null }, opts || {});
+  const total = Math.min(items.length, opts.max);
+  let n = 0, io = null;
+  const more = h('button', { type: 'button', class: 'btn lazy-more', id: opts.id, onclick: () => add() });
+  function add() {
+    const end = Math.min(total, n + (n ? opts.step : opts.first));
+    const frag = document.createDocumentFragment();
+    for (; n < end; n++) frag.appendChild(render(items[n], n));
+    box.appendChild(frag);
+    if (n >= total) { if (io) io.disconnect(); more.remove(); return; }
+    more.textContent = 'さらに表示（残り ' + (total - n) + '件）';
+  }
+  add();
+  if (n >= total) return null;
+  if (typeof IntersectionObserver !== 'undefined') {
+    io = new IntersectionObserver(es => {
+      if (!es.some(e => e.isIntersecting) || !more.isConnected) return;
+      add();
+      // 追加後もまだ画面内に見えている場合は、監視の状態が変わらず通知が来ないため続けて追加する
+      requestAnimationFrame(function again() { if (more.isConnected && n < total && more.getBoundingClientRect().top < innerHeight + 300) { add(); requestAnimationFrame(again); } });
+    }, { rootMargin: '300px 0px' });
+    io.observe(more);
+  }
+  return more;
+}

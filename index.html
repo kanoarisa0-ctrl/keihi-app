@@ -318,6 +318,40 @@ button.stat:hover{border-color:var(--line-2)}
   .hero-v{font-size:2.25rem}
   #view>.hero-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 }
+/* ---- home ---- */
+.home-todo-wrap{margin-bottom:18px}
+.home-todo{display:flex;flex-direction:column;gap:10px}
+.home-todo-head{display:flex;justify-content:space-between;align-items:baseline}
+.home-todo-head h2{font-size:1rem;letter-spacing:.02em}
+.home-todo-n{font-size:.8125rem;color:var(--ink2);font-weight:600}
+.home-todo-grid{display:grid;grid-template-columns:1fr;gap:8px}
+.home-todo-item{display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-sm);overflow:hidden;min-width:0}
+.home-todo-main{display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:12px;min-height:64px;padding:10px 12px 10px 14px;color:var(--ink);text-align:left;width:100%;touch-action:manipulation}
+.home-todo-main:hover{background:var(--hover)}
+.home-todo-main>svg:last-child{color:var(--ink3)}
+.home-todo-ic{width:40px;height:40px;border-radius:var(--r-sm);display:grid;place-items:center;background:var(--surface);color:var(--ink2)}
+.home-todo-item.warn .home-todo-ic{background:var(--warn-bg);color:var(--warn)}
+.home-todo-ic.ok{background:var(--ok-bg);color:var(--pos)}
+.home-todo-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.home-todo-label{display:flex;align-items:baseline;gap:8px;font-weight:700;font-size:.9375rem;line-height:1.35}
+.home-todo-label>span{min-width:0;overflow-wrap:anywhere}
+.home-todo-count{margin-left:auto;font-size:1.0625rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+.home-todo-item.warn .home-todo-count{color:var(--warn)}
+.home-todo-hint{font-size:.8125rem;color:var(--ink2);line-height:1.4;overflow-wrap:anywhere}
+.home-todo-act{margin:0 12px 12px;min-height:48px}
+.home-todo-clear{display:grid;grid-template-columns:40px 1fr;align-items:center;gap:12px;min-height:64px;padding:10px 14px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r)}
+.home-todo-clear small{display:block}
+.filter-chip{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;max-width:100%;margin:0 0 10px;padding:4px 4px 4px 14px;border-radius:var(--r-pill);background:var(--accent-soft);color:var(--ink);font-size:.875rem;font-weight:600}
+.filter-chip-x{display:grid;place-items:center;width:36px;height:36px;border-radius:var(--r-pill);color:var(--ink2)}
+.filter-chip-x:hover{background:var(--hover);color:var(--ink)}
+.lazy-more{display:flex;width:100%;margin-top:10px}
+.home-todo:not(.open) .home-todo-extra{display:none}
+.home-todo-more{width:100%;min-height:48px}
+@media (min-width:900px){
+  .home-todo-grid{grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}
+  .home-todo:not(.open) .home-todo-extra{display:flex}
+  .home-todo-more{display:none}
+}
   </style>
 </head>
 <body>
@@ -338,11 +372,8 @@ button.stat:hover{border-color:var(--line-2)}
   <div id="sheets"></div>
   <div id="toasts" aria-live="polite"></div>
 
-  <!-- 外部ライブラリ -->
-  <script src="./vendor/xlsx.full.min.js"></script>
+  <!-- 外部ライブラリ（Excel・PDF・OCR は使う直前に読み込む: core.js loadLib / ocr.js。JSZip はバックアップ処理が直接使うため常に読み込む） -->
   <script src="./vendor/jszip.min.js"></script>
-  <script src="./vendor/tesseract.min.js"></script>
-  <script src="./vendor/pdf.min.js"></script>
 
   <!-- Supabase SDK は固定読み込みしない。js/auth.js が Supabase 設定（URL・匿名キー）がある時だけ
        動的に読み込む。これにより未設定・オフライン時は外部ネットワークへ一切アクセスしない -->
@@ -363,6 +394,7 @@ button.stat:hover{border-color:var(--line-2)}
   <script src="./js/views2.js"></script>
   <script src="./js/io.js"></script>
   <script src="./js/ai.js"></script>
+  <script src="./js/todo.js"></script>
   <script src="./js/main.js"></script>
 
   <!-- Service Worker登録（オフライン対応・更新管理。アプリ本体の起動には影響しない） -->

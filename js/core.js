@@ -26,6 +26,26 @@ function h(tag, attrs, ...kids) {
 const $ = (s, r) => (r || document).querySelector(s);
 function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
 
+/* ---------- 重いライブラリの遅延読み込み ----------
+   起動時に不要な Excel / PDF ライブラリは、使う直前に読み込む（起動を速くするため）。
+   ファイルは Service Worker が VENDOR_ASSETS としてキャッシュ済みなので、オフラインでも読み込める。
+   失敗したら次回また読み込みを試みる（一度の失敗で永久に使えなくならないように） */
+const LIBS = { xlsx: ['vendor/xlsx.full.min.js', 'XLSX'], pdf: ['vendor/pdf.min.js', 'pdfjsLib'], jszip: ['vendor/jszip.min.js', 'JSZip'], tesseract: ['vendor/tesseract.min.js', 'Tesseract'] };
+const libLoads = {};
+function loadLib(name) {
+  const [src, global] = LIBS[name];
+  if (window[global]) return Promise.resolve(window[global]);
+  if (libLoads[name]) return libLoads[name];
+  libLoads[name] = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = new URL(src, document.baseURI).href;
+    s.onload = () => { window[global] ? resolve(window[global]) : reject(new Error(src + ' の内容が不正です')); };
+    s.onerror = () => { s.remove(); reject(new Error('ライブラリ（' + src + '）を読み込めませんでした。通信状態を確認して、もう一度お試しください。')); };
+    document.head.appendChild(s);
+  }).catch(e => { delete libLoads[name]; throw e; });
+  return libLoads[name];
+}
+
 /* ---------- 値 ---------- */
 const pad2 = n => String(n).padStart(2, '0');
 function today() { const d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }

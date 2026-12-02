@@ -1,0 +1,127 @@
+/* todo.js — ホームの「やること」
+   アプリを開いたらすぐ「いま何をすればよいか」が分かり、タップでその作業の画面へ直接移動できるようにする。
+   件数が0の項目は出さない。すべて0なら「すべて完了」。件数の判定は Calc.todoCounts / Calc.txFlag（取引一覧の絞り込みと同じ定義） */
+'use strict';
+const HomeTodo = (() => {
+  const SHOW = 5;          // スマホで最初に表示する項目数
+  let open = false;       // 「ほか n 項目」を開いているか（画面を描き直しても保つ）
+  const BACKUP_DAYS = 14; // Backup モジュールが無い場合の目安（端末内の自動スナップショットの保持日数と同じ）
+  function daysSince(v) {
+    if (v == null || v === '') return null;
+    const t = typeof v === 'number' || /^\d+$/.test(String(v)) ? +v : Date.parse(v);
+    return isFinite(t) ? Math.max(0, Math.floor((Date.now() - t) / 86400000)) : null;
+  }
+  /* バックアップの案内。Backup モジュール（別途実装）があればその判定に従い、無ければ localStorage の記録から判断する */
+  function backupInfo() {
+    if (typeof Backup !== 'undefined' && Backup && typeof Backup.status === 'function') {
+      try {
+        const s = Backup.status() || {};
+        if (!s.needed) return null;
+        return { days: s.days != null ? s.days : daysSince(s.last || s.lastAt || s.at) };
+      } catch (e) { return null; }
+    }
+    let v = null;
+    try { v = localStorage.getItem('kh_last_backup'); } catch (e) { /* 使えない環境 */ }
+    const d = daysSince(v);
+    return d != null && d >= BACKUP_DAYS ? { days: d } : null;
+  }
+  function syncInfo() {
+    let pending = 0, error = null;
+    try { pending = +Store.pendingCount() || 0; } catch (e) { /* ignore */ }
+    if (typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.status === 'function') {
+      try {
+        const s = CloudSync.status() || {};
+        pending = Math.max(pending, +s.pending || 0);
+        if (s.error) error = typeof s.error === 'string' ? s.error : (s.error.message || '同期でエラーが発生しました');
+      } catch (e) { /* ignore */ }
+    }
+    return pending || error ? { pending, error } : null;
+  }
+  /* 未登録の領収書（AIの読み取り結果が確認待ちのものは別項目にするので除く） */
+  function receiptCounts() {
+    const ready = typeof AI !== 'undefined' ? new Set(AI.readyForReview().map(r => r.id)) : new Set();
+    let todo = 0;
+    // Receipts.status は取引が無い（ごみ箱にある場合を含む）領収書だけを new / review にする
+    for (const rc of Store.rcs()) if (!ready.has(rc.id) && ['new', 'review'].includes(Receipts.status(rc))) todo++;
+    return { todo, ready: ready.size };
+  }
+
+  /* 表示する項目の一覧（件数0の項目は含めない）。テストからも参照する */
+  function items() {
+    const td = today(), year = App.year(), txs = Store.txs(), c = Calc.todoCounts(txs, td, year), rc = receiptCounts();
+    const out = [];
+    const add = it => { if (it.count > 0) out.push(it); };
+    // 1. 未処理の領収書
+    let action = null;
+    if (typeof AI !== 'undefined' && rc.todo) {
+      const mode = AI.cfg().mode, pn = AI.pending().length;
+      if (pn && mode === 'api') action = { label: 'AIで読み取る', fn: () => (AI.apiConfigured() ? AI.readPendingWithConsent() : toast('設定画面で中継サーバーのURLと送信への同意を設定してください', 'warn')) };
+      else if (pn && mode === 'chatgpt') action = { label: 'ChatGPTで読み取る', fn: () => AI.startChatgpt() };
+    }
+    add({ id: 'receipts', icon: 'receipt', label: '未処理の領収書', count: rc.todo, tone: 'warn', href: '#receipts?tab=todo',
+      hint: action ? '撮影した領収書をまとめて読み取って登録できます' : '撮影した領収書を取引として登録しましょう', action });
+    // 2. AIの読み取り結果の確認待ち
+    add({ id: 'ai-review', icon: 'spark', label: 'AI読み取り結果の確認待ち', count: rc.ready, tone: 'warn', onclick: () => AI.openReview(), hint: '内容を確認して、まとめて登録できます' });
+    // 3. 要確認の取引
+    add({ id: 'review', icon: 'alert', label: '要確認の取引', count: c.review, tone: 'warn', href: '#tx?f=review',
+      hint: [c.noCat ? 'カテゴリー未設定 ' + c.noCat : '', c.noPayee ? '支払先未入力 ' + c.noPayee : '', c.future ? '未来の日付 ' + c.future : ''].filter(Boolean).join('・') });
+    // 4. 為替レート未確定
+    add({ id: 'ratemissing', icon: 'chart', label: '為替レート未確定', count: c.ratemissing, tone: 'warn', href: '#tx?f=ratemissing', hint: '外貨の取引の円換算額を確定してください' });
+    // 5. カード請求額未確定（カード明細の画面があればそちら、無ければ取引一覧の絞り込み）
+    add({ id: 'cardbill', icon: 'doc', label: 'カード請求額未確定', count: c.cardbill, tone: 'warn', href: App.views.card ? '#card' : '#tx?f=cardbill', hint: '外貨のカード払いの確定請求額（円）を入力してください' });
+    // 6. 未申請の経費（立替）
+    add({ id: 'unfiled', icon: 'building', label: '未申請の経費', count: c.unfiled, tone: 'warn', href: '#settle',
+      onclick: () => { V.settle.tab = 'unfiled'; V.settle.target = c.unfiledOther === c.unfiled ? 'adv_other' : 'adv_company'; V.settle.picked.clear(); },
+      hint: '立替 ' + yen(c.unfiledAmt) + ' を精算申請しましょう' });
+    // 7. 未精算の経費（申請済み・確認中）
+    add({ id: 'unsettled', icon: 'building', label: '未精算の経費', count: c.unsettled, tone: 'info', href: '#settle',
+      onclick: () => { V.settle.tab = c.filed ? 'filed' : 'checking'; V.settle.picked.clear(); },
+      hint: [c.filed ? '申請済み ' + c.filed + '件' : '', c.checking ? '確認中 ' + c.checking + '件' : ''].filter(Boolean).join('・') + '（' + yen(c.unsettledAmt) + '）' });
+    // 8. 未入金
+    add({ id: 'unpaid', icon: 'inc', label: '未入金', count: c.unpaid, tone: c.late ? 'warn' : 'info', href: '#tx?f=unpaid',
+      hint: yen(c.unpaidAmt) + (c.late ? '（入金予定日を過ぎたもの ' + c.late + '件・' + yen(c.lateAmt) + '）' : '') });
+    // 9. 未同期
+    const sy = syncInfo();
+    if (sy) add({ id: 'sync', icon: 'cloud', label: sy.error ? '同期できていません' : '未同期のデータ', count: sy.pending || 1, tone: 'warn', href: '#config',
+      hint: sy.error ? sy.error : sy.pending + '件が未送信です（通信回復後に自動送信）' });
+    // 10. バックアップ
+    const bk = backupInfo();
+    if (bk) add({ id: 'backup', icon: 'down', label: 'バックアップ', count: 1, countText: bk.days != null ? bk.days + '日前' : '未実施', tone: 'warn', href: '#export',
+      hint: '前回のバックアップ: ' + (bk.days != null ? bk.days + '日前' : '未実施') + '。暗号化バックアップを作成してください' });
+    // 11. 確定申告の区分が「要確認」（従来の「対応が必要な項目」から引き継ぎ）
+    add({ id: 'tax', icon: 'doc', label: '確定申告の区分が未確認', count: c.taxReview, tone: 'info', href: '#tax', hint: year + '年の取引の申告区分が「要確認」です' });
+    return out;
+  }
+
+  function build() {
+    let list;
+    try { list = items(); } catch (e) { console.error('[HomeTodo]', e); list = []; }
+    const box = h('section', { class: 'home-todo', id: 'home-todo', 'aria-label': 'やること' },
+      h('div', { class: 'home-todo-head' }, h('h2', { text: 'やること' }), list.length ? h('span', { class: 'home-todo-n', text: list.length + '項目' }) : null));
+    if (!list.length) {
+      box.append(h('div', { class: 'home-todo-clear', id: 'todo-clear' }, h('span', { class: 'home-todo-ic ok' }, icon('check', 22)),
+        h('span', { class: 'home-todo-body' }, h('b', { text: 'すべて完了' }), h('small', { text: 'いま対応が必要なことはありません。' }))));
+      return box;
+    }
+    // スマホでは優先度の高い順に SHOW 件だけ表示し、残りは「ほか n 項目」で開く（撮影ボタン・収支の要約が遠くならないように）。PC は全件
+    box.append(h('div', { class: 'home-todo-grid' }, list.map((it, i) => h('div', { class: 'home-todo-item ' + it.tone + (i >= SHOW ? ' home-todo-extra' : ''), id: 'todo-' + it.id, 'data-count': String(it.count) },
+      h(it.href ? 'a' : 'button', { class: 'home-todo-main', href: it.href, type: it.href ? null : 'button', onclick: it.onclick },
+        h('span', { class: 'home-todo-ic' }, icon(it.icon, 22)),
+        h('span', { class: 'home-todo-body' },
+          h('span', { class: 'home-todo-label' }, h('span', { text: it.label }), h('b', { class: 'home-todo-count', text: it.countText || it.count + '件' })),
+          it.hint ? h('span', { class: 'home-todo-hint', text: it.hint }) : null),
+        icon('chev', 18)),
+      it.action ? h('button', { type: 'button', class: 'btn primary home-todo-act', id: 'todo-act-' + it.id, onclick: it.action.fn }, icon('spark', 18), h('span', { text: it.action.label })) : null))));
+    if (list.length > SHOW) {
+      const more = h('button', { type: 'button', class: 'btn home-todo-more', id: 'todo-more', 'aria-expanded': String(open), onclick: () => {
+        open = !open; box.classList.toggle('open', open); more.setAttribute('aria-expanded', String(open)); more.textContent = label();
+      } });
+      const label = () => (open ? '閉じる' : 'ほか ' + (list.length - SHOW) + ' 項目を表示');
+      more.textContent = label();
+      box.classList.toggle('open', open);
+      box.append(more);
+    }
+    return box;
+  }
+  return { items, build };
+})();

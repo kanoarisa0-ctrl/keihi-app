@@ -1,14 +1,17 @@
 /* main.js — 画面切り替えと起動 */
 'use strict';
-let currentView = null, refreshFn = null, shellReady = false;
+let currentView = null, currentHash = null, refreshFn = null, shellReady = false;
 const TABS = [['home', 'ホーム', 'home'], ['tx', '取引', 'list'], ['add', '追加', 'plus'], ['receipts', '領収書', 'receipt'], ['more', 'メニュー', 'menu']];
 
 function route(force) {
   if (!shellReady) return;
-  const name = (location.hash || '#home').slice(1);
+  // 「#tx?f=ratemissing」のように ? 以降を画面への指定（絞り込み等）として渡す。? が無いハッシュは従来どおり
+  const raw = (location.hash || '#home').slice(1), qi = raw.indexOf('?');
+  const name = qi < 0 ? raw : raw.slice(0, qi);
+  const params = new URLSearchParams(qi < 0 ? '' : raw.slice(qi + 1));
   const key = App.views[name] ? name : 'home';
-  if (key === currentView && !force) { if (refreshFn) refreshFn(); return; }
-  currentView = key;
+  if (key === currentView && raw === currentHash && !force) { if (refreshFn) refreshFn(); return; }
+  currentView = key; currentHash = raw;
   const root = clear($('#view'));
   const nav = NAV.find(n => n[0] === key);
   $('#page-title').textContent = key === 'more' ? 'メニュー' : nav ? nav[1] : '';
@@ -16,9 +19,19 @@ function route(force) {
     const on = a.dataset.nav === key || (a.dataset.nav === 'more' && !['home', 'tx', 'receipts'].includes(key) && a.closest('#tabbar'));
     a.classList.toggle('on', !!on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
-  refreshFn = App.views[key](root);
+  refreshFn = App.views[key](root, params);
   refreshFn();
   window.scrollTo(0, 0);
+}
+
+/* データ更新による画面の描き直しは、続けて起きても 250ms に1回までにまとめる（大量データでの連続保存・読み取り中に固まらないように）。
+   最初の1回はすぐ描く */
+let lastRefreshAt = 0, refreshT = null;
+function scheduleRefresh() {
+  if (refreshT) return;
+  const wait = 250 - (Date.now() - lastRefreshAt);
+  const run = () => { refreshT = null; lastRefreshAt = Date.now(); if (refreshFn) refreshFn(); };
+  if (wait <= 0) run(); else refreshT = setTimeout(run, wait);
 }
 
 function drawBanner() {
@@ -59,8 +72,12 @@ function boot() {
         h('button', { type: 'button', class: 'btn primary', text: '再読み込み', onclick: () => location.reload() }));
       return;
     }
-    if (!shellReady) { buildShell(); splash.hidden = true; $('#app').hidden = false; route(true); }
-    else if (!Sheet.stack.length || currentView) { if (refreshFn) refreshFn(); }
+    if (!shellReady) {
+      buildShell(); splash.hidden = true; $('#app').hidden = false; route(true);
+      // OCR・Excel のライブラリは起動後の空き時間に読み込んでおく（撮影・出力のときに待たせないため。起動の表示は待たせない）
+      setTimeout(() => (window.requestIdleCallback || setTimeout)(() => { loadLib('tesseract').catch(() => {}); loadLib('xlsx').catch(() => {}); }), 4000);
+    }
+    else if (!Sheet.stack.length || currentView) scheduleRefresh();
     drawBanner();
   });
   window.addEventListener('hashchange', () => { Sheet.closeAll(); route(); });

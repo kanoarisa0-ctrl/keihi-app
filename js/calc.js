@@ -159,6 +159,34 @@ const Calc = (() => {
     let acc = 0;
     return txs.map((t, i) => { const v = i === txs.length - 1 ? total - acc : Math.round(total * eff(t) / base); acc += v; return v; });
   }
-  return { isAdv, eff, selfOf, companyOf, settledAmt, unsettledOf, taxAmt, isPersonal, summary, outstanding, monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
+  /* ---- ホームの「やること」・取引一覧の絞り込み（#tx?f=...）で使う判定。どちらも同じ定義を使う ---- */
+  const isCardMethod = m => /カード|クレジット/.test(String(m || ''));
+  const settleSt = t => (t.settle && t.settle.status) || 'unfiled';
+  const TX_FLAGS = {
+    // 要確認: カテゴリー未設定・支払先（支払元）未入力・未来の日付
+    review: (t, td) => !t.cat || !String(t.payee || '').trim() || !!(td && t.date && t.date > td),
+    ratemissing: t => !!t.rateMissing,
+    cardbill: t => t.kind === 'exp' && !!t.cur && t.cur !== 'JPY' && isCardMethod(t.method) && (t.billed == null || t.billed === ''),
+    unfiled: t => t.kind === 'exp' && isAdv(t) && settleSt(t) === 'unfiled',
+    unsettled: t => t.kind === 'exp' && isAdv(t) && (settleSt(t) === 'filed' || settleSt(t) === 'checking'),
+    unpaid: t => t.kind === 'inc' && t.payStatus !== 'paid' && t.incType !== 'inkind',
+  };
+  const txFlag = (name, t, td) => !!(TX_FLAGS[name] && TX_FLAGS[name](t, td));
+  /* 取引から「やること」の件数をまとめて数える（1回の走査で済ませる。5,000件でも数ms） */
+  function todoCounts(txs, td, year) {
+    const r = { review: 0, noCat: 0, noPayee: 0, future: 0, ratemissing: 0, cardbill: 0, cardbillAmt: 0, unfiled: 0, unfiledAmt: 0, unfiledOther: 0,
+      unsettled: 0, unsettledAmt: 0, filed: 0, checking: 0, unpaid: 0, unpaidAmt: 0, late: 0, lateAmt: 0, taxReview: 0 };
+    for (const t of txs) {
+      if (TX_FLAGS.review(t, td)) { r.review++; if (!t.cat) r.noCat++; if (!String(t.payee || '').trim()) r.noPayee++; if (td && t.date > td) r.future++; }
+      if (t.rateMissing) r.ratemissing++;
+      if (TX_FLAGS.cardbill(t)) { r.cardbill++; r.cardbillAmt += t.jpy || 0; }
+      if (TX_FLAGS.unfiled(t)) { r.unfiled++; r.unfiledAmt += eff(t); if (t.burden === 'adv_other') r.unfiledOther++; }
+      if (TX_FLAGS.unsettled(t)) { r.unsettled++; r.unsettledAmt += eff(t); if (settleSt(t) === 'filed') r.filed++; else r.checking++; }
+      if (TX_FLAGS.unpaid(t)) { r.unpaid++; r.unpaidAmt += t.jpy || 0; if (t.dueDate && td && t.dueDate < td) { r.late++; r.lateAmt += t.jpy || 0; } }
+      if (year && (t.date || '').startsWith(String(year)) && (t.tax || 'review') === 'review') r.taxReview++;
+    }
+    return r;
+  }
+  return { isAdv, eff, selfOf, companyOf, settledAmt, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;
