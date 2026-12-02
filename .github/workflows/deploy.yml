@@ -30,6 +30,15 @@ jobs:
           cp -r index.html manifest.json service-worker.js js vendor dist/
           touch dist/.nojekyll
 
+      - name: Stamp build ID (アプリ本体が変わったときだけ利用者の端末で更新が走るようにする)
+        run: |
+          # アプリ本体（vendor 以外 + 自作の vendor/ocr-worker.js）の内容ハッシュ。資料だけの変更では値が変わらない
+          BUILD_ID=$(cat dist/index.html dist/manifest.json dist/service-worker.js dist/js/*.js dist/vendor/ocr-worker.js | sha256sum | cut -c1-12)
+          grep -q "^const BUILD_ID = 'dev';$" dist/service-worker.js
+          sed -i "s/^const BUILD_ID = 'dev';$/const BUILD_ID = '${BUILD_ID}';/" dist/service-worker.js
+          grep -q "^const BUILD_ID = '${BUILD_ID}';$" dist/service-worker.js
+          echo "BUILD_ID=${BUILD_ID}"
+
       - name: Setup Pages
         uses: actions/configure-pages@v4
 

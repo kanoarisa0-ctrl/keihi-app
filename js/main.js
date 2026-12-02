@@ -32,6 +32,8 @@ function drawBanner() {
     sync.className = 'sync ' + (st.offline ? 'warn' : 'ok');
     sync.textContent = st.offline ? 'オフライン' : '同期済み';
   }
+  if (window.__updateReady) b.append(h('div', { class: 'banner info', id: 'update-banner' }, h('span', { text: '新しいバージョンがあります（保存データはそのまま引き継がれます）' }),
+    h('button', { type: 'button', class: 'link', id: 'update-now', text: '今すぐ更新', onclick: () => location.reload() })));
   if (st.error) b.append(h('div', { class: 'banner err' }, h('span', { text: st.error }), h('button', { type: 'button', class: 'link', text: '閉じる', onclick: () => { st.error = null; drawBanner(); } })));
 }
 

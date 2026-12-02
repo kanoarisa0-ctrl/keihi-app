@@ -13,7 +13,7 @@ let serverProc;
 
 function startServer() {
   return new Promise((resolve, reject) => {
-    serverProc = spawn(process.execPath, [path.join(__dirname, 'real-server.js'), String(PORT), PREFIX], { stdio: 'pipe' });
+    serverProc = spawn(process.execPath, [path.join(__dirname, 'real-server.js'), String(PORT), PREFIX], { stdio: 'pipe', env: Object.assign({}, process.env, { KEIHI_TEST_HOOKS: '1' }) });
     serverProc.stdout.on('data', d => { if (/static server/.test(String(d))) resolve(); });
     serverProc.stderr.on('data', d => console.error('[server]', String(d)));
     serverProc.on('error', reject);
@@ -639,6 +639,76 @@ function makeReceiptPng(dir) {
     assert.ok(rcCount >= 2, '2件目の領収書が取り込まれていない');
   });
   await ctxG.close();
+
+  // ---- シナリオ20/21: 更新管理（新しい版の自動検知・データ保持・言語データを再ダウンロードしない・旧キャッシュからの移行） ----
+  const profileU = path.join(OUT, 'profile-update');
+  fs.rmSync(profileU, { recursive: true, force: true });
+  const ctxU = await chromium.launchPersistentContext(profileU, { viewport: { width: 420, height: 800 }, executablePath: '/opt/pw-browsers/chromium' });
+  // 「新しい版がデプロイされた」状態はテスト用サーバーの切り替えで再現する（SW の更新確認は ctx.route で横取りできないため）
+  const setBuild = tag => fetch(`http://localhost:${PORT}/__test/build?tag=` + encodeURIComponent(tag || ''));
+  const pageU = await ctxU.newPage();
+  // 注意: caches.open() は存在しないキャッシュを作成してしまうため、検査では caches.match(..., { cacheName }) を使う
+  const vendorDate = () => pageU.evaluate(async () => {
+    const r = await caches.match(new URL('vendor/jpn.traineddata.gz.b64.txt', location.href).href, { cacheName: 'keihi-vendor-v1' });
+    return r ? r.headers.get('date') : null;
+  });
+  const pollUntil = async (fn, arg, label, ms = 60000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { if (await pageU.evaluate(fn, arg)) return; await pageU.waitForTimeout(500); }
+    throw new Error('待機がタイムアウト: ' + label + ' / caches=' + (await pageU.evaluate(() => caches.keys())));
+  };
+  const waitInstalled = () => pollUntil(async () => !!navigator.serviceWorker.controller && (await caches.keys()).some(k => k.startsWith('keihi-app-')) &&
+    !!(await caches.match(new URL('vendor/jpn.traineddata.gz.b64.txt', location.href).href, { cacheName: 'keihi-vendor-v1' })), null, '初回インストール');
+
+  await step('20. 新しい版を公開すると自動で検知して更新を案内し、データを保持したまま新版に切り替わる（言語データは再ダウンロードしない）', async () => {
+    await pageU.goto(BASE, { waitUntil: 'networkidle' });
+    await pageU.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    await waitInstalled();
+    await pageU.evaluate(() => Store.put('tx', { id: 'e2e-upd', kind: 'exp', date: '2026-01-05', amount: 1234, cur: 'JPY', rate: 1, jpy: 1234, payee: '更新テスト商店', cat: '食費', burden: 'self', tax: 'review', receiptIds: [] }));
+    await pageU.waitForTimeout(500);
+    const nBefore = await pageU.evaluate(() => Store.txs().length);
+    const d1 = await vendorDate();
+    assert.ok(d1, '言語データがキャッシュされていない');
+    await pageU.waitForTimeout(1200); // Date ヘッダ（秒単位）で再取得の有無を判別するため
+    await setBuild('e2e-new');
+    await pageU.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
+    await pageU.waitForSelector('#update-banner', { timeout: 60000 });
+    assert.strictEqual(await vendorDate(), d1, '更新時に言語データ（約17MB）を再ダウンロードしている');
+    // 切り替えの通知（controllerchange）は旧キャッシュの削除完了より先に届くため、削除完了を待ってから確認する
+    await pollUntil(async () => { const k = await caches.keys(); return k.includes('keihi-app-2.3.0-e2e-new') && !k.includes('keihi-app-2.3.0-dev'); }, null, '旧版キャッシュの削除');
+    await Promise.all([pageU.waitForNavigation({ waitUntil: 'networkidle' }), pageU.click('#update-now')]);
+    await pageU.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+    assert.strictEqual(await pageU.evaluate(() => window.__e2eBuild), 'e2e-new', '更新後も古い版のファイルが使われている');
+    assert.strictEqual(await pageU.evaluate(() => Store.txs().length), nBefore, '更新でデータ件数が変化した');
+    assert.ok(await pageU.evaluate(() => Store.txs().some(t => t.payee === '更新テスト商店')), '更新後に既存の取引が見つからない');
+    // 新版のままオフラインでも起動できること
+    await ctxU.setOffline(true);
+    await pageU.reload({ waitUntil: 'load' });
+    await pageU.waitForSelector('#app:not([hidden])', { timeout: 15000 });
+    assert.strictEqual(await pageU.evaluate(() => window.__e2eBuild), 'e2e-new', 'オフライン起動で新版が使われていない');
+    await ctxU.setOffline(false);
+  });
+
+  await step('21. 旧版（v2.2.0以前）のキャッシュから言語データを引き継いで移行し、他アプリのキャッシュには触れない', async () => {
+    // v2.2.0 以前の状態を再現: 言語データ等が 'v2.1.0:static' にだけある。同じオリジンの別アプリのキャッシュも置いておく
+    const legacyDate = await pageU.evaluate(async () => {
+      const v = await caches.open('keihi-vendor-v1'), legacy = await caches.open('v2.1.0:static');
+      for (const req of await v.keys()) await legacy.put(req, await v.match(req));
+      await caches.delete('keihi-vendor-v1');
+      await (await caches.open('other-app-cache')).put(new URL('dummy', location.href).href, new Response('x'));
+      return (await legacy.match(new URL('vendor/jpn.traineddata.gz.b64.txt', location.href).href)).headers.get('date');
+    });
+    await pageU.waitForTimeout(1200);
+    await setBuild('e2e-new2');
+    await pageU.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
+    await pollUntil(async () => { const k = await caches.keys(); return k.includes('keihi-app-2.3.0-e2e-new2') && !k.includes('v2.1.0:static'); }, null, '旧キャッシュからの移行');
+    assert.strictEqual(await vendorDate(), legacyDate, '旧キャッシュの言語データを引き継がず再ダウンロードしている');
+    const keys = await pageU.evaluate(() => caches.keys());
+    assert.ok(keys.includes('other-app-cache'), '同じオリジンの他アプリのキャッシュを削除してしまった');
+    assert.ok(await pageU.evaluate(() => Store.txs().some(t => t.payee === '更新テスト商店')), '移行後に既存の取引が見つからない');
+  });
+  await ctxU.close();
+  await setBuild(null);
 
   stopServer();
 

@@ -158,4 +158,19 @@ t('カテゴリー候補', () => {
   assert.strictEqual(Ocr.suggestCat('謎の店', '', [{ kind: 'exp', payee: '謎の店', cat: '食費' }], 'exp').cat, '食費');
   assert.strictEqual(Ocr.suggestCat('謎の店', '', [], 'exp'), null);
 });
+t('更新管理: 版数表記が全ファイルで一致し、Service Worker が公開ファイルをすべてキャッシュ対象にしている', () => {
+  const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..');
+  const sw = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const swVer = (sw.match(/^const APP_VERSION = '([^']+)';$/m) || [])[1];
+  const coreVer = (fs.readFileSync(path.join(root, 'js/core.js'), 'utf8').match(/^const APP_VERSION = '([^']+)';$/m) || [])[1];
+  assert.strictEqual(coreVer, pkg.version, 'js/core.js と package.json の版数が違う');
+  assert.strictEqual(swVer, pkg.version, 'service-worker.js と package.json の版数が違う');
+  // デプロイ時に BUILD_ID を置換するため、この行の形を変えてはいけない（.github/workflows/deploy.yml）
+  assert.ok(/^const BUILD_ID = 'dev';$/m.test(sw), "service-worker.js に const BUILD_ID = 'dev'; の行が無い");
+  const listed = new Set((sw.match(/'\.\/[^']+'/g) || []).map(x => x.slice(3, -1)));
+  const files = [...fs.readdirSync(path.join(root, 'js')).map(f => 'js/' + f), ...fs.readdirSync(path.join(root, 'vendor')).map(f => 'vendor/' + f)];
+  const missing = files.filter(f => !listed.has(f));
+  assert.deepStrictEqual(missing, [], 'Service Worker のキャッシュ一覧に無いファイルがある（オフラインで読めなくなる）');
+});
 console.log('\n' + n + ' unit tests passed');

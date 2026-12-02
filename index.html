@@ -63,7 +63,7 @@ small{font-size:.8125rem;color:var(--ink2)}
 .sync{font-size:.75rem;padding:3px 10px;border-radius:99px;background:var(--surface);color:var(--ink2);white-space:nowrap}
 .sync.warn{background:var(--warn-bg);color:var(--warn)} .sync.busy{background:var(--accent-soft);color:var(--accent)}
 .banner{padding:10px 12px;border-radius:10px;font-size:.875rem;margin-bottom:10px;display:flex;gap:10px;justify-content:space-between;align-items:flex-start}
-.banner.warn{background:var(--warn-bg);color:var(--warn)} .banner.err{background:var(--err-bg);color:var(--neg)}
+.banner.warn{background:var(--warn-bg);color:var(--warn)} .banner.err{background:var(--err-bg);color:var(--neg)} .banner.info{background:#e8eef8;color:#1f3a68}
 #view{display:flex;flex-direction:column;gap:16px;min-width:0}
 .stack{display:flex;flex-direction:column;gap:18px;min-width:0}
 
@@ -330,14 +330,32 @@ button.stat{border:1px solid transparent} button.stat:hover{border-color:var(--l
   <script src="./js/io.js"></script>
   <script src="./js/main.js"></script>
 
-  <!-- Service Worker登録（オフライン対応。アプリ本体の起動には影響しない） -->
+  <!-- Service Worker登録（オフライン対応・更新管理。アプリ本体の起動には影響しない） -->
   <script>
     if ('serviceWorker' in navigator) {
+      // 切り替え前に既に Service Worker が動いていた＝今回の切り替えは「更新」。初回インストールとは区別する
+      let controlled = !!navigator.serviceWorker.controller, readyToastShown = controlled;
       navigator.serviceWorker.addEventListener('message', e => {
-        if (e.data && e.data.type === 'SW_READY') toast('オフラインで利用できる準備が整いました', 'ok');
+        const d = e.data || {};
+        if (d.type === 'SW_READY' && !readyToastShown) { readyToastShown = true; toast('オフラインで利用できる準備が整いました', 'ok'); }
+        if (d.type === 'SW_READY' || d.type === 'VERSION') window.__swInfo = { version: d.version, build: d.build };
+      });
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        // 入力途中のデータを失わないよう自動では再読み込みせず、本人が押したときだけ切り替える（次回起動時は自動で新版）
+        if (controlled) { window.__updateReady = true; if (typeof drawBanner === 'function') drawBanner(); }
+        controlled = true;
       });
       navigator.serviceWorker.register('./service-worker.js', { scope: './' })
-        .then(() => console.log('[App] Service Worker registered'))
+        .then(reg => {
+          if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: 'GET_VERSION' });
+          // ホーム画面アプリはバックグラウンドから復帰しただけでは更新確認されないため、復帰時にも確認する（30分に1回まで）
+          let lastCheck = Date.now();
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible' || !navigator.onLine || Date.now() - lastCheck < 30 * 60 * 1000) return;
+            lastCheck = Date.now();
+            reg.update().catch(() => {});
+          });
+        })
         .catch(e => console.warn('[App] Service Worker登録に失敗しました（オフライン再読み込みは制限されます）:', e));
     }
   </script>

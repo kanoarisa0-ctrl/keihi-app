@@ -15,9 +15,14 @@ const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json',
 };
 
+// E2E専用: 「新しい版がデプロイされた」状態を再現する切り替え。KEIHI_TEST_HOOKS=1 のときだけ有効（npm run dev では無効）
+let testBuild = null;
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   let p = decodeURIComponent(u.pathname);
+  if (process.env.KEIHI_TEST_HOOKS === '1' && p === '/__test/build') {
+    testBuild = u.searchParams.get('tag') || null; res.writeHead(200); return res.end('ok ' + testBuild);
+  }
   if (PREFIX) {
     if (p === PREFIX) p = PREFIX + '/';
     if (!p.startsWith(PREFIX + '/')) { res.writeHead(404); return res.end('not found (expected prefix ' + PREFIX + ')'); }
@@ -26,7 +31,14 @@ const server = http.createServer((req, res) => {
   if (p === '/' || p === '') p = '/index.html';
   const f = path.join(ROOT, path.normalize(p));
   if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end('not found: ' + p); }
-  res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' });
+  const headers = { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' };
+  if (testBuild && /service-worker\.js$|js\/core\.js$/.test(f)) {
+    let body = fs.readFileSync(f, 'utf8');
+    if (f.endsWith('service-worker.js')) body = body.replace("const BUILD_ID = 'dev';", "const BUILD_ID = '" + testBuild + "';");
+    else body += '\nwindow.__e2eBuild = ' + JSON.stringify(testBuild) + ';';
+    res.writeHead(200, headers); return res.end(body);
+  }
+  res.writeHead(200, headers);
   fs.createReadStream(f).pipe(res);
 });
 server.listen(PORT, () => console.log('real static server (no shim) http://localhost:' + PORT + PREFIX + '/'));

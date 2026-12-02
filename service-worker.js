@@ -1,106 +1,142 @@
-/* service-worker.js — オフラインキャッシュ戦略
-   Cache-first: 静的アセット（JS, CSS, 画像、OCR言語データ）
-   Network-first: データAPI（Supabase）
-*/
-const CACHE_VERSION = 'v2.1.0';
-const STATIC_CACHE = CACHE_VERSION + ':static';
-const DYNAMIC_CACHE = CACHE_VERSION + ':dynamic';
+/* service-worker.js — オフラインキャッシュと更新管理
+   - アプリ本体（HTML/JS/manifest）: APP_CACHE（ビルドごとに別名）。版が変わると丸ごと取り直し、古い版は activate で削除
+   - 同梱ライブラリ・OCR言語データ（約17MB）: VENDOR_CACHE（固定名）。アプリ更新のたびに再ダウンロードしない
+     （海外ローミング中の通信量対策）。vendor/ のファイルは「不変」扱い：中身を変えるときはファイル名を変えること
+   - Cache Storage 以外（IndexedDB・localStorage＝利用者のデータ）には一切触れない
+   - BUILD_ID は GitHub Actions のデプロイ時にアプリ本体のハッシュへ置換される（.github/workflows/deploy.yml）。
+     そのため、アプリのファイルが変わればこのファイルのバイト列も変わり、ブラウザが自動で更新を検知する */
+const APP_VERSION = '2.3.0';
+const BUILD_ID = 'dev';
+const APP_CACHE = 'keihi-app-' + APP_VERSION + '-' + BUILD_ID;
+const VENDOR_CACHE = 'keihi-vendor-v1';
+const DYNAMIC_CACHE = 'keihi-dynamic-v1';
+// v2.2.0 以前のキャッシュ名（'v2.1.0:static' 等）。移行時に言語データを再ダウンロードせず引き継ぐために参照する
+const LEGACY_CACHE_RE = /^v\d+\.\d+\.\d+:(static|dynamic)$/;
+const OWN_CACHE_RE = /^keihi-(app|vendor|dynamic)-/;
 
-const STATIC_ASSETS = [
+const APP_ASSETS = [
   './',
   './index.html',
   './js/core.js', './js/calc.js', './js/store.js', './js/ocr.js', './js/ui.js',
   './js/forms.js', './js/views1.js', './js/views2.js', './js/io.js', './js/main.js',
   './js/db.js', './js/auth.js', './js/sync.js', './js/fx.js',
-  './vendor/jszip.min.js', './vendor/tesseract.min.js', './vendor/pdf.min.js',
-  './vendor/pdf.worker.min.js', './vendor/ocr-worker.js',
-  './vendor/worker.min.js', './vendor/xlsx.full.min.js',
-  './vendor/tesseract-core-lstm.wasm.js', './vendor/tesseract-core-simd-lstm.wasm.js',
+  './vendor/ocr-worker.js',   // 自作の薄いラッパーのためアプリ本体扱い
   './manifest.json',
 ];
 
-const LANGUAGE_DATA = [
+const VENDOR_ASSETS = [
+  './vendor/jszip.min.js', './vendor/tesseract.min.js', './vendor/pdf.min.js',
+  './vendor/pdf.worker.min.js', './vendor/worker.min.js', './vendor/xlsx.full.min.js',
+  './vendor/tesseract-core-lstm.wasm.js', './vendor/tesseract-core-simd-lstm.wasm.js',
   './vendor/jpn.traineddata.gz.b64.txt',
   './vendor/eng.traineddata.gz.b64.txt',
 ];
 
-const ALL_ASSETS = [...STATIC_ASSETS, ...LANGUAGE_DATA];
+const ALL_ASSETS = [...APP_ASSETS, ...VENDOR_ASSETS];
+const abs = p => new URL(p, self.location.href).href;
+const APP_URLS = new Set(APP_ASSETS.map(abs));
+const VENDOR_URLS = new Set(VENDOR_ASSETS.map(abs));
 
-/* インストール: 必要なファイルを1つでも取得できなければ install 自体を失敗させる（addAllは全成功が条件）。
-   これにより「一部キャッシュできていないのにオフライン準備完了」と表示されることを防ぐ。 */
+/* インストール: 必要なファイルを1つでも取得できなければ install 自体を失敗させる。
+   失敗した場合は旧版の Service Worker とキャッシュがそのまま使われ続ける（アプリが壊れない）。
+   cache:'reload' で HTTP キャッシュを経由せず取得し、新旧のファイルが混在しないようにする。 */
 self.addEventListener('install', e => {
-  e.waitUntil(
-    caches.open(STATIC_CACHE)
-      .then(cache => cache.addAll(ALL_ASSETS))
-      .then(() => { console.log('[SW] 全', ALL_ASSETS.length, '件のキャッシュに成功'); return self.skipWaiting(); })
-      .catch(err => { console.error('[SW] インストール失敗: 必要なファイルを取得できませんでした', err); throw err; })
-  );
+  e.waitUntil((async () => {
+    const app = await caches.open(APP_CACHE);
+    await app.addAll(APP_ASSETS.map(p => new Request(abs(p), { cache: 'reload' })));
+
+    const vendor = await caches.open(VENDOR_CACHE);
+    const legacy = (await caches.keys()).filter(n => LEGACY_CACHE_RE.test(n));
+    for (const p of VENDOR_ASSETS) {
+      const url = abs(p);
+      if (await vendor.match(url)) continue;
+      let res = null;
+      for (const n of legacy) { res = await (await caches.open(n)).match(url); if (res) break; }
+      if (!res) {
+        res = await fetch(new Request(url, { cache: 'reload' }));
+        if (!res.ok) throw new Error('取得失敗 ' + url + ' ' + res.status);
+      }
+      await vendor.put(url, res);
+    }
+    console.log('[SW] install 完了', APP_CACHE);
+    await self.skipWaiting();
+  })().catch(err => { console.error('[SW] インストール失敗（旧版を継続使用）', err); throw err; }));
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(
-    caches.keys()
-      .then(names => Promise.all(names.map(name => (name !== STATIC_CACHE && name !== DYNAMIC_CACHE) ? caches.delete(name) : null)))
-      .then(() => self.clients.claim())
-      .then(() => self.clients.matchAll())
-      .then(clients => clients.forEach(c => c.postMessage({ type: 'SW_READY' })))
-  );
+  e.waitUntil((async () => {
+    const keep = new Set([APP_CACHE, VENDOR_CACHE, DYNAMIC_CACHE]);
+    // このアプリ自身のキャッシュだけを削除対象にする（同じオリジンの他アプリのキャッシュには触れない）
+    for (const n of await caches.keys()) {
+      if (!keep.has(n) && (OWN_CACHE_RE.test(n) || LEGACY_CACHE_RE.test(n))) { await caches.delete(n); console.log('[SW] 旧キャッシュを削除', n); }
+    }
+    await self.clients.claim();
+    for (const c of await self.clients.matchAll()) c.postMessage({ type: 'SW_READY', version: APP_VERSION, build: BUILD_ID });
+  })());
 });
 
-self.addEventListener('fetch', e => {
-  const { url, method } = e.request;
-  if (method !== 'GET') return;
-
-  const urlObj = new URL(url);
-  // Supabase API・為替レートAPI・認証情報付きリクエストはキャッシュしない（独自のフォールバックを別途持つため）
-  const isApi = urlObj.hostname.includes('supabase') || urlObj.hostname.includes('frankfurter.app') || urlObj.hostname.includes('ocr.space') || urlObj.pathname.startsWith('/api');
-  const isVendor = url.includes('/vendor/') || url.includes('vendor%2F');
-  const isLanguage = LANGUAGE_DATA.some(p => url.endsWith(p) || url.includes(p.replace(/^\.\//,'')));
-
-  if (isApi) {
-    // Network-only for authenticated API calls (never cache)
-    e.respondWith(
-      fetch(e.request).catch(() => offlineResponse())
-    );
-  } else if (isVendor || isLanguage) {
-    // Cache-first for large static files (vendor, language data)
-    e.respondWith(
-      caches.match(url).then(res => res || fetch(e.request).then(res => {
-        if (res.ok && res.status === 200) return caches.open(STATIC_CACHE).then(c => c.put(url, res.clone())).then(() => res);
-        return res;
-      }).catch(() => caches.match(url)))
-    );
-  } else {
-    // Cache-first for all other static assets
-    e.respondWith(
-      caches.match(url).then(res => res || fetch(e.request).then(res => {
-        if (res.ok && res.status === 200) return caches.open(STATIC_CACHE).then(c => c.put(url, res.clone())).then(() => res);
-        return res;
-      }).catch(() => caches.match(url)))
-    );
+async function fromCache(url) {
+  // 検索順を固定する（caches.match は作成順に検索するため、古い名前のキャッシュが優先されるのを防ぐ）。
+  // caches.open() は存在しないキャッシュを作成してしまう（削除済みの旧版キャッシュが復活する）ため cacheName 指定で検索する
+  for (const n of [APP_CACHE, VENDOR_CACHE, DYNAMIC_CACHE]) {
+    const r = await caches.match(url, { cacheName: n });
+    if (r) return r;
   }
-});
-
-function offlineResponse() {
-  return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+  return null;
 }
 
-/* アプリ側から「オフライン利用の準備（＝必要なファイルがすべて端末内に保存されているか）」を
-   問い合わせられるようにする。領収書OCRを含め、本当にオフラインで動くかを本人が確認できるようにするため */
+self.addEventListener('fetch', e => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const urlObj = new URL(req.url);
+  // Supabase・為替API・OCR/AIサービス等の外部APIはキャッシュしない（独自のフォールバックを別途持つため）
+  if (urlObj.origin !== self.location.origin) {
+    // 任意の複数端末同期で使う supabase-js（CDN）のみ、オフライン起動に備えて端末内に保持する（従来どおり）
+    if (urlObj.hostname === 'cdn.jsdelivr.net' && /\/@supabase\/supabase-js@/.test(urlObj.pathname)) {
+      e.respondWith((async () => {
+        const c = await caches.open(DYNAMIC_CACHE), hit = await c.match(req.url);
+        if (hit) return hit;
+        const res = await fetch(req);
+        if (res.ok) await c.put(req.url, res.clone());
+        return res;
+      })());
+    }
+    return;
+  }
+  if (urlObj.pathname.startsWith('/api')) return;
+
+  // ページ遷移（ホーム画面からの起動・#receipts 等）は常にキャッシュ済みの index.html を返す
+  const key = req.mode === 'navigate' ? abs('./index.html') : urlObj.origin + urlObj.pathname;
+  e.respondWith((async () => {
+    const hit = await fromCache(key);
+    if (hit) return hit;
+    try {
+      const res = await fetch(req);
+      if (res.ok && res.status === 200) {
+        const name = VENDOR_URLS.has(key) ? VENDOR_CACHE : APP_URLS.has(key) ? APP_CACHE : DYNAMIC_CACHE;
+        // 新しい版に置き換わった後の旧版 Service Worker が、削除済みの自分のキャッシュを作り直さないようにする
+        if (name === DYNAMIC_CACHE || await caches.has(name)) await (await caches.open(name)).put(key, res.clone());
+      }
+      return res;
+    } catch (err) {
+      return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+    }
+  })());
+});
+
+/* アプリ側からの問い合わせ:
+   - CHECK_CACHE: オフライン利用の準備（必要なファイルがすべて端末内にあるか）
+   - GET_VERSION: 現在動作中の版 */
 self.addEventListener('message', e => {
-  if (!e.data || e.data.type !== 'CHECK_CACHE') return;
-  e.waitUntil ? e.waitUntil(checkCache(e)) : checkCache(e);
+  if (!e.data) return;
+  if (e.data.type === 'CHECK_CACHE') { const p = checkCache(e); if (e.waitUntil) e.waitUntil(p); }
+  if (e.data.type === 'GET_VERSION' && e.source) e.source.postMessage({ type: 'VERSION', version: APP_VERSION, build: BUILD_ID });
 });
 async function checkCache(e) {
   try {
-    const cache = await caches.open(STATIC_CACHE);
     const missing = [];
-    for (const path of ALL_ASSETS) {
-      const res = await cache.match(new URL(path, self.location.href).href) || await cache.match(path);
-      if (!res) missing.push(path);
-    }
-    const reply = { type: 'CACHE_STATUS', total: ALL_ASSETS.length, missing };
-    if (e.source) e.source.postMessage(reply);
+    for (const p of ALL_ASSETS) if (!(await fromCache(abs(p)))) missing.push(p);
+    if (e.source) e.source.postMessage({ type: 'CACHE_STATUS', total: ALL_ASSETS.length, missing });
   } catch (err) {
     if (e.source) e.source.postMessage({ type: 'CACHE_STATUS', total: ALL_ASSETS.length, missing: ALL_ASSETS, error: String(err) });
   }

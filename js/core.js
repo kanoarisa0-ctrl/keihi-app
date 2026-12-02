@@ -1,6 +1,6 @@
 /* core.js — 共通ユーティリティと初期マスタ */
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '2.3.0';
 const SCHEMA_VERSION = 1;
 
 /* ---------- DOM ---------- */

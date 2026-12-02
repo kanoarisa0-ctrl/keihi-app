@@ -60,7 +60,7 @@ syncQueue   { autoIncrement }   … Supabase同期用の送信待ちキュー（
 ```bash
 npm install
 npm run dev     # http://localhost:8766/keihi-app/ （GitHub Pagesと同じサブディレクトリ構成を再現）
-npm test        # 単体テスト（20件）+ 実ブラウザE2Eテスト（19件）
+npm test        # 単体テスト（21件）+ 実ブラウザE2Eテスト（21件）
 npm run package # 配布用ZIPを作成（node_modules・テスト出力などを除外）
 ```
 
@@ -80,10 +80,11 @@ git push origin main
 数分後に `https://kanoarisa0-ctrl.github.io/keihi-app/` に反映されます（GitHub の Actions タブで成否を確認）。
 
 **更新時の注意（既存データ保護）**
-- アプリのファイルを変更したら `service-worker.js` の `CACHE_VERSION` を必ず上げる（iPhone の古いキャッシュを確実に更新するため）
+- 更新は自動：デプロイ時にアプリ本体のハッシュが `service-worker.js` の BUILD_ID に埋め込まれ、iPhone 側で新版を検知すると「新しいバージョンがあります（保存データはそのまま）」と表示される。「今すぐ更新」を押すか、次回起動時に切り替わる
+- 言語データ等（約17MB）はアプリ更新のたびに再ダウンロードしない（`vendor/` のファイルは中身を変えるならファイル名も変える）
 - リポジトリ名・アカウント名・公開URLを変えない（ホーム画面のアプリから既存データが見えなくなる）
 - GitHub Pages の Source は「GitHub Actions」のまま変更しない
-- iPhone 側は、アプリを一度閉じて開き直す（必要に応じて2回）と新しい版に切り替わる
+- 現在動作中の版は「メニュー → このアプリについて」に表示（バージョンと build 番号）
 
 ## オフライン動作
 
@@ -198,4 +199,4 @@ keihi-app/
 
 ## バージョン
 
-- アプリバージョン: 2.2.0（資料上の呼称。コード内の表記は不統一 → TODO.md）/ データ形式: v1 / IndexedDB version 3
+- アプリバージョン: 2.3.0 / データ形式: v1 / IndexedDB version 3

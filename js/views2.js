@@ -427,7 +427,7 @@ App.views.config = root => {
         if (url.trim() && key.trim()) { Auth.setConfig(url.trim(), key.trim()); toast('保存しました。ページを再読み込みして同期を開始します', 'ok'); setTimeout(() => location.reload(), 1200); }
       } }),
       supaOn ? btn('同期を無効にする', { cls: 'sm danger-text', onclick: () => { Auth.clearConfig(); toast('設定を削除しました。再読み込みします'); setTimeout(() => location.reload(), 800); } }) : null)));
-    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' })));
+    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' })));
   };
   root.append(out);
   return refresh;
