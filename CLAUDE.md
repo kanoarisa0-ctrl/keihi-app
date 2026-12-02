@@ -1,4 +1,4 @@
-# 開発ガイド: アスリート収支ノート（keihi-app）
+# 開発ガイド: MY FINANCE（旧称: アスリート収支ノート / リポジトリ名 keihi-app）
 
 > 新しい Claude Code セッションは、まずこのファイル → MASTER_BRIEF.md → DEVELOPMENT_STATUS.md → TODO.md の順に読むこと。
 
@@ -13,6 +13,8 @@
 - 経費管理・精算・確定申告用データ・遠征/プロジェクト管理・応援チケット管理を1つのアプリで
 - 外部サービス登録不要（Supabase 同期・OCR.space は任意）
 - 公開URL（変更禁止）: `https://kanoarisa0-ctrl.github.io/keihi-app/`
+- 正式名称 **MY FINANCE**、デザインはアイボリー（#F1EEE7）・ホワイト・チャコール（#222222）基調（MASTER_BRIEF K-13）。色・余白・角丸・文字は `index.html` 冒頭の CSS 変数（トークン）で一元管理し、色を直接書かない。アイコンは `icons/`（PNG。元データ `icons/icon.svg`）
+- 最新の総合開発指示は MASTER_BRIEF **K-15**（本番完成に向けた20項目）。Claude API をメインに使う方針は **K-14**
 
 ## ユーザーの要望・優先順位（開発判断に迷ったらこれに従う）
 
@@ -44,7 +46,11 @@
 ### AI読み取りの実装構成（v2.3.0〜、2026-12-02 実装）
 - `js/ai-prompt.js`：AIに依存しない共通部品（結果の JSON Schema・指示文・回答の検証/正規化・費用の目安）。**アプリと中継サーバーの両方が使う**。結果は既存OCRと同じ `rc.ocr.fields` 形式に変換するため、入力フォームと安全ルールはそのまま適用される
 - `js/ai.js`：アプリ側。読み取り方法の設定（`device` / `chatgpt` / `api`、localStorage `kh_ai_cfg`）、ChatGPT半自動（番号付き画像の写し・指示文自動生成・共有シート・回答の一括取り込み・番号で自動紐付け、バッチは `kh_ai_batches`）、API呼び出し、一括確認・一括登録画面、オンライン復帰時の案内、設定画面
-- `worker/`：Claude API の中継サーバー（Cloudflare Workers、公式SDK使用）。**APIキーは Cloudflare の暗号化シークレットにのみ保存**。アクセストークン・送信元URL制限・月の利用上限（KVで実費を記録、超過は拒否）・1日の枚数上限。設定不足なら使えない側に倒す。手順は `worker/README.md`
+- `worker/`：Claude API の中継サーバー（Cloudflare Workers、公式SDK使用）。**APIキーは Cloudflare の暗号化シークレットにのみ保存**。手順は `worker/README.md`
+  - 本人認証: パスキー（Face ID / Touch ID、`worker/src/webauthn.js` で ES256 署名を検証）。初回のみ登録コード（`SETUP_CODE` シークレット）で端末登録。予備として登録コードでのログイン（5回失敗で1時間ロック）。セッション30日。**アプリの通常利用・オフライン利用にログインは不要**（AI読み取り時のみ）
+  - `worker/src/guard.js`（Durable Object・1インスタンス）: 認証情報・セッション・利用額を一か所で順番に処理。**呼ぶ前に最悪費用を予約→実費で確定**するので同時要求でも月上限を超えない。1分あたりの回数・1日の枚数上限
+  - 送信元URL制限、料金表にないモデルは拒否、設定不足なら全停止（fail closed）
+  - アプリは1回1枚で送る（無料プランのCPU 10ms 制限対策）
 - モデルは `claude-haiku-5-5`（`worker/wrangler.toml` の `MODEL`）。料金表は `js/ai-prompt.js` の `PRICES`（料金改定時に更新）
 - **有料契約（Anthropic のクレジット購入）と中継サーバーの公開はユーザーの承認後**。Claude が勝手に契約・デプロイしない
 - 撮影時：API設定済み・オンライン・同意済みなら先にAI、失敗したら端末内OCR（`Receipts.runOcr`）。オフライン分は「未処理」に残し、復帰時にバナーで本人の確認を取ってからまとめて読み取る
@@ -74,7 +80,9 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト: `test/unit.js`（25件）＋ `test/real-e2e.js`（Playwright/Chromium、21件）＋ `test/ai-e2e.js`（AI読み取り、3件）＋ `worker/test/`（中継サーバー、9件・`npm run test:worker`）
+- テスト: `test/unit.js`（28件）＋ `test/real-e2e.js`（Playwright/Chromium、21件）＋ `test/ai-e2e.js`（AI読み取り、3件。**本物の中継サーバーのコード**をローカルで動かし、Chromium の仮想パスキーで本人認証まで検証）＋ `worker/test/`（中継サーバー、12件・`npm run test:worker`）
+  - `ai-e2e.js` は `worker/node_modules`（`@anthropic-ai/sdk`）が必要: 初回は `npm run test:worker` か `cd worker && npm install`
+  - 別の作業と並行してテストする場合はポートを変える: `E2E_PORT=8866 AI_E2E_PORT=8868 npm test`
 
 ## データ管理方法（最重要）
 
@@ -97,7 +105,8 @@
 ## 開発ルール
 
 - 作業前に `git status` と `git log` で状態を確認
-- 変更後は必ず `npm test`（単体25件＋E2E21件＋AI E2E3件）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
+- 変更後は必ず `npm test`（単体28件＋E2E21件＋AI E2E3件）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
+- コミット前に `node --check js/*.js` で構文確認（1行の文の途中に `//` コメントを入れると以降が無効になり、アプリが起動しなくなった事例あり）
 - 新機能・修正には対応するテストを追加
 - **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、「新しいバージョンがあります」バナーを表示（本人のタップで切替、次回起動時は自動）。**手動でキャッシュ名を上げる必要はない**
   - `const BUILD_ID = 'dev';` の行の形を変えない（デプロイ時の置換対象。単体テストで検査）
@@ -133,8 +142,9 @@
 7. ユーザーに確認せずに仕様を変更・追加する
 
 ### ⚠️ 注意点
-- iPhone 実機（WebKit）での動作は未確認の項目が多い（特にオフライン撮影）。クラウド環境では Chromium でしか検証できない
-- Supabase 同期は実プロジェクトで未検証、画像同期は未接続
+- iPhone 実機（WebKit）での動作は未確認の項目が多い（特にオフライン撮影・パスキー・共有シート）。クラウド環境では Chromium でしか検証できない
+- **旧 Supabase 同期は無効化済み**（`js/store.js` の `SYNC_ENABLED = false`）。最新側を古いデータで上書きする・削除を物理削除で伝える等の問題があるため。iPhone/Mac 同期（K-15 #11）は作り直す（TODO.md）。`sync.js`/`auth.js` の旧コードは参照用に残している
+- 保存の安全策（v2.3.0〜）: 設定は書き込みのたびに `st.settings` を更新／`navigator.storage.persist()` を要求／起動は端末データ優先（認証・通信を待たない）／IndexedDB の接続切れは自動で開き直す／重要な書き込みは `Store.written(id)` で完了確認
 - 中国語OCRは未対応、傾き補正・切り抜きは未実装
 
 ## ファイル構成の要点
@@ -143,7 +153,7 @@
 keihi-app/
 ├─ index.html            アプリ本体のHTML/CSS、SW登録
 ├─ manifest.json         PWAマニフェスト
-├─ service-worker.js     オフラインキャッシュ（CACHE_VERSION に注意）
+├─ service-worker.js     オフラインキャッシュ・更新管理（BUILD_ID はデプロイ時に自動埋め込み）
 ├─ js/
 │  ├─ core.js   共通関数・初期マスタ    ├─ db.js     IndexedDB
 │  ├─ store.js  データ読み書き・暗号化  ├─ calc.js   集計（精算・確定申告・チケット）
@@ -152,7 +162,10 @@ keihi-app/
 │  ├─ views1.js / views2.js  各画面    ├─ io.js     Excel/CSV/ZIP入出力
 │  ├─ auth.js / sync.js  Supabase（任意） └─ main.js 起動・タブ切替
 ├─ vendor/               同梱ライブラリ・OCR言語データ
-├─ test/                 unit.js / real-server.js / real-e2e.js
+├─ icons/                アプリアイコン（PNG・SVG）
+├─ docs/INTEGRATION_SPEC.md  個人HP等との将来連携の仕様
+├─ worker/               AI読み取り用の中継サーバー（Cloudflare Workers。公開対象外）
+├─ test/                 unit.js / real-server.js / real-e2e.js / ai-e2e.js
 ├─ scripts/              make-dist-zip.js
 └─ .github/workflows/deploy.yml
 ```

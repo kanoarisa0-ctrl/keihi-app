@@ -1,76 +1,95 @@
-# AI読み取り用 中継サーバー（Claude API 自動読み取り）
+# AI読み取り用 中継サーバー（Claude API 完全自動読み取り）
 
 アプリ（GitHub Pages・公開）から Claude API を直接呼ぶと APIキーがブラウザに露出するため、
-**APIキーはこの中継サーバー（Cloudflare Workers）の暗号化シークレットにだけ保存** します。
-GitHub にもブラウザにも APIキーは置きません。
+**APIキーはこの中継サーバー（Cloudflare Workers）の暗号化シークレットにだけ保存** します。GitHub にもブラウザにも置きません。
 
-> ⚠️ **有料契約はユーザーの承認後に行います。** この中継サーバーを用意しなくても、アプリの他の機能
+> ⚠️ **有料契約・API利用開始はユーザーの承認後に行います。** 中継サーバーを用意しなくても、アプリの他の機能
 >（撮影・保存・端末内OCR・ChatGPT半自動読み取り・手入力・出力）はすべて通常どおり使えます。
 
-## 仕組み
+## 仕組みと安全装置
 
 ```
-iPhone/Mac のアプリ ──(画像・アクセストークン)──▶ 中継サーバー(Cloudflare) ──(APIキー)──▶ Claude API
-                                                   │
-                                                   ├ アクセストークンの確認（アプリ以外からの利用を拒否）
-                                                   ├ 送信元URLの確認（公開アプリのURL以外を拒否）
-                                                   ├ 月の利用上限（ドル）を超える読み取りを拒否
-                                                   └ 1日の枚数上限
+iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サーバー（Cloudflare Workers） ──(APIキー)──▶ Claude API
+                                               │
+                                               └ Guard（Durable Object・1つだけ）で順番に処理
+                                                  ├ 本人認証：パスキー（Face ID / Touch ID）。初回のみ登録コード
+                                                  ├ 月の利用上限：呼ぶ前に最悪の費用を予約 → 実費で確定（同時要求でも超えない）
+                                                  ├ 1日の枚数上限・1分あたりの要求数・登録コードの総当たりロック（5回失敗で1時間）
+                                                  └ 送信元URLの制限（公開アプリのURL以外は拒否）
 ```
 
-- 中継サーバーは画像を保存しません（読み取りが終われば破棄）。保存するのは「今月の利用額と枚数」だけです。
-- Anthropic の API 規約上、API に送られたデータは AI の学習に使われません（標準の保存期間は30日）。採用前に最新の規約を確認してください。
-- Cloudflare Workers・Workers KV は無料枠で足ります（1日10万リクエストまで等）。
+- **あなた以外は使えません**：パスキーはあなたの iPhone（iCloud キーチェーンで Mac にも同期）にだけあり、Face ID / Touch ID が必要です。
+  パスキーが使えない場合の予備として「登録コード」でもログインできます（長い乱数。失敗5回で1時間ロック）。
+- **アプリの通常利用・オフライン利用にログインは不要**。AI読み取りを使うときだけ本人確認（30日有効）。
+- 中継サーバーは画像を保存しません。保存するのは「登録した端末の公開鍵・ログイン状態・今月の利用額と枚数」だけです。
 
-## 費用の目安（Claude Haiku 5.5、2026-12 時点の料金）
+## 費用（2026-12-02 時点の公式料金で確認）
 
-| | 費用（1ドル＝150円で換算） |
+| 項目 | 内容 |
 |---|---|
-| 領収書1枚 | 約0.0008ドル（約0.12円） |
-| 月100枚 | 約0.08ドル（約12円） |
-| 月300枚 | 約0.23ドル（約35円） |
-| 月500枚 | 約0.39ドル（約58円） |
+| モデル | **Claude Haiku 5.5**（`claude-haiku-5-5`）。画像全体を理解して読み取る、最も安価な現行モデル |
+| 料金 | 入力 $0.10 / 出力 $0.50（100万トークンあたり、10万トークン以下の要求） |
+| 1枚あたり | 画像（長辺1600px ≒ 2,500トークン）＋指示文 約1,200トークン＝入力 約3,700トークン、出力（思考を含む）300〜800トークン → **約 $0.0005〜0.0008（約0.1円）** |
+| 月100枚 | 約 $0.08（約12円） |
+| 月300枚 | 約 $0.23（約35円） |
+| 月500枚 | 約 $0.39（約58円） |
+| 中継サーバー | Cloudflare 無料プランの範囲（Workers 1日10万回、Durable Objects 無料枠）。1枚ずつ送るため無料プランのCPU時間制限内 |
 
-- 前提: 画像を長辺1600pxに縮小（約2,500トークン）＋指示文 約1,200トークン、出力 約800トークン。不鮮明な画像・長いレシートは増えます。
-- より高精度なモデルに切り替えた場合（`MODEL` を変更）: Claude Opus 5.5 は1枚 約0.031ドル（約4.6円）、月500枚で約15.4ドル（約2,300円）。
-- アプリの「設定 → 領収書の読み取り方法」でも同じ目安と、今月の実際の利用額を確認できます。
+- **Claude の上位プラン（Max / Ultra）には毎月の API クレジットが含まれます**（Max 月$100、Ultra 月$200。claude.ai の Settings → Billing で Console の組織と紐付け、加入7日後から。繰り越しなし）。
+  このアプリの想定利用額（月数十円）はその範囲に十分収まるため、**追加の支払いなしで運用できる可能性が高い**です（紐付けの可否・条件は手続き時に画面で確認してください）。
+  出典: https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers
+- 料金: https://platform.claude.com/docs/en/about-claude/pricing ／ 画像トークン: https://platform.claude.com/docs/en/build-with-claude/vision
 
-## 料金の上限・自動課金の防止（3重）
+## 料金の上限・自動課金の防止
 
-1. **前払い（プリペイド）のみ**：Anthropic Console のクレジットは前払い制。購入した額を超えて請求されることはありません。
-2. **自動チャージ（Auto reload）をオフのまま**にする：Console → Settings → Billing。初期状態はオフ。**オンにしないでください。**
-3. **中継サーバーの月上限**：`wrangler.toml` の `MONTHLY_BUDGET_USD`（初期値 1ドル）を超える読み取りはサーバーが拒否します。
-   さらに Console → Limits でワークスペースの月間上限も設定できます（任意）。
+1. **前払い（またはプランのクレジット）のみ**：使い切ると API が止まり、超過請求はされません。
+2. **自動チャージ（auto-reload）はオフのまま**：Console → Settings → Billing。設定していなければオフ。オンにしないでください。
+3. **中継サーバーの月上限 1ドル**（`wrangler.toml` の `MONTHLY_BUDGET_USD`）：同時に送っても超えない予約方式。
+4. （任意）Console の Limits でワークスペースの月間上限も設定できます。
+
+## データの扱い（規約の要点）
+
+- API に送った画像・回答は **AI の学習に使われません**（Anthropic 商用規約）。https://www.anthropic.com/legal/commercial-terms
+- 保存期間: 最長30日（不正利用の調査目的。Haiku 5.5 は既定で保存しない旨の記載もあり）。https://platform.claude.com/docs/en/manage-claude/api-and-data-retention
+
+## 海外での利用
+
+- 日本・台湾・EU・英国・米国など: 利用できます。
+- **中国本土・香港・マカオ: Claude API の対象外**（利用者の所在地で判断されます）。滞在中は撮影した画像を端末に保存して「未処理」に残し、
+  対象地域に移動してからまとめて読み取ってください（アプリは自動で送らず、通信回復時に確認します）。ChatGPT も中国本土では使えません。
+- （任意）`wrangler.toml` の `[placement] region = "aws:ap-northeast-1"` のコメントを外すと、中継サーバーを東京付近で動かせます。
 
 ## セットアップ手順（承認後に実施。Mac で約15分）
 
 ### 1. Claude API（Anthropic Console）
 1. https://platform.claude.com で **個人のアカウント** を作成（会社のアカウントは使わない）
-2. Settings → Billing でクレジットを購入（最低5ドル）。**Auto reload はオフのまま**
-3. 新しいワークスペース（例: `keihi-app`）を作り、API Keys でキーを発行 → **どこにも貼らず**、次の手順の入力欄にだけ入力する
+2. （上位プランのクレジットを使う場合）claude.ai → Settings → Billing で Console の組織と紐付け。使わない場合は Billing でクレジットを購入（最低$5）
+3. **Auto reload はオフのまま**。API Keys でキーを発行 → **どこにも貼らず**、次の手順の入力欄にだけ入力する
 
-### 2. 中継サーバー（Cloudflare Workers）
+### 2. 中継サーバー（Cloudflare Workers・無料）
 ```bash
 cd keihi-app/worker
 npm install
-npx wrangler login                                 # 個人の Cloudflare アカウント（無料）でログイン
-npx wrangler kv namespace create USAGE             # 表示された id を wrangler.toml の REPLACE_WITH_YOUR_KV_NAMESPACE_ID と置き換える
-npx wrangler secret put ANTHROPIC_API_KEY          # 手順1のAPIキーを入力（画面には表示されない）
-openssl rand -base64 32                            # アクセストークンを生成（アプリにも入力するので控える）
-npx wrangler secret put APP_TOKEN                  # 生成したアクセストークンを入力
 npm test                                           # 中継サーバーのテスト（本物のAPIは呼ばない）
-npx wrangler deploy                                # 公開。https://keihi-ai-proxy.<あなたのサブドメイン>.workers.dev が表示される
+npx wrangler login                                 # 個人の Cloudflare アカウント（無料）でログイン
+npx wrangler secret put ANTHROPIC_API_KEY          # 手順1のAPIキーを入力（画面には表示されない）
+openssl rand -base64 24                            # 登録コードを生成（パスワード管理アプリに保存）
+npx wrangler secret put SETUP_CODE                 # 生成した登録コードを入力
+npx wrangler deploy                                # 公開。https://keihi-ai-proxy.<サブドメイン>.workers.dev が表示される
 ```
-- `MONTHLY_BUDGET_USD`（月上限）・`MODEL`・`DAILY_MAX_RECEIPTS` は `wrangler.toml` で変更し、再度 `npx wrangler deploy`。
-- `wrangler.toml` の KV の id は秘密情報ではありません（コミットして問題なし）。APIキー・アクセストークンは絶対にファイルに書かないでください。
 
-### 3. アプリ側
-1. アプリの「メニュー → 設定 → 領収書の読み取り方法」で「Claude API（自動）」を選ぶ
-2. 中継サーバーのURL と アクセストークン を入力 →「接続を確認」
-3. 画像を Anthropic へ送ることへの同意にチェック
+### 3. アプリ側（iPhone）
+1. 「メニュー → 設定 → 領収書の読み取り方法（AI）」で **Claude API（自動）** を選ぶ
+2. 中継サーバーのURLを入力し、送信への同意にチェック →「保存」
+3. 「この端末を登録（初回）」→ 登録コードを入力 →「Face ID / Touch ID で登録」
+4. 「接続・利用額を確認」で、今月の利用額と上限（$1）が表示されれば完了
+5. Mac では、同じ URL を開いて同じ設定をし、「本人確認（ログイン）」を押す（iCloud キーチェーンのパスキーで Touch ID / iPhone から確認）
 
-## トラブル時
-- アクセストークンが漏れた疑い：`npx wrangler secret put APP_TOKEN` で新しい値に変更し、アプリにも入力し直す（APIキーは無事）
+## 運用・トラブル時
+- 利用額の確認：アプリの設定画面「接続・利用額を確認」、または Console の Usage
+- 端末を紛失した：設定画面「すべての端末をログアウト」（別の端末から）、または `npx wrangler secret put SETUP_CODE` で登録コードを変更
 - APIキーが漏れた疑い：Console でキーを無効化 → 新しいキーを `wrangler secret put ANTHROPIC_API_KEY`
-- 利用をすぐ止めたい：`wrangler.toml` の `MONTHLY_BUDGET_USD` を `0` にして deploy、または Console でキーを無効化
-- 別のAIに切り替えたい：`src/index.js` の API 呼び出し部分だけを差し替え、結果を `js/ai-prompt.js` の形式（`receipts` 配列）で返せば、アプリ側の変更は不要
+- すぐに止めたい：`wrangler.toml` の `MONTHLY_BUDGET_USD` を `0` にして `npx wrangler deploy`（設定不足として全停止）、または Console でキーを無効化
+- 上限・モデルの変更：`wrangler.toml` を編集して `npx wrangler deploy`（料金表は `js/ai-prompt.js` の `PRICES`）
+- 別のAIに切り替え：`src/index.js` の API 呼び出し部分を差し替え、結果を `js/ai-prompt.js` の形式で返せばアプリ側の変更は不要
+- 本番相当の検証：`npm test`（12件：パスキーの署名検証・リプレイ防止・総当たりロック・同時要求での上限・入力検証など）
