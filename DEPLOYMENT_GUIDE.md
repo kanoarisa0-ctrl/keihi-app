@@ -49,7 +49,8 @@ MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホ�
 
 データは端末にあるため、アプリのコードを戻してもデータは消えません（ただし新しい版でデータ形式を変えた場合は、古い版が新しい項目を無視するだけで読めることを事前に確認しておく。DATA_SCHEMA.md「スキーマ変更のルール」）。
 
-1. 直前の正常な版を確認：`git log --oneline origin/main` またはタグ（`git tag`）
+1. 直前の正常な版を確認：`git log --oneline origin/main` またはタグ（`git tag`）。**v2.4.0 公開直前の本番（v2.2.0）はタグ `v2.2.0` とブランチ `release/v2.2.0` に保存済み**（コミット `1fd060b`）
+   - v2.4.0 → v2.2.0 に戻しても、v2.4.0 で作ったデータ・画像はそのまま v2.2.0 で読めることを test/migrate-e2e.js M1 で確認済み（DB version 3 のまま。新しい項目は旧版が無視する）
 2. **履歴を書き換えずに戻す**（force push は禁止）：
    ```bash
    git checkout main && git pull

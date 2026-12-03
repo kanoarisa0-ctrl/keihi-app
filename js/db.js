@@ -24,8 +24,26 @@ const DB = (() => {
         /* 版ごとの移行（上から順に適用）。新しい版を追加するときは DB_VERSION を上げ、ここに「既存データを残す」移行を追記する。
            既存ストア・既存データを削除する移行は書かないこと（CLAUDE.md「データを失わないための絶対ルール」） */
         if (from < 3) {
-          // v1/v2 で使っていた一時的なストア（v3 で現行ストアに統合済み）を片付ける
-          for (const old of ['im', 'blobs', 'settings']) if (db.objectStoreNames.contains(old)) db.deleteObjectStore(old);
+          /* 最初期の v2 では misc にキーの指定が無く、images のキーが assetId だった。形が違うと v3 の保存が失敗するため、
+             中身をすべて読み出してから同じ名前で作り直し、id を付けて書き戻す（データは消さない）。
+             v2 の im / blobs / settings ストアは中身が残っている可能性があるため削除せず残す */
+          const t = e.target.transaction;
+          const rebuild = (name, toRow) => {
+            if (!db.objectStoreNames.contains(name)) return;
+            const old = t.objectStore(name);
+            if (old.keyPath === STORES[name].keyPath && !old.autoIncrement) return;
+            const rows = [];
+            old.openCursor().onsuccess = ev => {
+              const c = ev.target.result;
+              if (c) { const r = toRow(c.value, c.key); if (r) rows.push(r); c.continue(); return; }
+              db.deleteObjectStore(name);
+              const ns = db.createObjectStore(name, STORES[name]);
+              for (const r of rows) ns.put(r);
+            };
+          };
+          const withId = (v, id) => (v && typeof v === 'object' && !(v instanceof Blob)) ? Object.assign({}, v, { id: v.id != null ? String(v.id) : String(id) }) : { id: String(id), blob: v };
+          rebuild('misc', (v, k) => withId(v, k));
+          rebuild('images', (v, k) => withId(v, v && v.assetId != null ? v.assetId : k));
         }
         for (const [name, opts] of Object.entries(STORES)) {
           if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, opts);

@@ -353,7 +353,7 @@ function openTripForm(trip, onSaved) {
     sh.close(); toast('保存しました', 'ok');
     if (onSaved) onSaved(saved);
   } })];
-  if (trip) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この遠征を削除しますか？', { detail: '紐付いた取引は削除されません（遠征の指定だけが外れた状態で残ります）。', ok: '削除', danger: true })) { Store.trash('misc', t.id); Sheet.closeAll(); } } }));
+  if (trip) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この遠征を削除しますか？', { detail: '紐付いた取引は削除されません。遠征はごみ箱に移り、ごみ箱から戻すと取引との紐付けも元どおりになります。', ok: '削除', danger: true })) { Store.trash('misc', t.id); Sheet.closeAll(); } } }));
   const sh = Sheet.open({ title: trip ? '遠征・大会の編集' : '遠征・大会を追加', body: h('div', { class: 'form' }, field('大会・合宿名', name), field('種別', kind), h('div', { class: 'grid2' }, field('国', country), field('都市', city)), h('div', { class: 'field' }, h('span', { class: 'field-label', text: '使用通貨' }), curPick), h('div', { class: 'grid2' }, field('開始日', s), field('終了日', e)), field('メモ', memo)), footer: foot });
 }
 function openTripDetail(id) {
@@ -400,7 +400,7 @@ function openProjForm(proj, onSaved) {
     const saved = Store.put('misc', Object.assign({}, p, { name: name.value.trim(), type: type.value, scope: scope.value, memo: memo.value.trim() })); sh.close(); toast('保存しました', 'ok');
     if (onSaved) onSaved(saved);
   } })];
-  if (proj) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('このプロジェクトを削除しますか？', { detail: '紐付いた取引は削除されません。', ok: '削除', danger: true })) { Store.trash('misc', p.id); Sheet.closeAll(); } } }));
+  if (proj) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('このプロジェクトを削除しますか？', { detail: '紐付いた取引は削除されません。プロジェクトはごみ箱に移り、ごみ箱から戻すと取引との紐付けも元どおりになります。', ok: '削除', danger: true })) { Store.trash('misc', p.id); Sheet.closeAll(); } } }));
   const sh = Sheet.open({ title: proj ? 'プロジェクトの編集' : 'プロジェクトを追加', body: h('div', { class: 'form' }, field('プロジェクト名', name), field('種類', type), field('管理区分', scope, '「個人」以外を選ぶと、このプロジェクトの取引は個人の収支・確定申告集計に含めません'), field('メモ', memo)), footer: foot });
 }
 function openProjDetail(id) {

@@ -149,21 +149,23 @@ App.views.card = root => {
     plan.creates.forEach(t => Store.put('tx', t));
     const fps = Object.assign({}, Store.st.settings.cardFps || {}); plan.fps.forEach(fp => { fps[fp] = impId; });
     Store.saveSettings({ cardFps: fps });
-    Store.put('misc', { id: impId, _t: 'cardimp', file: st.file, method: st.method, at, matched: plan.updates.length, created: plan.creates.length, changes: plan.updates.map(u => ({ id: u.id, before: u.before })), fps: plan.fps });
+    Store.put('misc', { id: impId, _t: 'cardimp', file: st.file, method: st.method, at, matched: plan.updates.length, nNew: plan.creates.length, changes: plan.updates.map(u => ({ id: u.id, before: u.before })), fps: plan.fps });
     CardUI.imp = null;
     toast('反映しました（照合 ' + plan.updates.length + '件・新規 ' + plan.creates.length + '件）', 'ok');
     drawBilled(); drawImport(); drawHist();
   }
+  /* 新規登録した件数。旧版は created に件数を入れていた（0件のときは保存時に日時で上書きされていた）ため、数値のときだけ使う */
+  const cardImpNew = m => m.nNew != null ? m.nNew : typeof m.created === 'number' ? m.created : 0;
   function drawHist() {
     clear(histBox);
     const imps = Store.all('cardimp').sort((a, b) => (b.at || '').localeCompare(a.at || ''));
     if (!imps.length) return;
     histBox.append(section('カード明細の取り込み履歴', null, h('div', { class: 'tx-list' }, imps.slice(0, 30).map(m => h('div', { class: 'tx-row static' },
-      h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: m.file + '（' + (m.method || '') + '）' }), h('span', { class: 'tx-sub', text: fmtDate(localDate(m.at)) + ' · 照合 ' + m.matched + '件・新規 ' + m.created + '件' + (m.undone ? ' · 取り消し済み' : '') })),
+      h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: m.file + '（' + (m.method || '') + '）' }), h('span', { class: 'tx-sub', text: fmtDate(localDate(m.at)) + ' · 照合 ' + m.matched + '件・新規 ' + cardImpNew(m) + '件' + (m.undone ? ' · 取り消し済み' : '') })),
       m.undone ? null : h('button', { type: 'button', class: 'btn sm danger-text', 'data-imp': m.id, text: '取り消す', onclick: () => undoCardImport(m) }))))));
   }
   async function undoCardImport(m) {
-    if (!(await confirmDlg('この取り込みを取り消しますか？', { detail: '新規登録した ' + m.created + '件をごみ箱に移動し、照合で変更した ' + m.matched + '件を元の値に戻します。', ok: '取り消す', danger: true }))) return;
+    if (!(await confirmDlg('この取り込みを取り消しますか？', { detail: '新規登録した ' + cardImpNew(m) + '件をごみ箱に移動し、照合で変更した ' + m.matched + '件を元の値に戻します。', ok: '取り消す', danger: true }))) return;
     let n = 0;
     for (const t of Store.txs()) if (t.importId === m.id && t.src === 'card-import') { Store.trash('tx', t.id); n++; }
     for (const c of m.changes || []) { const t = Store.st.tx.get(c.id); if (t && t.cardMatched && t.cardMatched.imp === m.id) { Store.put('tx', Fin.revert(t, c.before)); n++; } }

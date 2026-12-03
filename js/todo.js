@@ -5,7 +5,6 @@
 const HomeTodo = (() => {
   const SHOW = 5;          // スマホで最初に表示する項目数
   let open = false;       // 「ほか n 項目」を開いているか（画面を描き直しても保つ）
-  const BACKUP_DAYS = 14; // Backup モジュールが無い場合の目安（端末内の自動スナップショットの保持日数と同じ）
   function daysSince(v) {
     if (v == null || v === '') return null;
     const t = typeof v === 'number' || /^\d+$/.test(String(v)) ? +v : Date.parse(v);
@@ -21,10 +20,7 @@ const HomeTodo = (() => {
         return { days: s.ageDays != null ? s.ageDays : s.lastAt ? daysSince(s.lastAt) : null, reason: s.reason || '' };
       } catch (e) { return null; }
     }
-    let v = null;
-    try { v = localStorage.getItem('kh_last_backup'); } catch (e) { /* 使えない環境 */ }
-    const d = daysSince(v);
-    return d != null && d >= BACKUP_DAYS ? { days: d } : null;
+    return null;
   }
   function syncInfo() {
     let pending = 0, error = null;

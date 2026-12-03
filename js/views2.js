@@ -534,7 +534,14 @@ App.views.trash = root => {
   const out = h('div', { class: 'stack' });
   const label = ({ kind, doc }) => kind === 'tx' ? (doc.kind === 'exp' ? '支出' : '収入') + ' ' + fmtDate(doc.date) + ' ' + (doc.payee || '') + ' ' + yen(doc.jpy)
     : kind === 'rc' ? '領収書 ' + (doc.name || '') : ({ trip: '遠征', proj: 'プロジェクト', sup: '支援者', use: 'チケット利用', batch: '精算申請' }[doc._t] || 'データ') + ' ' + (doc.name || doc.title || doc.memo || '');
-  const purge = async ({ kind, doc }) => { if (kind === 'rc') await Store.deleteImage(doc); Store.hardDelete(kind, doc.id); };
+  const purge = async ({ kind, doc }) => {
+    if (kind === 'rc') {
+      await Store.deleteImage(doc);
+      // 完全に削除した領収書を、取引の領収書一覧から外す（存在しない画像を指したままにしない）
+      for (const t of Store.st.tx.values()) if ((t.receiptIds || []).includes(doc.id)) Store.put('tx', Object.assign({}, t, { receiptIds: t.receiptIds.filter(x => x !== doc.id) }));
+    }
+    Store.hardDelete(kind, doc.id);
+  };
   const refresh = () => {
     clear(out);
     const items = Store.trashed();

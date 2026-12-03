@@ -67,8 +67,12 @@ self.addEventListener('install', e => {
       await vendor.put(url, res);
     }
     console.log('[SW] install 完了', APP_CACHE);
-    // 初回インストール時はすぐ有効にする。更新時は、入力途中の画面を壊さないよう本人の「今すぐ更新」（SKIP_WAITING）か次回起動まで待つ
-    if (!self.registration.active) await self.skipWaiting();
+    // 初回インストール時はすぐ有効にする。更新時は、入力途中の画面を壊さないよう本人の「今すぐ更新」（SKIP_WAITING）か次回起動まで待つ。
+    // 例外: v2.2.0 以前（旧形式のキャッシュだけがある）からの更新。旧版の画面には更新ボタンが無く、iPhone ではアプリが
+    // 完全に終了されないと切り替わらないため、すぐ有効にする（開いている旧版の画面はそのまま動き、次に開いたときに最新版になる）
+    const keys = await caches.keys();
+    const fromLegacy = keys.some(n => LEGACY_CACHE_RE.test(n)) && !keys.some(n => n !== APP_CACHE && /^keihi-app-/.test(n));
+    if (!self.registration.active || fromLegacy) await self.skipWaiting();
   })().catch(err => { console.error('[SW] インストール失敗（旧版を継続使用）', err); throw err; }));
 });
 
