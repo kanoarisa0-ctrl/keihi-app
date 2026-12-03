@@ -9,7 +9,7 @@
 
 | 項目 | 状態 |
 |---|---|
-| 本番（ユーザーが iPhone で使用中） | `main` ブランチ ＝ **v2.4.0（2026-12-03 公開）**。https://kanoarisa0-ctrl.github.io/keihi-app/ 。公開直前の v2.2.0 はタグ `v2.2.0`・ブランチ `release/v2.2.0` に保存（戻し方は DEPLOYMENT_GUIDE.md 4章） |
+| 本番（ユーザーが iPhone で使用中） | `main` ブランチ ＝ **v2.4.0（2026-12-03 公開）**。https://kanoarisa0-ctrl.github.io/keihi-app/ 。公開直前の v2.2.0 はブランチ `release/v2.2.0` に保存（タグはこの開発環境から作成できないため未作成）（戻し方は DEPLOYMENT_GUIDE.md 4章） |
 | 最新の開発版 | `feature/update-management` ブランチ（v2.4.0 を `main` へ反映済み）。新しい開発はこのブランチか `main` から始める |
 | 公開の条件 | 大きな変更の前にユーザーが暗号化バックアップを作成 → テスト全件合格 → `main` へマージ（DEPLOYMENT_GUIDE.md）。v2.4.0 はこの手順で公開（2026-12-03、バックアップ完了の連絡後） |
 | 実データ | ユーザーの端末（Safari の IndexedDB）にだけある。GitHub・開発環境には無い（コードと実データは分離） |
