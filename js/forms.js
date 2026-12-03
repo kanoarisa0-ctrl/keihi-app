@@ -55,15 +55,20 @@ const Receipts = {
     }
     return out;
   },
-  runOcr(id) {
+  /* 撮影後の自動読み取り。opts.device=true は本人が「端末内OCR」を押したとき（設定に関係なく端末内OCRで読む） */
+  runOcr(id, opts) {
+    opts = opts || {};
+    const notify = rc => { (Receipts.waiters.get(id) || []).forEach(f => { try { f(rc); } catch (e) { /* ignore */ } }); Receipts.waiters.delete(id); };
     Receipts.queue = Receipts.queue.then(async () => {
       const rc0 = Store.st.rc.get(id); if (!rc0) return;
       // 順番待ちの間に（通信回復後のまとめ読み取り等で）AIが読み取り済みになっていれば、二重に送らず・上書きもしない
       if (rc0.ai && rc0.ai.at) return;
-      // AI（Claude API）が設定済み・オンライン・本人の同意済みなら先にAIで読み取る。失敗したら従来どおり端末内OCRで読み取る
-      if (typeof AI !== 'undefined' && AI.shouldAutoRead()) {
-        try { const r = await AI.readWithApi([id]); if (r.done) return; } catch (e) { console.warn('[Receipts] AI読み取りに失敗。端末内OCRで読み取ります', e); }
+      // AI（Claude API）が設定済み・オンライン・本人の同意済みなら先にAIで読み取る
+      if (!opts.device && typeof AI !== 'undefined' && AI.shouldAutoRead()) {
+        try { const r = await AI.readWithApi([id]); if (r.done) return; } catch (e) { console.warn('[Receipts] AI読み取りに失敗', e); }
       }
+      // 端末内OCRは任意の補助機能。初期設定では自動実行しない（画像は保存済みで「未処理」に残り、後でAIでまとめて読み取れる）
+      if (!opts.device && !(typeof AI !== 'undefined' && AI.deviceOcrAuto())) { notify(Store.st.rc.get(id)); return; }
       let patch;
       try {
         const blob = Receipts.blobs.get(id) || await Store.imageBlob(rc0);
@@ -78,8 +83,7 @@ const Receipts = {
       const next = Object.assign({}, cur, patch);
       if (patch.ocr && next.status === 'new') next.status = 'review';
       Store.put('rc', next);
-      (Receipts.waiters.get(id) || []).forEach(f => { try { f(next); } catch (e) { /* ignore */ } });
-      Receipts.waiters.delete(id);
+      notify(next);
     }).catch(e => console.error('[Receipts] runOcr queue error', e));
     return Receipts.queue;
   },
@@ -352,7 +356,11 @@ function openTxForm(kind, existing, pre) {
   const ocrState = h('p', { class: 'note', id: 'ocr-state' });
   function applyOcr(rc) {
     const f = rc.ocr && rc.ocr.fields;
-    if (!f) { if (rc.ocrErr) ocrState.textContent = '自動読み取りはできませんでした（' + rc.ocrErr + '）。画像は保存済みです。手入力してください。'; fDate.classList.add('needs-review'); fPayee.classList.add('needs-review'); return; }
+    if (!f) {
+      ocrState.textContent = rc.ocrErr ? '自動読み取りはできませんでした（' + rc.ocrErr + '）。画像は保存済みです。手入力してください。'
+        : (rc.aiErr ? 'AIで読み取れませんでした（' + rc.aiErr + '）。' : '画像を保存しました。') + QUICK_NOTE;
+      fDate.classList.add('needs-review'); return;
+    }
     const filled = [], unsure = [];
     if (f.amount != null && !touched.has('amount') && !amt()) { fAmount.value = String(f.amount); filled.push('金額'); }
     if (f.cur && !touched.has('cur') && S.currencies.includes(f.cur) && fCur.value !== f.cur) { fCur.value = f.cur; fCur.set(f.cur); recalc(); }
@@ -384,6 +392,9 @@ function openTxForm(kind, existing, pre) {
       (unsure.length ? ' ⚠ ' + unsure.join('・') + ' は確認してください。' : '内容を確認してください。') + (f.lowQuality ? ' 画像が不鮮明なため、他の項目もあわせてご確認ください。' : '') + (extra ? ' ' + extra : '');
     if (f.number) { const d = Store.rcs().find(o => o.id !== rc.id && o.ocr && o.ocr.fields && o.ocr.fields.number === f.number && o.ocr.fields.amount === f.amount); if (d) ocrState.textContent += ' ※同じ領収書番号・金額の領収書が登録済みです。'; }
   }
+  // 本人が入力済みの項目（利用日・通貨）は、後から読み取りを実行しても変えない
+  function keepEntered() { if (fDate.value) touched.add('date'); if (amt() > 0 || fCur.value !== 'JPY') touched.add('cur'); }
+  const QUICK_NOTE = '金額・通貨・利用日・カテゴリー・負担区分だけで登録できます（支払先などは任意。後でAIでまとめて補完できます）。入力しない場合は「画像だけ保存」で「未処理」に残せます。';
   function drawRc() {
     clear(rcPanel);
     for (const rid of t.receiptIds) {
@@ -391,7 +402,11 @@ function openTxForm(kind, existing, pre) {
       rcPanel.appendChild(h('div', { class: 'rc-item' },
         h('button', { type: 'button', class: 'rc-open', 'aria-label': '領収書を表示', onclick: () => Receipts.view(Store.st.rc.get(rid) || rc) }, Receipts.thumb(rc)),
         h('div', { class: 'rc-acts' },
-          btn('再読み取り', { cls: 'sm', onclick: () => { ocrState.textContent = '読み取り中…'; touched.delete('date'); touched.delete('payee'); touched.delete('method'); Receipts.onOcr(rid, applyOcr); Receipts.runOcr(rid); } }),
+          btn('AIで読み取る', { cls: 'sm', id: 'rc-ai-read', icon: 'spark', onclick: async () => {
+            const r = await AI.readOne(rid);
+            if (r.done) { keepEntered(); applyOcr(Store.st.rc.get(rid)); } // 入力済みの項目は上書きしない（空欄だけ埋める）
+          } }),
+          btn('端末内OCR', { cls: 'sm', id: 'rc-device-ocr', onclick: () => { ocrState.textContent = '端末内OCRで読み取り中…'; keepEntered(); Receipts.onOcr(rid, applyOcr); Receipts.runOcr(rid, { device: true }); } }),
           btn('外す', { cls: 'sm', onclick: () => { t.receiptIds = t.receiptIds.filter(x => x !== rid); drawRc(); } }))));
     }
     rcPanel.appendChild(h('div', { class: 'rc-add' },
@@ -405,14 +420,16 @@ function openTxForm(kind, existing, pre) {
     let saved;
     try { saved = await Receipts.addFiles(files, { txId: isNew ? null : t.id }); }
     catch (e) { toast('領収書の取り込み中にエラーが発生しました（' + ((e && e.message) || '不明') + '）', 'err'); return; }
-    for (const rc of saved) { t.receiptIds.push(rc.id); if (t.receiptIds.length === 1) { ocrState.textContent = '読み取り中…'; Receipts.onOcr(rc.id, applyOcr); } }
+    for (const rc of saved) { t.receiptIds.push(rc.id); if (t.receiptIds.length === 1) { ocrState.textContent = autoReading() ? '読み取り中…' : '画像を保存しました。'; Receipts.onOcr(rc.id, applyOcr); } }
     drawRc();
   }
   drawRc();
+  function autoReading() { return typeof AI !== 'undefined' && (AI.shouldAutoRead() || AI.deviceOcrAuto()); }
   if (pre.fromReceipt) {
     const rc = Store.st.rc.get(pre.fromReceipt.id) || pre.fromReceipt;
     if (rc.ocr || rc.ocrErr) applyOcr(rc);
-    else { ocrState.textContent = '読み取り中…（先に手入力しても構いません）'; Receipts.onOcr(rc.id, applyOcr); }
+    else if (autoReading()) { ocrState.textContent = '読み取り中…（先に手入力しても構いません）'; Receipts.onOcr(rc.id, applyOcr); }
+    else { applyOcr(rc); Receipts.onOcr(rc.id, applyOcr); }
   }
 
   const body = h('form', { class: 'form', id: 'tx-form', onsubmit: e => { e.preventDefault(); save(); } },
@@ -443,6 +460,10 @@ function openTxForm(kind, existing, pre) {
 
   const saveBtn = h('button', { type: 'submit', form: 'tx-form', class: 'btn primary big', id: 'tx-save', text: isNew ? '保存' : '変更を保存' });
   const foot = [saveBtn];
+  if (isNew && isExp && fromReceipt) foot.unshift(h('button', { type: 'button', class: 'btn', id: 'tx-image-only', text: '画像だけ保存', onclick: () => {
+    // 領収書の画像は撮影時に保存済み。取引は作らず「未処理」に残し、後で入力・AIでまとめて読み取る
+    finished = true; clearDraft(); sheet.close(); toast('画像を保存しました。領収書の「未処理」から後で入力・AIで読み取れます', 'ok');
+  } }));
   if (isNew && isExp) foot.unshift(h('button', { type: 'button', class: 'btn big', id: 'tx-save-next', text: '保存して次を撮影', onclick: async () => { if (await save(true)) Receipts.capture(true); } }));
   if (!isNew) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', id: 'tx-delete', text: '削除', onclick: async () => {
     if (await confirmDlg('この取引を削除しますか？', { detail: 'ごみ箱に移動します。メニュー「ごみ箱」から元に戻せます。', ok: '削除', danger: true })) { finished = true; clearDraft(); Store.trash('tx', t.id); sheet.close(); toast('ごみ箱に移動しました'); }
@@ -484,7 +505,9 @@ function openTxForm(kind, existing, pre) {
       if (ok) clearDraft();
       return ok;
     } });
-  if (isNew && !pre.fromReceipt) setTimeout(() => fAmount.focus(), 50);
+  // 開いた直後に金額欄へカーソルを置く。ただし、その前に本人が別の欄をタップしていたら奪わない
+  // （入力中の文字が金額欄に入ってしまう不具合の対策。real-e2e 3 の「支払先が空になる」まれな失敗の原因）
+  if (isNew && !pre.fromReceipt) setTimeout(() => { const a = document.activeElement; if (!(a && a !== fAmount && body.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) fAmount.focus(); }, 50);
 
   async function save(keepGoing) {
     const amount = amt();
@@ -526,6 +549,11 @@ function openTxForm(kind, existing, pre) {
     }
     Store.put('tx', o);
     learnFromCorrection(t.receiptIds, o);
+    if (typeof AI !== 'undefined') for (const rid of t.receiptIds) {
+      AI.recordAccuracy(rid, o);
+      const rc = Store.st.rc.get(rid); // 入力画面で確認して保存した＝補完の確認は済み
+      if (rc && rc.ai && rc.ai.forFill && !rc.ai.filled) Store.put('rc', Object.assign({}, rc, { ai: Object.assign({}, rc.ai, { filled: nowIso() }) }));
+    }
     for (const rid of t.receiptIds) { const rc = Store.st.rc.get(rid); if (rc && rc.txId !== o.id) Store.put('rc', Object.assign({}, rc, { txId: o.id, status: 'review' })); }
     if (existing) for (const rid of (existing.receiptIds || [])) if (!t.receiptIds.includes(rid)) { const rc = Store.st.rc.get(rid); if (rc) Store.put('rc', Object.assign({}, rc, { txId: null })); }
     if (fx && rate > 0 && S.rates[cur] !== rate) Store.saveSettings({ rates: Object.assign({}, S.rates, { [cur]: rate }) });
@@ -555,7 +583,7 @@ function learnFromCorrection(receiptIds, tx) {
 /* 「＋」ボタンのメニュー */
 function openAddMenu() {
   const s = Sheet.open({ title: '追加', body: h('div', { class: 'add-menu' },
-    h('button', { type: 'button', class: 'add-item primary', id: 'add-camera', onclick: () => { s.close(); Receipts.capture(true); } }, icon('camera', 28), h('span', {}, h('b', { text: '領収書を撮影' }), h('small', { text: '撮るだけで金額・日付を自動入力' }))),
+    h('button', { type: 'button', class: 'add-item primary', id: 'add-camera', onclick: () => { s.close(); Receipts.capture(true); } }, icon('camera', 28), h('span', {}, h('b', { text: '領収書を撮影' }), h('small', { text: '画像を保存。AIで自動入力、または手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-file', onclick: () => { s.close(); Receipts.capture(false); } }, icon('image', 28), h('span', {}, h('b', { text: '写真・PDFから追加' }), h('small', { text: '複数選択できます' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-exp', onclick: () => { s.close(); openTxForm('exp'); } }, icon('exp', 28), h('span', {}, h('b', { text: '支出を手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-inc', onclick: () => { s.close(); openTxForm('inc'); } }, icon('inc', 28), h('span', {}, h('b', { text: '収入を登録' })))) });

@@ -196,6 +196,12 @@ t('AI読み取り: 番号が無い回答は、件数が一致する場合のみ�
   const r = AiPrompt.parseResult('[{"total":100,"currency":"JPY"},{"total":200,"currency":"USD"}]', { labels: ['R1', 'R2'], today: '2026-12-02' });
   assert.deepStrictEqual(r.items.map(i => [i.label, i.fields.amount]), [['R1', 100], ['R2', 200]]);
 });
+t('AI読み取り: 海外の領収書（欧州の小数点カンマ・香港/台湾/中国の通貨・民國紀年）の規則と金額の正規化', () => {
+  const n = v => AiPrompt.normalizeItem({ label: 'R1', total: v }).fields.amount;
+  assert.strictEqual(n('28,50'), 28.5); assert.strictEqual(n('1.234,56'), 1234.56); assert.strictEqual(n('1,234'), 1234); assert.strictEqual(n('HK$ 1,280.00'), 1280); assert.strictEqual(n(12.5), 12.5);
+  const r = AiPrompt.rules({ categories: ['食費'] });
+  assert.ok(/HK\$/.test(r) && /NT\$/.test(r) && /民國/.test(r) && /人民币/.test(r) && /日\/月\/年/.test(r) && /28,50/.test(r), '海外の領収書の規則が指示文にない');
+});
 t('AI読み取り: 費用の目安（1枚あたり・月100/300/500枚）', () => {
   const e = AiPrompt.estimate('claude-haiku-5-5');
   assert.ok(e.perReceiptUsd > 0 && e.perReceiptUsd < 0.01, 'Haiku 5.5 は1枚1セント未満');

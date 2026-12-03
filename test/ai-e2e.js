@@ -77,6 +77,9 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     await page.fill('#gpt-answer', answer);
     await page.click('#gpt-import');
     await page.waitForSelector('#ai-review .ai-row', { timeout: 10000 });
+    // 初期表示は確認が必要な行だけ（日付が読めなかった2件目）。全件を表示して確認する
+    assert.strictEqual(await page.locator('#ai-review .ai-row').count(), 1, '確認が必要な行だけの表示になっていない');
+    await page.uncheck('#ai-only-review');
     assert.strictEqual(await page.locator('#ai-review .ai-row').count(), 2);
     // 日付が読めなかった2件目は、日付を入れるまで登録対象にならない（撮影日を使わない）
     const row2 = page.locator('#ai-review .ai-row').nth(1);

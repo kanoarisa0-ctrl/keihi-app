@@ -32,6 +32,7 @@ async function step(name, f) {
       await page.evaluate(h => { location.hash = h; }, hash); await page.waitForTimeout(250);
     }
     await page.evaluate(() => AI.openReview()); await page.waitForSelector('#ai-review .ai-row');
+    if (await page.locator('#ai-only-review').isChecked()) await page.uncheck('#ai-only-review'); // 確認不要の行は初期表示で省略される
     assert.strictEqual(await page.locator('#ai-review .ai-row').count(), 2);
     await page.evaluate(() => Sheet.closeAll());
     await page.evaluate(() => openTxForm('exp')); await page.waitForSelector('#f-amount');

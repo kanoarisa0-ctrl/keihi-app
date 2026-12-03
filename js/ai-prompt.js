@@ -48,12 +48,14 @@ const AiPrompt = (() => {
       '各画像の左上に番号（R1, R2 …）が書かれています。label にはその番号を入れ、画像1枚につき1件を返してください（1枚に複数の領収書が写っている場合も、主なもの1件）。',
       '',
       '読み取りルール:',
-      '- total: 実際に支払った最終的な合計金額（税込・サービス料込・チップ込）。小計・税抜額・お預り・お釣り・ポイントは使わない。数値のみ（桁区切りなし）。',
-      '- currency: ISO 4217 の3文字コード（JPY, USD, EUR, CNY, TWD, HKD など）。¥ は日本の領収書なら JPY、中国本土なら CNY（「元」「人民币」）。記号だけで判断できない場合は店舗所在地から判断。',
-      '- date: 利用日を YYYY-MM-DD（西暦）で。和暦（令和）・民國紀年は西暦に変換。日付が印字されていなければ null。年が印字されておらず推定した場合は date_certain を false。読めない・自信がない場合も date_certain を false。',
+      '- total: 実際に支払った最終的な合計金額（税込・サービス料込・チップ込）。小計・税抜額・お預り・お釣り・ポイント・割引前の金額は使わない。合計の候補が複数ある場合は「合計 / 総計 / 合計金額 / 價稅合計 / 价税合计 / 實收 / 应收 / 總額 / TOTAL / Total TTC / Gesamt / Summe / Totale / À payer / Amount Due」などの最終的な支払額を選ぶ。数値のみ（桁区切りなし、小数点はピリオド）。',
+      '- 欧州などの「28,50」「1.234,56」は小数点がカンマ（28.50、1234.56）。日本・中国・台湾・香港の「1,234」は桁区切り。',
+      '- currency: ISO 4217 の3文字コード（JPY, USD, EUR, GBP, CHF, CNY, TWD, HKD, MOP, KRW, SGD など）。記号の読み方: 「¥」「円」は日本なら JPY、中国本土なら CNY（「元」「人民币」「RMB」）。「HK$」「港幣」「港元」→ HKD。「NT$」「新台幣」「元」（台湾）→ TWD。「MOP」「澳門元」→ MOP。「€」→ EUR、「£」→ GBP、「CHF」「Fr.」→ CHF。「$」だけの場合は店舗所在地（住所・電話番号の国番号・言語・税の種類）から判断する。判断できなければ null。',
+      '- 店舗所在地の手がかり: 日本（消費税・T+13桁の登録番号・〒）、中国本土（发票・增值税・简体字・+86）、香港（繁体字＋英語・+852・九龍/香港島）、台湾（統一發票・統一編號・繁体字・+886）、欧州（VAT/TVA/MwSt/IVA・+33/+49/+39 など）。',
+      '- date: 利用日を YYYY-MM-DD（西暦）で。和暦（令和7年＝2025年）・民國紀年（民國115年／115年＝2026年。民國年＋1911）は西暦に変換。香港・欧州・英国の「03/12/2026」は日/月/年、米国は月/日/年。日と月の順番が判断できない場合は date_certain を false。日付が印字されていなければ null。年が印字されておらず推定した場合は date_certain を false。読めない・自信がない場合も date_certain を false。',
       '- 撮影日や今日の日付で補完しないこと。',
       '- time: 利用時刻（24時間表記 HH:MM）。印字されていなければ null。',
-      '- payee: 店名・会社名（支店名は短く含めてよい）。住所・電話番号・「領収書」などの見出しは含めない。',
+      '- payee: 店名・会社名（支店名は短く含めてよい）。領収書に印字されている表記のまま（翻訳しない）。中国語・英語の両方がある場合は短く分かりやすい方。住所・電話番号・「領収書」「發票」「Receipt」「Tax Invoice」などの見出しは含めない。',
       '- payment_method: 領収書に支払い方法が印字されている場合のみ。現金/CASH/お預り→cash、クレジット/VISA/Master/JCB/AMEX/カード→card、電子マネー/交通系IC/QR決済（PayPay, Alipay, WeChat Pay など）→emoney。書かれていなければ unknown（推測しない）。',
       '- tax: 消費税・VAT・GST などの税額（分かる場合のみ、total と同じ通貨の数値）。',
       '- tax_rate: 主な税率（%の数値。例: 10, 8, 20）。複数ある場合は金額の大きい方。分からなければ null。',
@@ -126,7 +128,16 @@ const AiPrompt = (() => {
     return iso;
   }
   function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
-  const numOrNull = v => { if (v == null || v === '') return null; const n = typeof v === 'number' ? v : Number(String(v).replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : null; };
+  /* 数値に変換。文字列の「28,50」「1.234,56」は小数点がカンマ（欧州式）として読む。「1,234」は桁区切り */
+  const numOrNull = v => {
+    if (v == null || v === '') return null;
+    if (typeof v === 'number') return isFinite(v) ? v : null;
+    let t = String(v).replace(/[^\d.,\-]/g, '');
+    if (/^-?\d{1,3}(\.\d{3})+,\d{1,2}$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');
+    else if (/^-?\d+,\d{1,2}$/.test(t)) t = t.replace(',', '.');
+    else t = t.replace(/,/g, '');
+    const n = Number(t); return t !== '' && isFinite(n) ? n : null;
+  };
   const str = (v, n) => (v == null ? null : String(v).replace(/\s+/g, ' ').trim().slice(0, n || 60) || null);
 
   /* AIの1件分 → アプリの読み取り結果（rc.ocr.fields と同じ形）。不正・不確かな値は捨てて「要確認」にする */
@@ -182,16 +193,16 @@ const AiPrompt = (() => {
      2026-12 時点の Claude API 料金（100万トークンあたりUSD）。料金改定時はここと worker の料金計算（同じ表を使用）を確認する。
      1枚あたりのトークン数（2026-12-02 実測ベースの見積もり）:
        画像: 長辺1600pxに縮小。⌈幅/28⌉×⌈高さ/28⌉ → 一般的なレシート 1200×1600 ＝ 2,494、最大（正方形1600）＝ 3,364
-       指示文 約1,050（日本語887文字＋英数字）、出力形式（JSON Schema）と構造化出力の付帯分 約750
+       指示文 約1,650（2026-12-03 に香港・中国・台湾・欧州の通貨・日付の規則を追加）、出力形式（JSON Schema）と構造化出力の付帯分 約750
        出力: 読み取り結果のJSON 約150 ＋ 思考（effort: low）0〜1,000程度
-     → 標準: 入力 約4,300・出力 約500 ／ 多めの見積もり: 入力 約5,200・出力 約1,200 */
+     → 標準: 入力 約4,900・出力 約500 ／ 多めの見積もり: 入力 約5,800・出力 約1,200 */
   const PRICES = {
     'claude-haiku-5-5': { name: 'Claude Haiku 5.5', in: 0.10, out: 0.50 },
     'claude-sonnet-5-5': { name: 'Claude Sonnet 5.5', in: 2.00, out: 10.00 },
     'claude-opus-5-5': { name: 'Claude Opus 5.5', in: 4.00, out: 20.00 },
   };
-  const PER_RECEIPT_TOKENS = { in: 4300, out: 500 };
-  const PER_RECEIPT_TOKENS_HIGH = { in: 5200, out: 1200 };
+  const PER_RECEIPT_TOKENS = { in: 4900, out: 500 };
+  const PER_RECEIPT_TOKENS_HIGH = { in: 5800, out: 1200 };
   const USD_JPY = 150; // 円換算の前提（目安）
   function estimate(model) {
     const p = PRICES[model];

@@ -27,6 +27,14 @@ async function step(name, f) {
   catch (e) { results.push(['FAIL', name, e.message]); console.log('FAIL', name, '\n    ', String(e.message).split('\n').slice(0, 20).join('\n     ')); }
 }
 /* タップ選択式のボタングリッド(pick-grid)用ヘルパー。label省略時は先頭の実項目ボタンを押す */
+/* 端末内OCRの自動実行は 2026-12-03 から初期設定でオフ（任意の補助機能）。このファイルは端末内OCRそのものを検査するため、オンにして起動する */
+const _launchPC = chromium.launchPersistentContext.bind(chromium);
+chromium.launchPersistentContext = async (...a) => {
+  const c = await _launchPC(...a);
+  await c.addInitScript(() => { try { const k = 'kh_ai_cfg', v = JSON.parse(localStorage.getItem(k) || '{}'); if (v.deviceOcr === undefined) { v.deviceOcr = true; localStorage.setItem(k, JSON.stringify(v)); } } catch (e) { /* about:blank 等 */ } });
+  return c;
+};
+const APPV = require('../package.json').version;
 async function tapPick(pg, gridId, label) {
   const loc = label ? pg.locator('#' + gridId + ' .pick-btn', { hasText: label }).first() : pg.locator('#' + gridId + ' .pick-btn:not(.more):not(.add)').first();
   await loc.click();
@@ -690,10 +698,10 @@ function makeReceiptPng(dir) {
     assert.strictEqual(await vendorDate(), d1, '更新時に言語データ（約17MB）を再ダウンロードしている');
     // 本人が押すまでは切り替わらない（入力途中の画面を守る）: 旧版が動いたまま、旧キャッシュも残っている
     assert.strictEqual(await pageU.evaluate(() => window.__e2eBuild), undefined, '押す前に新版へ切り替わっている');
-    assert.ok((await pageU.evaluate(() => caches.keys())).includes('keihi-app-2.4.0-dev'), '押す前に旧版のキャッシュが消えている');
+    assert.ok((await pageU.evaluate(() => caches.keys())).includes('keihi-app-' + APPV + '-dev'), '押す前に旧版のキャッシュが消えている');
     await Promise.all([pageU.waitForNavigation({ waitUntil: 'networkidle', timeout: 30000 }), pageU.click('#update-now')]);
     await pageU.waitForSelector('#app:not([hidden])', { timeout: 10000 });
-    await pollUntil(async () => { const k = await caches.keys(); return k.includes('keihi-app-2.4.0-e2e-new') && !k.includes('keihi-app-2.4.0-dev'); }, null, '旧版キャッシュの削除');
+    await pollUntil(async v => { const k = await caches.keys(); return k.includes('keihi-app-' + v + '-e2e-new') && !k.includes('keihi-app-' + v + '-dev'); }, APPV, '旧版キャッシュの削除');
     assert.strictEqual(await pageU.evaluate(() => window.__e2eBuild), 'e2e-new', '更新後も古い版のファイルが使われている');
     assert.strictEqual(await pageU.evaluate(() => Store.txs().length), nBefore, '更新でデータ件数が変化した');
     assert.ok(await pageU.evaluate(() => Store.txs().some(t => t.payee === '更新テスト商店')), '更新後に既存の取引が見つからない');
@@ -719,7 +727,7 @@ function makeReceiptPng(dir) {
     await pageU.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await pageU.waitForSelector('#update-banner', { timeout: 60000 });
     await Promise.all([pageU.waitForNavigation({ waitUntil: 'networkidle', timeout: 30000 }), pageU.click('#update-now')]);
-    await pollUntil(async () => { const k = await caches.keys(); return k.includes('keihi-app-2.4.0-e2e-new2') && !k.includes('v2.1.0:static'); }, null, '旧キャッシュからの移行');
+    await pollUntil(async v => { const k = await caches.keys(); return k.includes('keihi-app-' + v + '-e2e-new2') && !k.includes('v2.1.0:static'); }, APPV, '旧キャッシュからの移行');
     assert.strictEqual(await vendorDate(), legacyDate, '旧キャッシュの言語データを引き継がず再ダウンロードしている');
     const keys = await pageU.evaluate(() => caches.keys());
     assert.ok(keys.includes('other-app-cache'), '同じオリジンの他アプリのキャッシュを削除してしまった');

@@ -154,7 +154,7 @@
 | `txId` | string / null | 紐付く取引ID | 取引保存時に設定、外すと null |
 | `ocr` | object | 読み取り結果 | `{ text（最大3000字）, fields, via, at }`。`via`: `'tesseract'`/`'pdf-text'`/`'ocrspace'`/AIの `via`。AIの結果もここに同じ形で写す |
 | `ocrErr` | string / null | 端末内OCRの失敗理由（最大200字） | |
-| `ai` | object | AI読み取り結果 | `{ via, model, at, fields, notes, issues[], isReceipt }`（`js/ai.js` `applyItem`）。`ai.at` があれば再送しない |
+| `ai` | object | AI読み取り結果 | `{ via, model, at, fields, notes, issues[], isReceipt, forFill?, filled?, check? }`（`js/ai.js` `applyItem`）。`ai.at` があれば再送しない。v2.5.0〜: `forFill`＝登録済みの取引に付いた状態で読み取った（空欄の補完が目的）、`filled`＝補完を確認した日時、`check`＝本人の確認後の値との一致 `{amount,date,payee,cur: true/false（比べられない項目は無し）, txCur, at}`（読み取り精度の表示用）。項目の追加のみで、旧版はこれらを無視する |
 | `aiErr` | string / null | AI読み取りの失敗理由（最大200字） | |
 | `cloud` | object | 同期先の画像の場所 | `{ path:'<SupabaseユーザーID>/<encodeURIComponent(rcId)>', size, at }`。大きすぎて送れない場合 `{ path:null, skipped:'too_large', size, at }`（§9） |
 | `created` / `updated` / `del` / `_sync` | | 取引と同じ | |
@@ -228,7 +228,7 @@
 | `kh_last` | 前回の入力値 `{method, cur, curAt}`（外貨は24時間だけ既定値に） | forms.js `Prefs` | ✅ |
 | `kh_draft_tx` | 取引入力の下書き `{kind, id, isNew, rcIds, values, at}`（7日で無効） | forms.js | ✕ |
 | `kh_fx_cache_v1` | 為替キャッシュ `{通貨: {rate, date, fetchedAt}}` | fx.js | ✕ |
-| `kh_ai_cfg` | AI読み取り設定 `{mode('device'/'chatgpt'/'api'), proxyUrl, session:{token,expires}, consentApi, consentChatgpt, autoOnCapture, lastModel}` | ai.js | ✅（**`session` 等の秘密情報は除去**: `/token|secret|password|passwd|apikey|api_key|session|credential/i` に合うキーを削除） |
+| `kh_ai_cfg` | AI読み取り設定 `{mode('device'/'chatgpt'/'api'), proxyUrl, session:{token,expires}, consentApi, consentChatgpt, autoOnCapture, deviceOcr, lastModel}`。`deviceOcr`（v2.5.0〜、既定 false）＝撮影後に端末内OCRを自動実行するか | ai.js | ✅（**`session` 等の秘密情報は除去**: `/token|secret|password|passwd|apikey|api_key|session|credential/i` に合うキーを削除） |
 | `kh_ai_batches` | ChatGPT半自動のバッチ（最新10件）`[{id, created, items:[{label, rcId}], imported, discarded?}]` | ai.js | ✅ |
 | `kh_ocr_online` | OCR.space の ON/OFF（`'1'`/`'0'`） | ocr.js | ✕ |
 | `kh_ocrspace_key` | OCR.space の APIキー | ocr.js | ✕ |

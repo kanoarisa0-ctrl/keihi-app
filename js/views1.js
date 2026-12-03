@@ -214,7 +214,7 @@ App.views.receipts = (root, params) => {
     const list = rcs.filter(x => (f.tab === 'all' || (f.tab === 'todo' ? ['new', 'review'].includes(x.s) : x.s === f.tab))
       && (!qq || norm([x.r.name, x.r.ocr && x.r.ocr.text, x.t && x.t.payee, x.t && x.t.jpy].join(' ')).includes(qq)));
     clear(out);
-    if (!list.length) { out.append(empty(rcs.length ? '該当する領収書がありません' : '領収書はまだありません', rcs.length ? '' : '撮影すると画像が保存され、金額や日付が自動で読み取られます。')); return; }
+    if (!list.length) { out.append(empty(rcs.length ? '該当する領収書がありません' : '領収書はまだありません', rcs.length ? '' : '撮影すると画像が保存されます。AI（Claude・ChatGPT）でまとめて読み取るか、手入力で登録できます。')); return; }
     // 先頭60件だけ描画し、残りはスクロールに合わせて60件ずつ追加する（サムネイルも画面に近づいてから読み込む）
     // データ更新で描き直すときは、すでに表示していた件数までは描く（スクロール位置が飛ばないように）
     const key = f.tab + '|' + f.q; if (key !== shownKey) { shownKey = key; shown = 0; }
@@ -234,7 +234,7 @@ App.views.receipts = (root, params) => {
             r.ocrErr && !r.ocr ? pill('読み取り失敗', 'warn') : null)),
         h('div', { class: 'rc-card-acts' },
           h('button', { type: 'button', class: 'link', text: '画像', onclick: () => Receipts.view(r) }),
-          !r.ocr ? h('button', { type: 'button', class: 'link', text: '再読み取り', title: r.ocrErr || '', onclick: async () => { toast('読み取り直しています…'); await Receipts.runOcr(r.id); toast('完了しました', 'ok'); refresh(); } }) : null,
+          !r.ocr && r.ocrErr ? h('button', { type: 'button', class: 'link', text: '再読み取り', title: r.ocrErr || '', onclick: async () => { toast('読み取り直しています…'); await Receipts.runOcr(r.id, { device: true }); toast('完了しました', 'ok'); refresh(); } }) : null,
           !t || t.del ? h('button', { type: 'button', class: 'link danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この領収書を削除しますか？', { detail: 'ごみ箱に移動します。', ok: '削除', danger: true })) { Store.trash('rc', r.id); toast('ごみ箱に移動しました'); } } }) : null));
     }, { first: Math.max(60, shown), step: 60, id: 'rc-more' });
     if (more) out.append(more);
@@ -242,12 +242,12 @@ App.views.receipts = (root, params) => {
   root.append(h('div', { class: 'toolbar' },
     btn('撮影', { icon: 'camera', cls: 'primary', id: 'rc-camera', onclick: () => Receipts.capture(true) }),
     btn('写真・PDF', { icon: 'image', id: 'rc-file', onclick: () => Receipts.capture(false) }),
-    btn('未処理を再読み取り', { icon: 'spark', cls: 'sm', id: 'rc-retry-all', onclick: async () => {
-      const targets = Store.rcs().filter(r => !r.ocr);
+    typeof AI !== 'undefined' && !AI.deviceOcrAuto() ? null : btn('端末内OCRで再読み取り', { icon: 'spark', cls: 'sm', id: 'rc-retry-all', onclick: async () => {
+      const targets = Store.rcs().filter(r => !r.ocr && !r.txId);
       if (!targets.length) { toast('未処理の領収書はありません', 'ok'); return; }
       if (!(await confirmDlg(targets.length + '件の未処理の領収書を読み取り直しますか？', { detail: '通信環境・端末の状態が改善していれば読み取れる場合があります。', ok: '読み取る' }))) return;
       toast(targets.length + '件を読み取っています…');
-      for (const r of targets) await Receipts.runOcr(r.id);
+      for (const r of targets) await Receipts.runOcr(r.id, { device: true });
       toast('読み取りが完了しました', 'ok');
       refresh();
     } }),
