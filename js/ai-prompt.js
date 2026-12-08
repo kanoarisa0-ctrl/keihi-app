@@ -86,6 +86,28 @@ const AiPrompt = (() => {
     ].join('\n');
   }
 
+  /* カード利用明細（PDF・スクリーンショット）の読み取り用の指示文（ChatGPT に画像と一緒に貼り付ける） */
+  function statementPrompt(ctx) {
+    const id = String(ctx.batchId || ''), card = String(ctx.card || '').slice(0, 40);
+    return [
+      '【経費アプリ用・クレジットカード利用明細の読み取り】依頼ID: ' + id + (card ? '（カード: ' + card + '）' : '') + '（画像 ' + (ctx.pages || 1) + ' 枚）',
+      '',
+      '添付したカード利用明細の画像から、利用1件ごとに次の項目を読み取ってください。',
+      '- date: 利用日（YYYY-MM-DD）。年が書かれていない場合は明細の請求年月から判断する。判断できなければ null',
+      '- post_date: 明細記載日・計上日・処理日が利用日と別に書かれていれば（YYYY-MM-DD）、なければ null',
+      '- payee: 利用店名（明細の表記のまま。翻訳・言い換えをしない）',
+      '- amount_jpy: 日本円での請求額（数値。カンマや円記号を付けない）。海外事務手数料が別の列なら含めない',
+      '- fee_jpy: 海外事務手数料が別に書かれていればその円の金額、なければ null',
+      '- foreign_amount と currency: 現地通貨の利用額と通貨コード（USD, EUR など）。外貨でなければ null',
+      '- refund: 返品・取消・返金・マイナスの金額なら true（amount_jpy は正の数で書く）',
+      '- card_last4: カード番号の下4桁が書かれていれば4桁の数字、なければ null（カード番号全体は書かない）',
+      '合計・前回請求額・お支払い金額の合計・年会費の案内など、利用ではない行は含めないでください。読めない項目は推測せず null にしてください。',
+      '',
+      '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。',
+      '{"batch":"' + id + '","kind":"card_statement","card_last4":null,"lines":[{"date":"2026-11-05","post_date":null,"payee":"HOTEL PARIS OPERA","amount_jpy":24512,"fee_jpy":null,"foreign_amount":150.00,"currency":"EUR","refund":false,"card_last4":null}]}',
+    ].join('\n');
+  }
+
   /* API（自動）用の指示文。出力形式は JSON Schema（構造化出力）で強制するので、ここではルールのみ */
   function apiPrompt(ctx) {
     return rules(ctx) + '\n\n画像は ' + (ctx.count || 0) + ' 枚です。各画像の直前のテキストがその画像の番号（label）です。batch には null を入れてください。';
@@ -113,6 +135,17 @@ const AiPrompt = (() => {
         }
       } catch (e) { /* 次の候補を試す */ }
     }
+    return null;
+  }
+
+  /* カード明細の回答用: 説明文やコードブロックに囲まれていても、最初に読める JSON（オブジェクトか配列）をそのまま返す */
+  function extractAny(text) {
+    const s = String(text || '').trim(), tries = [];
+    const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i); if (fence) tries.push(fence[1]);
+    tries.push(s);
+    const o1 = s.indexOf('{'), o2 = s.lastIndexOf('}'); if (o1 >= 0 && o2 > o1) tries.push(s.slice(o1, o2 + 1));
+    const a1 = s.indexOf('['), a2 = s.lastIndexOf(']'); if (a1 >= 0 && a2 > a1) tries.push(s.slice(a1, a2 + 1));
+    for (const t of tries) { try { const v = JSON.parse(t.replace(/[“”]/g, '"').replace(/,\s*([}\]])/g, '$1')); if (v && typeof v === 'object') return v; } catch (e) { /* 次の候補 */ } }
     return null;
   }
 
@@ -215,6 +248,6 @@ const AiPrompt = (() => {
     return { model, name: p.name, perReceiptUsd: usd, perReceiptJpy: usd * USD_JPY, perReceiptUsdHigh: high, perReceiptJpyHigh: high * USD_JPY, monthly: [100, 300, 500].map(row), usdJpy: USD_JPY, receiptsPerDollar: Math.floor(1 / high) };
   }
 
-  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, rules, chatgptPrompt, apiPrompt, extractJson, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
+  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, rules, chatgptPrompt, statementPrompt, apiPrompt, extractJson, extractAny, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
 })();
 if (typeof module !== 'undefined') module.exports = AiPrompt;

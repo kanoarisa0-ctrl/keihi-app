@@ -246,7 +246,21 @@ function openTxForm(kind, existing, pre) {
   const catHint = h('span', { class: 'field-hint', id: 'cat-hint' });
   const fxBox = h('div', { class: 'fx-box', hidden: t.cur === 'JPY' });
   const fxNote = h('p', { class: 'note', text: '為替レートはこの取引に保存され、後からレートが変わっても金額は変動しません。' });
+  let fCard = null, cardField = null, cardNote = null;
   const curLabel = h('span', { class: 'cur-label', text: t.cur });
+  // 外貨のカード払い: 円の金額はカード明細を取り込むと確定する（為替レートの手入力は不要）
+  cardNote = h('p', { class: 'note card-pending', id: 'f-card-pending', hidden: true, text: 'カード払い: カード請求額未確定。帰国後にカード明細を取り込むと、実際の円の請求額（手数料込み）で自動確定します。為替レートは入力しなくても保存できます。' });
+  const isCardMethod = m => !!m && (/カード|クレジット/i.test(m) || Fin.cards(S).some(c => c.name === m));
+  function updCardUi() {
+    const m = fMethod ? fMethod.value : '', card = isExp && isCardMethod(m);
+    if (cardField) cardField.hidden = !card;
+    cardNote.hidden = !(card && fCur.value !== 'JPY' && !(num(fBilled.value) > 0));
+  }
+  function onMethodChange(v) {
+    const c = Fin.cards(S).find(x => x.name === v);
+    if (c && fCard && fCard.value !== c.id) fCard.set(c.id);
+    updCardUi();
+  }
   const fCur = pickGrid('f-cur', S.currencies.map(c => [c, c]), t.cur, { priority: S.currencies, onChange: () => onCurChange() });
   const fCat = pickGrid('f-cat', cats.map(c => [c, c]), t.cat || '', { priority: catPriority, headCount: 6, onChange: () => { touched.add('cat'); catHint.textContent = ''; if (!isExp) { const c = S.incCats.find(x => x.name === fCat.value); if (c && fCls) fCls.set(c.cls || 'misc'); } } });
 
@@ -296,11 +310,12 @@ function openTxForm(kind, existing, pre) {
     if (!touched.has('jpy')) fJpy.value = '';
     recalc();
     autoFetchRate();
+    updCardUi();
   }
   fAmount.addEventListener('input', () => { touched.add('amount'); recalc(); });
   fRate.addEventListener('input', () => { touched.add('rate'); recalc(); fxNote.classList.remove('warn-note'); });
   fJpy.addEventListener('input', () => { touched.add('jpy'); recalc('jpy'); });
-  fBilled.addEventListener('input', () => { if (fCur.value !== 'JPY' && num(fBilled.value) > 0 && amt() > 0) { touched.add('rate'); fRate.value = String(Math.round(num(fBilled.value) / amt() * 10000) / 10000); recalc(); fxNote.textContent = 'カードの確定請求額から為替レートを計算しました。'; fxNote.classList.remove('warn-note'); } });
+  fBilled.addEventListener('input', () => { if (fCur.value !== 'JPY' && num(fBilled.value) > 0 && amt() > 0) { touched.add('rate'); fRate.value = String(Math.round(num(fBilled.value) / amt() * 10000) / 10000); recalc(); fxNote.textContent = 'カードの確定請求額から為替レートを計算しました。'; fxNote.classList.remove('warn-note'); } updCardUi(); });
   fDate.addEventListener('input', () => { touched.add('date'); fDate.classList.remove('needs-review'); autoFetchRate(); applyTripForDate(); });
   function suggest(text) {
     if (touched.has('cat') || (!isNew && t.cat)) return;
@@ -315,7 +330,14 @@ function openTxForm(kind, existing, pre) {
   let fBurden, fMethod, fSettle, fSelf, fRatio, settleField, fSettleDate, fSettleAmt, settleExtra;
   let fDue, fPaid, fPayStatus, fType, fCls;
   if (isExp) {
-    fMethod = pickGrid('f-method', S.methods.map(m => [m, m]), t.method || '', { priority: methodPriority, noneLabel: null, onChange: () => touched.add('method') });
+    fMethod = pickGrid('f-method', S.methods.map(m => [m, m]), t.method || '', { priority: methodPriority, noneLabel: null, onChange: v => { touched.add('method'); onMethodChange(v); } });
+    // 登録したカード（名称と下4桁だけ）。カード払いのとき、どのカードかを選ぶ（明細の照合で使う）
+    const myCards = Fin.cards(S);
+    if (myCards.length) {
+      fCard = pickGrid('f-card', myCards.map(c => [c.id, Fin.cardLabel(c)]), t.card || '', { noneLabel: '指定しない' });
+      cardField = h('div', { class: 'field', id: 'f-card-field', hidden: true }, h('span', { class: 'field-label', text: 'どのカード' }), fCard);
+    }
+    const setMethod = fMethod.set; fMethod.set = v => { setMethod(v); onMethodChange(v); }; // 遠征・読み取りで自動選択されたときも表示を合わせる
     fSettleDate = inp('f-settle-date', 'date', (t.settle && t.settle.date) || '');
     fSettleAmt = inp('f-settle-amt', 'text', t.settle && t.settle.amount != null ? t.settle.amount : '', { inputmode: 'numeric', placeholder: '空欄なら支払額と同額' });
     settleExtra = h('div', { class: 'grid2', hidden: !(t.settle && t.settle.status === 'settled') }, field('精算日', fSettleDate), field('精算金額（円）', fSettleAmt));
@@ -469,12 +491,13 @@ function openTxForm(kind, existing, pre) {
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: isExp ? '領収書' : '関連書類' }), rcPanel, ocrState),
     h('div', { class: 'amount-row' }, fAmount, curLabel),
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: '通貨' }), fCur),
-    h('div', { class: 'fx-box-wrap' }, (fxBox.append(h('div', { class: 'grid2' }, field('為替レート（1通貨あたり円）', fRate), field('日本円換算額', fJpy)), fxNote), fxBox)),
+    h('div', { class: 'fx-box-wrap' }, (fxBox.append(h('div', { class: 'grid2' }, field('為替レート（1通貨あたり円）', fRate), field('日本円換算額', fJpy)), fxNote, cardNote), fxBox)),
     h('div', { class: 'grid-date-payee' }, field(isExp ? '利用日' : '発生日', fDate), field(isExp ? '支払先' : '支払元', fPayee)),
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'カテゴリー' }), fCat, catHint),
     isExp ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: '負担区分' }), fBurden) : h('div', { class: 'field' }, h('span', { class: 'field-label', text: '入金状況' }), fPayStatus),
     isExp ? settleField : null,
     isExp ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: '支払い方法' }), fMethod) : null,
+    isExp ? cardField : null,
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: '大会・遠征' }), fTrip),
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'プロジェクト' }), fProj),
     h('details', { class: 'more' },
@@ -540,6 +563,7 @@ function openTxForm(kind, existing, pre) {
       if (ok) clearDraft();
       return ok;
     } });
+  updCardUi();
   // 開いた直後に金額欄へカーソルを置く。ただし、その前に本人が別の欄をタップしていたら奪わない
   // （入力中の文字が金額欄に入ってしまう不具合の対策。real-e2e 3 の「支払先が空になる」まれな失敗の原因）
   if (isNew && !pre.fromReceipt) setTimeout(() => { const a = document.activeElement; if (!(a && a !== fAmount && body.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) fAmount.focus(); }, 50);
@@ -561,6 +585,7 @@ function openTxForm(kind, existing, pre) {
     });
     if (isExp) {
       o.method = fMethod.value; o.burden = fBurden.value; o.billed = num(fBilled.value) || null;
+      if (fCard && cardField && !cardField.hidden) { if (fCard.value) o.card = fCard.value; else delete o.card; } else if (!isCardMethod(o.method)) delete o.card;
       o.selfJpy = fSelf.value.trim() === '' ? null : num(fSelf.value);
       o.taxRatio = Math.min(100, Math.max(0, num(fRatio.value === '' ? 100 : fRatio.value)));
       if (Calc.isAdv(o)) {
@@ -577,7 +602,16 @@ function openTxForm(kind, existing, pre) {
     else if (!fx) delete o.fxSource;
     const rf = t.receiptIds.map(id => Store.st.rc.get(id)).map(r => r && r.ocr && r.ocr.fields).find(Boolean);
     if (rf && isNew) { if (rf.time && !o.time) o.time = rf.time; if (rf.taxRate != null && o.taxRate == null) o.taxRate = rf.taxRate; }
-    const dups = Calc.findDuplicates(o, Store.txs());
+    // 二重計上の防止: カード明細から（領収書なしで）登録済みの同じ支出があれば、新しく作らずに領収書をそちらへ紐付ける
+    let twinLinked = false;
+    if (isNew && isExp && t.receiptIds.length) {
+      const tw = Fin.findCardTwin(o, Store.txs());
+      if (tw && (await confirmDlg('カード明細から登録済みの同じ支出があります。この領収書をその支出に紐付けますか？', { detail: fmtDate(tw.date) + ' ' + (tw.payee || '') + ' ' + money(tw.amount, tw.cur) + (tw.cur !== 'JPY' ? '（確定 ' + yen(Calc.eff(tw)) + '）' : '') + '。金額はカード明細の値を使い、空いている項目だけこの入力内容で埋めます。「別の支出として登録」を選ぶと、二重に計上されます。', ok: '紐付ける', cancel: '別の支出として登録' }))) {
+        const snap = Object.assign({}, o); Object.keys(o).forEach(k => delete o[k]); Object.assign(o, Fin.mergeTwin(tw, snap));
+        twinLinked = true;
+      }
+    }
+    const dups = twinLinked ? [] : Calc.findDuplicates(o, Store.txs());
     if (dups.length && (isNew || existing.date !== o.date || existing.amount !== o.amount)) {
       const d = dups[0];
       if (!(await confirmDlg('同じ日付・金額の取引がすでに登録されています。重複していませんか？', { detail: fmtDate(d.date) + ' ' + (d.payee || '') + ' ' + money(d.amount, d.cur), ok: 'このまま保存' }))) return false;

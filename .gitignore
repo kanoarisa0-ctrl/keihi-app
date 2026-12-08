@@ -2,6 +2,7 @@ test/out/
 test/out-real/
 test/out-backup/
 test/out-card/
+test/out-card2/
 node_modules/
 dist/
 .env.local

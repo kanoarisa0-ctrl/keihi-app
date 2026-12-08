@@ -3,7 +3,8 @@
 const Calc = (() => {
   const isAdv = t => t.burden === 'adv_company' || t.burden === 'adv_other';
   /* 円での支払額：カード請求額があればそれを優先、なければ保存時の円換算額 */
-  const eff = t => (t.billed > 0 ? t.billed : (t.jpy || 0));
+  // 実際の支払額（円）: カード確定請求額があればそれ、なければ円換算額。カード明細の返金・取消（refundJpy）は差し引く
+  const eff = t => Math.max(0, (t.billed > 0 ? t.billed : (t.jpy || 0)) - (t.refundJpy > 0 ? t.refundJpy : 0));
   /* 精算された金額 */
   const settledAmt = t => (isAdv(t) && t.settle && t.settle.status === 'settled')
     ? (t.settle.amount != null ? t.settle.amount : eff(t)) : 0;
@@ -84,11 +85,13 @@ const Calc = (() => {
     return [...m.values()].sort((a, b) => b.total - a.total);
   }
   function tripSummary(trip, txs) {
-    const r = { total: 0, self: 0, company: 0, advance: 0, settled: 0, unsettled: 0, income: 0, n: 0, cats: {} };
+    const r = { total: 0, self: 0, company: 0, advance: 0, settled: 0, unsettled: 0, income: 0, n: 0, cats: {}, confirmed: 0, provisional: 0, nProvisional: 0, nMissing: 0 };
     for (const t of txs) {
       if (t.tripId !== trip.id) continue;
       r.n++;
       if (t.kind === 'inc') { r.income += t.jpy || 0; continue; }
+      // 外貨: カード確定請求額（確定）と為替レートによる暫定額を分けて数える。レート未確定は金額0のまま件数だけ
+      if (t.cur && t.cur !== 'JPY') { if (t.billed > 0) r.confirmed += eff(t); else if (t.jpy > 0) { r.provisional += eff(t); r.nProvisional++; } else r.nMissing++; }
       r.total += eff(t); r.self += selfOf(t); r.company += companyOf(t);
       if (isAdv(t)) r.advance += eff(t);
       r.settled += settledAmt(t); r.unsettled += unsettledOf(t);

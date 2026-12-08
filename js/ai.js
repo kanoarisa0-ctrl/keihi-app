@@ -931,7 +931,7 @@ const AI = (() => {
       const targets = rows.filter(r => r.on);
       if (!targets.length) { toast('登録する領収書を選んでください', 'err'); return; }
       const regBtn = footer.querySelector('#ai-register'); regBtn.disabled = true;
-      let n = 0, rateMissing = 0, nf = 0;
+      let n = 0, rateMissing = 0, nf = 0, nTwin = 0;
       for (const r of targets.filter(x => x.fill)) {
         const t = Store.st.tx.get(r.tx.id), rc = Store.st.rc.get(r.rc.id);
         if (!t || t.del || !rc) continue;
@@ -966,15 +966,18 @@ const AI = (() => {
           src: 'receipt-ai', srcRef: (Store.st.rc.get(r.rc.id).ai || {}).via || null, fxSource,
         });
         if (Calc.isAdv(o)) o.settle = { status: 'unfiled' };
-        Store.put('tx', o);
-        if (typeof learnFromCorrection === 'function') learnFromCorrection([r.rc.id], o);
+        // 二重計上の防止: カード明細から（領収書なしで）登録済みの同じ支出があれば、新しく作らずに領収書をそちらへ紐付ける
+        const twin = typeof Fin !== 'undefined' ? Fin.findCardTwin(o, Store.txs()) : null;
+        const saved = twin ? Fin.mergeTwin(twin, o) : o;
+        Store.put('tx', saved);
+        if (typeof learnFromCorrection === 'function') learnFromCorrection([r.rc.id], saved);
         recordAccuracy(r.rc.id, o);
         const rc = Store.st.rc.get(r.rc.id);
-        if (rc) Store.put('rc', Object.assign({}, rc, { txId: o.id, status: 'review' }));
-        n++;
+        if (rc) Store.put('rc', Object.assign({}, rc, { txId: saved.id, status: 'review' }));
+        if (twin) nTwin++; else n++;
       }
       for (const r of targets) rows.splice(rows.indexOf(r), 1);
-      toast((n || !nf ? n + '件を登録しました' : '') + (nf ? (n ? '・' : '') + nf + '件の取引を補完しました' : '') + (rateMissing ? '（' + rateMissing + '件は為替レート未確定。後で修正できます）' : ''), rateMissing ? 'warn' : 'ok');
+      toast((n || !(nf || nTwin) ? n + '件を登録しました' : '') + (nf ? (n ? '・' : '') + nf + '件の取引を補完しました' : '') + (nTwin ? (n || nf ? '・' : '') + nTwin + '件はカード明細から登録済みの支出に紐付けました（二重計上なし）' : '') + (rateMissing ? '（' + rateMissing + '件は為替レート未確定。後で修正できます）' : ''), rateMissing ? 'warn' : 'ok');
       regBtn.disabled = false;
       if (!rows.length) s.close(); else redraw();
     }

@@ -605,4 +605,108 @@ t('同期: 送信内容・画像の保管場所の引き継ぎ・競合コピー
   assert.strictEqual(L.carry({ id: 'r1', _sync: { r: 9, u: 'U', f: 8 } }, { id: 'r1', _sync: { r: 7, u: 'U' } })._sync.r, 7);
   assert.strictEqual(L.backoff(0), 0); assert.ok(L.backoff(2) > L.backoff(1)); assert.strictEqual(L.backoff(30), 30 * 60 * 1000);
 });
+/* ---------- v2.8.0 カード明細の照合強化 ---------- */
+t('カード: 下4桁だけを保存（番号全体・記号は捨てる）・カードの一覧と表示名', () => {
+  assert.strictEqual(Fin.last4('**** **** **** 1234'), '1234');
+  assert.strictEqual(Fin.last4('1234'), '1234');
+  assert.strictEqual(Fin.last4(''), '');
+  const S = { cards: [{ id: 'c1', name: '楽天', last4: '1234' }, { id: 'c2', name: '旧', del: 'x' }] };
+  assert.deepStrictEqual(Fin.cards(S).map(c => c.id), ['c1']);
+  assert.match(Fin.cardLabel(S.cards[0]), /楽天.*1234/);
+  assert.ok(Fin.isCard({ method: 'Amex', card: 'c1' }), 'カードを選んだ支出はカード払い');
+});
+t('ChatGPT のカード明細 JSON: 日付・金額・外貨・手数料込みの請求額・返金・記載日・カード下4桁を読み、読めない行は除外', () => {
+  const p = Fin.parseAiStatement({ batch: 'S1', kind: 'card_statement', card_last4: '9876', lines: [
+    { date: '2026-11-05', post_date: '2026-11-08', payee: 'HOTEL PARIS', amount_jpy: '24,512', fee_jpy: 400, foreign_amount: 150, currency: 'eur', refund: false },
+    { date: '2026/11/06', payee: 'CAFE', amount_jpy: 1200, refund: true },
+    { date: '', payee: '合計', amount_jpy: 999 },
+  ] });
+  assert.ok(p.ok); assert.strictEqual(p.lines.length, 2); assert.deepStrictEqual(p.bad, [3]);
+  const [a, b] = p.lines;
+  assert.strictEqual(a.amount, 24912, '請求額は手数料込み'); assert.strictEqual(a.fee, 400);
+  assert.strictEqual(a.foreign, 150); assert.strictEqual(a.cur, 'EUR'); assert.strictEqual(a.post, '2026-11-08'); assert.strictEqual(a.card4, '9876');
+  assert.strictEqual(b.amount, -1200, '返金はマイナス'); assert.strictEqual(b.date, '2026-11-06');
+  assert.strictEqual(Fin.parseAiStatement({ foo: 1 }).ok, false);
+  const again = Fin.parseAiStatement({ lines: [{ date: '2026-11-05', payee: 'HOTEL PARIS', amount_jpy: 24512, fee_jpy: 400 }] });
+  assert.strictEqual(again.lines[0].fp, a.fp, '同じ明細を2回取り込んでも同じ指紋（重複防止）');
+});
+t('別形式の同じ明細（CSV と ChatGPT）は取り込み済みとして重複させない', () => {
+  const prior = [{ date: '2026-11-05', payee: 'HOTEL PARIS OPERA', amount: 24912, foreign: 150 }];
+  const line = { idx: 0, date: '2026-11-05', payee: 'Hotel Paris Opéra', amount: 24912, foreign: 150, cur: 'EUR', fp: 'x' };
+  assert.ok(Fin.sameUse(prior[0], line));
+  assert.ok(!Fin.sameUse(prior[0], Object.assign({}, line, { amount: 24000 })));
+  const r = Fin.matchStatement([line], [], {}, { prior });
+  assert.strictEqual(r[0].status, 'done'); assert.ok(r[0].dupOf);
+});
+t('外貨の照合: 記載日のずれ（最大10日）・カード違いは対象外・覚えた表記ゆれ・レート未確定は店名と日付で候補', () => {
+  const tx = { id: 'a', kind: 'exp', date: '2026-11-01', payee: 'ホテル パリ', amount: 150, cur: 'EUR', rate: 160, jpy: 24000, method: '楽天カード', card: 'c1' };
+  const line = { idx: 0, date: '2026-11-09', post: '2026-11-09', payee: 'HTL PARIS 123', amount: 24912, foreign: 150, cur: 'EUR', fp: 'f' };
+  const c1 = { id: 'c1', last4: '1234' }, c2 = { id: 'c2', last4: '5555' }, cardOf = t => (t.card === 'c1' ? c1 : null);
+  assert.ok(Fin.scoreCandidate(line, tx, { card: c1, cardOf }), '8日のずれでも外貨の金額が同じなら候補');
+  assert.strictEqual(Fin.scoreCandidate(line, tx, { card: c2, cardOf }), null, '別のカードの明細とは照合しない');
+  assert.strictEqual(Fin.scoreCandidate(Object.assign({}, line, { card4: '9999' }), tx, { cardOf }), null, '下4桁が違えば対象外');
+  assert.strictEqual(Fin.scoreCandidate(Object.assign({}, line, { date: '2026-11-15', post: null }), tx, {}), null, '10日を超えたら対象外');
+  const r = Fin.matchStatement([Object.assign({}, line, { date: '2026-11-02' })], [tx], {}, { card: c1, cardOf });
+  assert.strictEqual(r[0].status, 'matched', '利用日が近く外貨の金額が同じなら、店名の表記が違っても確実な一致');
+  assert.notStrictEqual(Fin.matchStatement([line], [tx], {}, { card: c1, cardOf })[0].status, 'matched', '8日離れていれば確認を求める');
+  const noRate = { id: 'b', kind: 'exp', date: '2026-11-02', payee: 'Le Petit Cafe', amount: 12, cur: 'EUR', rate: 0, jpy: 0, rateMissing: true, method: 'クレジットカード' };
+  const l2 = { idx: 1, date: '2026-11-03', payee: 'LE PETIT CAFE', amount: 2010, fp: 'g' };
+  const s2 = Fin.scoreCandidate(l2, noRate, {}); assert.ok(s2 && s2.how === 'payee', 'レート未確定でも店名と日付で候補');
+  assert.notStrictEqual(Fin.matchStatement([l2], [noRate], {}, {})[0].status, 'matched', '店名と日付だけでは自動確定しない');
+  const al = Fin.scoreCandidate(Object.assign({}, l2, { payee: 'LPC PARIS 0042' }), noRate, { alias: { [Fin.normP('LPC PARIS 0042')]: Fin.normP('Le Petit Cafe') } });
+  assert.ok(al && al.ps === 1, '本人が確定した表記ゆれは一致扱い');
+});
+t('反映: 確定請求額（手数料込み）と実質レート・暫定との差・申請済みは書き換えない・返金・明細だけの利用は新規', () => {
+  const tx = { id: 'a', kind: 'exp', date: '2026-11-01', payee: 'HOTEL', amount: 150, cur: 'EUR', rate: 160, jpy: 24000, method: 'カード', fxSource: { src: 'ECB' } };
+  const locked = Object.assign({}, tx, { id: 'L', settle: { status: 'filed' } });
+  const lines = [{ idx: 0, date: '2026-11-01', payee: 'HOTEL', amount: 24912, fee: 400, foreign: 150, cur: 'EUR', fp: 'f0' },
+    { idx: 1, date: '2026-11-01', payee: 'HOTEL', amount: 24912, foreign: 150, cur: 'EUR', fp: 'f1' },
+    { idx: 2, date: '2026-11-03', payee: 'HOTEL', amount: -5000, fp: 'f2' },
+    { idx: 3, date: '2026-11-04', payee: 'TAXI', amount: 3300, foreign: 20, cur: 'EUR', fp: 'f3' }];
+  const results = lines.map(l => ({ line: l, cands: [], status: 'cands' }));
+  const ref = { id: 'r', kind: 'exp', date: '2026-11-02', payee: 'HOTEL', amount: 10000, cur: 'JPY', jpy: 10000, method: 'カード' };
+  const byId = { a: tx, L: locked, r: ref };
+  const sel = new Map([[0, 'a'], [1, 'L'], [2, 'refund:r'], [3, 'new']]);
+  const p = Fin.buildApply(results, sel, id => byId[id], { at: 'T', impId: 'm1', method: 'カード', card: { id: 'c1' }, newId: i => 'n' + i });
+  const ua = p.updates.find(u => u.id === 'a').after;
+  assert.strictEqual(ua.billed, 24912); assert.strictEqual(ua.amount, 150, '外貨の金額は変えない'); assert.strictEqual(ua.cur, 'EUR');
+  assert.strictEqual(ua.rate, Math.round(24912 / 150 * 10000) / 10000, '実質レートを逆算');
+  assert.strictEqual(ua.fee, 400); assert.strictEqual(ua.card, 'c1');
+  assert.ok(ua.fxSource.prev && ua.fxSource.prev.jpy === 24000, '暫定額を記録');
+  assert.strictEqual(ua.cardMatched.fp, 'f0'); assert.ok(ua.cardMatched.before, '解除用に元の値');
+  assert.strictEqual(Fin.jpyStatus(ua), 'confirmed'); assert.strictEqual(Fin.jpyStatus(tx), 'provisional'); assert.strictEqual(Fin.jpyStatus({ cur: 'EUR', jpy: 0 }), 'missing');
+  const ul = p.updates.find(u => u.id === 'L');
+  assert.ok(!(ul.after.billed > 0), '申請済みは確定額を書かない'); assert.strictEqual(ul.after.cardMatched.pendingBilled, 24912); assert.strictEqual(ul.review, 'locked');
+  const ur = p.updates.find(u => u.id === 'r').after;
+  assert.strictEqual(ur.refundJpy, 5000); assert.strictEqual(Calc.eff(ur), 5000, '返金を差し引いた実際の支払額'); assert.strictEqual(ur.amount, 10000, '元の金額は変えない');
+  assert.strictEqual(p.creates.length, 1); assert.strictEqual(p.creates[0].billed, 3300); assert.strictEqual(p.creates[0].cur, 'EUR'); assert.strictEqual(p.creates[0].src, 'card-import');
+  assert.deepStrictEqual(p.fps.sort(), ['f0', 'f1', 'f2', 'f3']);
+  const back = Fin.revert(ua, p.updates.find(u => u.id === 'a').before);
+  assert.strictEqual(back.billed, undefined); assert.strictEqual(back.jpy, 24000); assert.strictEqual(back.cardMatched, undefined); assert.strictEqual(back.fee, undefined);
+  const lockedRefund = Fin.buildApply([{ line: lines[2], cands: [], status: 'refund' }], new Map([[2, 'refund:L']]), id => byId[id], { at: 'T', impId: 'm2', newId: i => 'x' + i });
+  assert.ok(lockedRefund.updates[0].after.cardRefundPending && !lockedRefund.updates[0].after.refundJpy, '申請済みへの返金は要確認');
+});
+t('返金の候補と、領収書とカード明細の二重計上防止（カード明細から登録した支出に領収書を紐付け）', () => {
+  const orig = { id: 'o', kind: 'exp', date: '2026-11-01', payee: 'SHOP', amount: 50, cur: 'EUR', billed: 8000, jpy: 8000, method: 'カード' };
+  const c = Fin.refundCands({ date: '2026-11-10', payee: 'SHOP', amount: -8000 }, [orig]);
+  assert.strictEqual(c[0].id, 'o'); assert.ok(c[0].full, '全額の取消');
+  assert.strictEqual(Fin.refundCands({ date: '2026-11-10', payee: 'SHOP', amount: -9000 }, [orig]).length, 0, '支払額を超える返金は候補にしない');
+  const st = { id: 's', kind: 'exp', date: '2026-11-04', payee: 'TAXI PARIS', amount: 20, cur: 'EUR', billed: 3300, jpy: 3300, rate: 165, src: 'card-import', receiptIds: [], cat: '', memo: 'カード明細から登録', tax: 'review', burden: 'self' };
+  const o = { id: 'new', kind: 'exp', date: '2026-11-04', payee: 'Taxi G7', amount: 20, cur: 'EUR', jpy: 3200, cat: '交通費', tripId: 'tr1', receiptIds: ['rc1'], tax: 'target', taxRatio: 100, burden: 'self', memo: '' };
+  const tw = Fin.findCardTwin(o, [st]); assert.strictEqual(tw && tw.id, 's');
+  assert.strictEqual(Fin.findCardTwin(Object.assign({}, o, { amount: 21 }), [st]), null, '外貨の金額が違えば別の支出');
+  assert.strictEqual(Fin.findCardTwin(o, [Object.assign({}, st, { receiptIds: ['x'] })]), null, '領収書付きの支出には紐付けない');
+  const m = Fin.mergeTwin(st, o);
+  assert.strictEqual(m.id, 's'); assert.strictEqual(m.billed, 3300, '金額はカード明細の確定額'); assert.strictEqual(m.payee, 'TAXI PARIS', '入力済みの項目は残す');
+  assert.strictEqual(m.cat, '交通費'); assert.strictEqual(m.tripId, 'tr1'); assert.strictEqual(m.tax, 'target'); assert.deepStrictEqual(m.receiptIds, ['rc1']);
+});
+t('精算書: 「円換算の状態」列とサマリーの暫定件数', () => {
+  const tpl = Object.assign({}, Fin.BUILTIN_TEMPLATES[0], { columns: [{ key: 'payee', label: '支払先' }, { key: 'jpyStatus', label: '円換算の状態' }] });
+  const txs = [{ id: '1', date: '2026-11-01', payee: 'A', cur: 'EUR', amount: 10, jpy: 1600, rate: 160 }, { id: '2', date: '2026-11-02', payee: 'B', cur: 'EUR', amount: 10, billed: 1650, jpy: 1650 }, { id: '3', date: '2026-11-03', payee: 'C', cur: 'JPY', amount: 500, jpy: 500 }];
+  const r = Fin.buildSettlement({ tpl, txs, ctx: {} });
+  assert.deepStrictEqual(r.sheets[tpl.sheetName].map(x => x['円換算の状態']), ['暫定（為替レート）', '確定（カード請求額）', '円']);
+  assert.ok(r.sheets['サマリー'].some(x => /暫定/.test(x['項目']) && x['内容'] === 1));
+  const s = Calc.tripSummary({ id: 'T' }, txs.map(t => Object.assign({ kind: 'exp', tripId: 'T', burden: 'self' }, t)).concat([{ kind: 'exp', tripId: 'T', cur: 'USD', amount: 5, jpy: 0, rateMissing: true, burden: 'self' }]));
+  assert.strictEqual(s.confirmed, 1650); assert.strictEqual(s.provisional, 1600); assert.strictEqual(s.nProvisional, 1); assert.strictEqual(s.nMissing, 1);
+});
 console.log('\n' + n + ' unit tests passed');

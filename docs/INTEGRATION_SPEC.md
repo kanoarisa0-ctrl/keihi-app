@@ -51,6 +51,8 @@ MY FINANCE（本人の iPhone / Mac）
 | `importId` | Excel/CSV 取り込みの単位（取り消し用） | ✅ 実装済み |
 | `externalId` | 外部システムでのID（HPの申し込み番号、決済ID 等）。**同じ `src`＋`externalId` は二重登録しない** | 📝 予約（未実装） |
 | `fxSource` | 為替レートの取得元・基準日・暫定かどうか | ✅ v2.3.0〜 |
+| `billed` / `fee` / `refundJpy` | 外貨のカード払いの**確定請求額（円、海外事務手数料込み）**・手数料・返金額。精算連携では金額に **`Calc.eff(t)`（= 確定請求額があればそれ、なければ暫定の円換算額、から返金を引いた実際の支払額）** を使う | ✅ v2.8.0〜 |
+| 円換算の状態 | `Fin.jpyStatus(t)`: `jpy`（円の取引）/ `confirmed`（カード確定請求額）/ `provisional`（為替レートによる暫定）/ `missing`（レート未確定・0円）。個人HP・PRIVATE STUDIO への精算連携では **`confirmed` と `jpy` だけを確定額として扱い、`provisional`・`missing` は「未確定」と表示する** ことを推奨 | ✅ v2.8.0〜 |
 
 - データ形式の版: 設定の `schema`（現在 1）と IndexedDB の版（現在 3）。項目の追加は既存データを壊さない「任意項目の追加」で行い、移行が必要な場合は `js/db.js` の版ごとの移行に追記する
 

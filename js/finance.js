@@ -8,7 +8,7 @@ const Fin = (() => {
   const toDate = v => (typeof normDate === 'function' ? normDate(v) : String(v || ''));
 
   /* ---------- 1. カード確定請求額 ---------- */
-  const isCard = t => /カード|クレジット/i.test((t && t.method) || '');
+  const isCard = t => !!(t && t.card) || /カード|クレジット/i.test((t && t.method) || '');
   /* 外貨・カード払い・確定請求額が未入力の支出 */
   const billedTargets = txs => txs.filter(t => t && !t.del && t.kind === 'exp' && t.cur && t.cur !== 'JPY' && isCard(t) && !(t.billed > 0));
   /* 月×カード（支払い方法）ごとにまとめる */
@@ -29,6 +29,8 @@ const Fin = (() => {
     delete o.rateMissing;
     o.fxSource = { src: 'カード確定請求額', at: at || new Date().toISOString() };
     if (t.fxSource || t.rate) o.fxSource.prev = { rate: t.rate || 0, jpy: t.jpy || 0, src: (t.fxSource && t.fxSource.src) || '' }; // 暫定レートの記録を残す
+    // 暫定レート（市場レート）があれば、カード会社の上乗せ（海外事務手数料などを含む実質の差）を記録する
+    if (t.rate > 0 && t.amount > 0 && !t.rateMissing) o.fxSource.spread = Math.round((b / (t.amount * t.rate) - 1) * 10000) / 100;
     return o;
   }
 
@@ -39,6 +41,9 @@ const Fin = (() => {
     ['amount', '利用金額（円） *', /^(ご?利用金額.*|ご?請求金額.*|支払総額|金額|円貨.*|amount.*)$/i, /金額|請求額|amount/i],
     ['foreign', '現地通貨額（任意）', /^(現地通貨額|現地利用額|外貨(金額|額)?|海外利用金額|現地金額|foreign amount)$/i, /現地|外貨|foreign/i],
     ['cur', '通貨（任意）', /^(通貨|通貨略称|通貨コード|現地通貨|currency)$/i, /通貨|currency/i],
+    ['fee', '海外事務手数料（任意）', /^(海外)?(事務)?手数料.*$|^fee$/i, /手数料|fee/i],
+    ['post', '明細記載日・計上日（任意）', /^(計上日|売上計上日|売上日付|処理日|明細記載日|posting date)$/i, /計上日|処理日|記載日|posting/i],
+    ['card', 'カード番号下4桁（任意）', /^(カード番号|カード下4桁|card( no\.?| number)?)$/i, /カード番号|下4桁|card no/i],
   ];
   const EXCLUDE_AMOUNT = /現地|外貨|通貨|手数料|レート|rate|foreign/i;
   function guessStmtMap(headers) {
@@ -48,6 +53,8 @@ const Fin = (() => {
       if (i < 0) i = hs.findIndex((x, j) => !used.has(j) && x && loose.test(x) && !(key === 'amount' && EXCLUDE_AMOUNT.test(x)) && !(key === 'cur' && /額|レート/.test(x)) && !(key === 'date' && /支払/.test(x)));
       if (i >= 0) { map[key] = i; used.add(i); }
     }
+    // 金額の列が「支払総額・請求額」なら手数料込み。そうでなければ手数料の列を足したものを実際の請求額とする
+    if (map.amount != null) map.amountInclFee = /総額|請求|合計/.test(hs[map.amount]);
     return map;
   }
   /* 見出し行：利用日と金額の列を推定できる最初の行（カード会社のCSVは先頭に会員名などの行があるため） */
@@ -60,7 +67,40 @@ const Fin = (() => {
     let x = String(s || ''); try { x = x.normalize('NFKC'); } catch (e) { /* 古い環境 */ }
     return x.toLowerCase().replace(/株式会社|有限会社|\(株\)|\(有\)|co\.?,?\s*ltd\.?|inc\.?/g, '').replace(/[\s　・\-‐－.,、。()（）\[\]［］/\\*'"＊]/g, '');
   }
-  /* 明細の行 → { idx, row, date, payee, amount, foreign, cur, fp }。日付・金額が読めない行（合計行など）は除外 */
+  /* カード番号から下4桁だけを取り出す（番号全体は保存しない）。4桁が無ければ '' */
+  function last4(v) { const d = String(v == null ? '' : v).replace(/\D/g, ''); return d.length >= 4 ? d.slice(-4) : ''; }
+  /* 登録カード（設定 cards: [{id, name, last4, method}]）。カード番号全体・セキュリティコードは保存しない */
+  function cards(settings) { return ((settings && settings.cards) || []).filter(c => c && c.id && !c.del); }
+  function cardLabel(c) { return c ? c.name + (c.last4 ? '（下4桁 ' + c.last4 + '）' : '') : ''; }
+  /* ChatGPT 等で読み取った明細（JSON）→ CSV と同じ形の行。 obj: {batch, card_last4, lines:[{date, post_date, payee, amount_jpy, foreign_amount, currency, fee_jpy, refund}]} */
+  function parseAiStatement(obj) {
+    const list = obj && (Array.isArray(obj) ? obj : Array.isArray(obj.lines) ? obj.lines : Array.isArray(obj.transactions) ? obj.transactions : null);
+    if (!list) return { ok: false, error: '明細の行（lines）が見つかりませんでした。ChatGPT の回答全体をコピーしてください。', lines: [] };
+    const out = [], seen = new Map(), bad = [];
+    list.forEach((x, i) => {
+      if (!x || typeof x !== 'object') return;
+      const date = toDate(x.date || x.use_date || ''), payee = String(x.payee || x.merchant || x.description || '').trim();
+      let amount = Math.round(toNum(x.amount_jpy != null ? x.amount_jpy : x.amount));
+      if (x.refund === true && amount > 0) amount = -amount;
+      if (!date || !amount) { bad.push(i + 1); return; }
+      const foreign = Math.abs(toNum(x.foreign_amount)), cur = String(x.currency || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
+      const fee = Math.round(toNum(x.fee_jpy)), post = toDate(x.post_date || ''), card4 = last4(x.card_last4 || (obj && obj.card_last4) || '');
+      const base = date + '|' + amount + '|' + normP(payee), n = (seen.get(base) || 0) + 1; seen.set(base, n);
+      if (fee > 0 && amount > 0) amount += fee; // 実際の請求額は手数料込み（CSV の取り込みと同じ）
+      out.push(Object.assign({ idx: out.length, row: i + 1, date, payee, amount, foreign: foreign > 0 && cur && cur !== 'JPY' ? foreign : 0, cur: foreign > 0 && cur !== 'JPY' ? cur : '', fp: date + ':' + hash(base + '#' + n) },
+        fee ? { fee } : {}, post && post !== date ? { post } : {}, card4 ? { card4 } : {}));
+    });
+    return { ok: out.length > 0, lines: out, bad, error: out.length ? null : '日付と金額を読み取れた行がありませんでした。' };
+  }
+  /* 前回までに取り込んだ行と同じ利用か（別の形式で取り込んだ同じ明細：CSV と ChatGPT の読み取り など）。店名の表記は違ってもよい */
+  function sameUse(a, b) {
+    if (!a || !b || a.amount !== b.amount) return false;
+    if (Math.abs(dayNum(a.date) - dayNum(b.date)) > 1) return false;
+    if (a.foreign && b.foreign && Math.abs(a.foreign - b.foreign) > 0.01) return false;
+    if (a.card4 && b.card4 && a.card4 !== b.card4) return false;
+    return payeeSim(a.payee, b.payee) >= 0.5 || (!!a.foreign && a.foreign === b.foreign);
+  }
+  /* 明細の行 → { idx, row, date, payee, amount（実際の請求額・円。手数料の列があれば込み）, foreign, cur, fee?, post?（明細記載日）, card4?, fp }。日付・金額が読めない行（合計行など）は除外 */
   function parseStatement(rows, headerIdx, map) {
     const out = [], seen = new Map(), get = (r, k) => (map[k] == null ? '' : r[map[k]]);
     for (let i = headerIdx + 1; i < rows.length; i++) {
@@ -70,8 +110,13 @@ const Fin = (() => {
       const payee = String(get(r, 'payee') == null ? '' : get(r, 'payee')).trim();
       const foreign = map.foreign != null ? toNum(get(r, 'foreign')) : 0;
       const cur = map.cur != null ? String(get(r, 'cur') || '').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) : '';
+      const fee = map.fee != null ? Math.round(toNum(get(r, 'fee'))) : 0;
+      const total = amount + (fee && !map.amountInclFee ? fee : 0);
+      const post = map.post != null ? toDate(get(r, 'post')) : '';
+      const card4 = map.card != null ? last4(get(r, 'card')) : '';
       const base = date + '|' + amount + '|' + normP(payee), n = (seen.get(base) || 0) + 1; seen.set(base, n);
-      out.push({ idx: out.length, row: i + 1, date, payee, amount, foreign: foreign > 0 ? foreign : 0, cur: foreign > 0 ? cur : '', fp: date + ':' + hash(base + '#' + n) }); // 同じ日・店・金額の行が複数あっても区別する
+      out.push(Object.assign({ idx: out.length, row: i + 1, date, payee, amount: total, foreign: foreign > 0 ? foreign : 0, cur: foreign > 0 ? cur : '', fp: date + ':' + hash(base + '#' + n) }, // 同じ日・店・金額の行が複数あっても区別する
+        fee ? { fee } : {}, post && post !== date ? { post } : {}, card4 ? { card4 } : {}));
     }
     return out;
   }
@@ -88,33 +133,60 @@ const Fin = (() => {
     for (const [k, v] of A) inter += Math.min(v, B.get(k) || 0);
     return na + nb ? 2 * inter / (na + nb) : 0;
   }
-  const DAY_WINDOW = 5, AUTO_SCORE = 70, AUTO_GAP = 15;
+  const DAY_WINDOW = 5, DAY_WINDOW_MAX = 10, AUTO_SCORE = 70, AUTO_GAP = 15;
   /* 1行と1取引の照合スコア。条件を満たさなければ null */
-  function scoreCandidate(line, t) {
+  /* opt: { card: 取り込むカード {id,last4}, cardOf: 取引→カード, alias: {明細の店名(正規化) → 取引の支払先(正規化)} } */
+  function scoreCandidate(line, t, opt) {
+    opt = opt || {};
     if (!t || t.del || t.kind !== 'exp' || t.cardMatched) return null;
-    const dd = Math.abs(dayNum(line.date) - dayNum(t.date));
-    if (!(dd <= DAY_WINDOW)) return null;
+    // 利用日と明細記載日（計上日）のずれ: どちらか近い方で比べる。海外利用は計上が遅れるため最大10日まで（離れるほど低い点）
+    const dd = Math.min(Math.abs(dayNum(line.date) - dayNum(t.date)), line.post ? Math.abs(dayNum(line.post) - dayNum(t.date)) : Infinity);
+    const fxT = t.cur && t.cur !== 'JPY';
+    if (!(dd <= (fxT || line.foreign ? DAY_WINDOW_MAX : DAY_WINDOW))) return null;
+    // 利用したカード: 両方わかっていて違えば対象外
+    const tc = opt.cardOf ? opt.cardOf(t) : null;
+    if (tc && opt.card && tc.id !== opt.card.id) return null;
+    if (tc && tc.last4 && line.card4 && tc.last4 !== line.card4) return null;
     const eff = C().eff(t);
+    let ps = payeeSim(line.payee, t.payee);
+    if (opt.alias && opt.alias[normP(line.payee)] === normP(t.payee)) ps = 1; // 以前に本人が確定した表記ゆれ
     let how = null;
-    if (Math.abs(eff - line.amount) <= 1) how = 'jpy';
-    else if (line.foreign > 0 && t.cur && t.cur !== 'JPY' && Math.abs((t.amount || 0) - line.foreign) < 0.01 && (!line.cur || line.cur === t.cur)) how = 'foreign';
-    else if (t.cur && t.cur !== 'JPY' && !(t.billed > 0) && t.jpy > 0 && Math.abs(t.jpy - line.amount) / line.amount <= 0.07) how = 'approx';
+    if (line.foreign > 0 && fxT && Math.abs((t.amount || 0) - line.foreign) < 0.01 && (!line.cur || line.cur === t.cur)) how = 'foreign';
+    else if (Math.abs(eff - line.amount) <= 1 && (!fxT || !line.cur || line.cur === t.cur || t.billed > 0)) how = 'jpy';
+    else if (fxT && !(t.billed > 0) && t.jpy > 0 && Math.abs(t.jpy - line.amount) / line.amount <= 0.07 && (!line.cur || line.cur === t.cur)) how = 'approx';
+    else if (fxT && !(t.billed > 0) && !(t.jpy > 0) && !line.foreign && ps >= 0.75 && dd <= DAY_WINDOW) how = 'payee'; // レート未確定で金額を比べられない: 店名と日付だけ（必ず確認）
     if (!how) return null;
-    const ps = payeeSim(line.payee, t.payee);
-    const score = (how === 'approx' ? 35 : 60) + (DAY_WINDOW - dd) * 3 + Math.round(ps * 25);
+    const base = how === 'foreign' || how === 'jpy' ? 60 : how === 'approx' ? 35 : 25;
+    const score = base + (DAY_WINDOW - dd) * 3 + Math.round(ps * 25) + (tc && opt.card && tc.id === opt.card.id ? 5 : 0);
     return { id: t.id, score, how, dd, ps, diff: line.amount - eff };
+  }
+  /* 返金・取消（マイナスの行）の元になった支出の候補: 同じカード・店名が近い・返金額が支払額以下・180日以内 */
+  function refundCands(line, txs, opt) {
+    const amt = Math.abs(line.amount);
+    return txs.filter(t => t && !t.del && t.kind === 'exp' && !(opt && opt.cardOf && opt.card && opt.cardOf(t) && opt.cardOf(t).id !== opt.card.id))
+      .map(t => {
+        const d = dayNum(line.date) - dayNum(t.date); if (!(d >= -3 && d <= 180)) return null;
+        const left = C().eff(t); if (!(left > 0) || amt > left + 1) return null;
+        const ps = payeeSim(line.payee, t.payee); if (ps < 0.5 && !(line.foreign && Math.abs((t.amount || 0) - line.foreign) < 0.01)) return null;
+        return { id: t.id, score: Math.round(ps * 50) + (Math.abs(left - amt) <= 1 ? 30 : 0) + (t.cardMatched ? 10 : 0), how: 'refund', full: Math.abs(left - amt) <= 1 };
+      }).filter(Boolean).sort((a, b) => b.score - a.score);
   }
   /* 明細全体を照合。1つの取引は1行にしか割り当てない。
      status: matched（自動で反映）/ cands（候補あり）/ none（該当なし）/ done（取り込み済み）/ refund（返金・マイナス） */
-  function matchStatement(lines, txs, doneFps) {
-    const done = doneFps || {}, res = lines.map(l => ({ line: l, cands: [], status: 'none', pick: null }));
+  function matchStatement(lines, txs, doneFps, opt) {
+    opt = opt || {};
+    const done = doneFps || {}, prior = opt.prior || [], res = lines.map(l => ({ line: l, cands: [], status: 'none', pick: null }));
+    const exp = txs.filter(t => t && !t.del && t.kind === 'exp');
     for (const r of res) {
       if (done[r.line.fp]) { r.status = 'done'; continue; }
-      if (r.line.amount < 0) { r.status = 'refund'; continue; }
-      r.cands = txs.map(t => scoreCandidate(r.line, t)).filter(Boolean).sort((a, b) => b.score - a.score);
+      // 別の形式（CSV と ChatGPT の読み取り等）で取り込み済みの同じ利用
+      const dup = prior.find(p => sameUse(p, r.line));
+      if (dup) { r.status = 'done'; r.dupOf = dup; continue; }
+      if (r.line.amount < 0) { r.status = 'refund'; r.cands = refundCands(r.line, exp, opt); continue; }
+      r.cands = exp.map(t => scoreCandidate(r.line, t, opt)).filter(Boolean).sort((a, b) => b.score - a.score);
     }
     const taken = new Set();
-    const auto = res.filter(r => r.cands.length && r.cands[0].score >= AUTO_SCORE && (r.cands.length < 2 || r.cands[0].score - r.cands[1].score >= AUTO_GAP))
+    const auto = res.filter(r => r.status === 'none' && r.cands.length && r.cands[0].score >= AUTO_SCORE && (r.cands.length < 2 || r.cands[0].score - r.cands[1].score >= AUTO_GAP))
       .sort((a, b) => b.cands[0].score - a.cands[0].score);
     for (const r of auto) { const c = r.cands[0]; if (taken.has(c.id)) continue; taken.add(c.id); r.status = 'matched'; r.pick = c.id; }
     for (const r of res) {
@@ -124,7 +196,12 @@ const Fin = (() => {
     }
     return res;
   }
-  const KEEP = ['billed', 'rate', 'jpy', 'rateMissing', 'fxSource', 'cardMatched'];
+  const KEEP = ['billed', 'rate', 'jpy', 'rateMissing', 'fxSource', 'cardMatched', 'fee', 'card', 'refunds', 'refundJpy'];
+  /* 申請済み・確認中・精算済みの立替は、提出した金額が変わらないよう自動では書き換えない（照合の印と確定額の記録だけ。要確認） */
+  const locked = t => !!(t && t.settle && ['filed', 'checking', 'settled'].includes(t.settle.status));
+  /* 円換算の状態: jpy（円の取引）/ confirmed（カード確定請求額あり）/ provisional（暫定レート）/ missing（レート未確定） */
+  const jpyStatus = t => !t || !t.cur || t.cur === 'JPY' ? 'jpy' : t.billed > 0 ? 'confirmed' : t.jpy > 0 ? 'provisional' : 'missing';
+  const JPY_STATUS_LABEL = { jpy: '円', confirmed: '確定（カード請求額）', provisional: '暫定（為替レート）', missing: 'レート未確定' };
   /* 反映内容を作る。sel: 行idx → 取引ID（反映）/ 'new'（支出として登録）/ null（反映しない）
      円の取引の金額は変更しない（差額は cardMatched.diff に記録し画面で知らせる） */
   function buildApply(results, sel, txById, opt) {
@@ -132,25 +209,63 @@ const Fin = (() => {
     for (const r of results) {
       const s = sel.get(r.line.idx); if (!s) continue;
       const l = r.line, lineRef = { date: l.date, payee: l.payee, amount: l.amount, foreign: l.foreign || undefined, cur: l.cur || undefined, row: l.row };
+      if (typeof s === 'string' && s.startsWith('refund:')) { // 返金・取消: 元の支出に返金額を記録（元の金額・外貨金額は変えない）
+        const t = txById(s.slice(7)); if (!t || usedTx.has(t.id)) continue;
+        const before = {}; KEEP.forEach(k => { if (t[k] !== undefined) before[k] = t[k]; });
+        const rf = { date: l.date, jpy: Math.abs(l.amount), at, imp: opt.impId, line: lineRef };
+        if (locked(t)) { updates.push({ id: t.id, before, after: Object.assign({}, t, { cardRefundPending: rf }), review: 'locked' }); fps.push(l.fp); usedTx.add(t.id); continue; }
+        const refunds = (t.refunds || []).concat([rf]);
+        updates.push({ id: t.id, before, after: Object.assign({}, t, { refunds, refundJpy: refunds.reduce((n, x) => n + x.jpy, 0) }), refund: true });
+        usedTx.add(t.id); fps.push(l.fp); continue;
+      }
       if (s === 'new') {
+        if (l.amount < 0) continue; // 返金だけの行から支出は作らない
         const fx = l.foreign > 0 && l.cur && l.cur !== 'JPY';
         creates.push({ id: opt.newId(creates.length), kind: 'exp', date: l.date, payee: l.payee, desc: '', amount: fx ? l.foreign : l.amount, cur: fx ? l.cur : 'JPY',
           rate: fx ? Math.round(l.amount / l.foreign * 10000) / 10000 : 1, jpy: l.amount, billed: fx ? l.amount : null, fxSource: fx ? { src: 'カード確定請求額', at } : undefined,
           cat: '', method: opt.method || 'クレジットカード', burden: 'self', tax: 'review', taxRatio: 100, memo: 'カード明細から登録', receiptIds: [], selfJpy: null, settle: null,
-          src: 'card-import', importId: opt.impId, cardMatched: { at, imp: opt.impId, line: lineRef, diff: 0 } });
+          src: 'card-import', importId: opt.impId, cardMatched: { at, imp: opt.impId, line: lineRef, diff: 0, fp: l.fp }, card: (opt.card && opt.card.id) || undefined, fee: l.fee || undefined });
         fps.push(l.fp); continue;
       }
       const t = txById(s); if (!t || usedTx.has(t.id)) continue; usedTx.add(t.id);
       const before = {}; KEEP.forEach(k => { if (t[k] !== undefined) before[k] = t[k]; });
       let after = Object.assign({}, t);
       const fx = t.cur && t.cur !== 'JPY';
-      if (fx && !(t.billed > 0)) after = withBilled(t, l.amount, at);
-      const diff = fx && !(t.billed > 0) ? 0 : l.amount - C().eff(t);
-      after.cardMatched = { at, imp: opt.impId, line: lineRef, diff };
-      updates.push({ id: t.id, before, after });
+      const lock = locked(t);
+      // 外貨: 確定請求額（手数料込み）を反映し、実質の換算レートを逆算。外貨の元の金額は変えない。申請済み・精算済みは書き換えない
+      const setBilled = fx && !(t.billed > 0) && !lock;
+      if (setBilled) after = withBilled(t, l.amount, at);
+      const diff = setBilled ? 0 : l.amount - C().eff(t);
+      after.cardMatched = Object.assign({ at, imp: opt.impId, line: lineRef, diff, fp: l.fp, before }, lock && fx && !(t.billed > 0) ? { pendingBilled: l.amount } : {});
+      if (l.fee && setBilled) after.fee = l.fee;
+      if (opt.card && opt.card.id && !t.card) after.card = opt.card.id;
+      updates.push(Object.assign({ id: t.id, before, after }, lock && (diff || (fx && !(t.billed > 0))) ? { review: 'locked' } : diff ? { review: 'diff' } : {}));
       fps.push(l.fp);
     }
     return { updates, creates, fps };
+  }
+  /* 領収書から登録しようとしている支出と同じ利用が、カード明細から（領収書なしで）登録済みか。二重計上の防止用。1件に絞れたときだけ返す */
+  function findCardTwin(o, txs) {
+    const c = txs.filter(t => t && !t.del && t.id !== o.id && t.kind === 'exp' && t.src === 'card-import' && !(t.receiptIds || []).length).map(t => {
+      const dd = Math.abs(dayNum(t.date) - dayNum(o.date)); if (!(dd <= DAY_WINDOW_MAX)) return null;
+      const same = o.cur && o.cur !== 'JPY' ? (t.cur === o.cur && Math.abs((t.amount || 0) - (o.amount || 0)) < 0.01) : Math.abs(C().eff(t) - (o.amount || 0)) <= 1;
+      if (!same) return null;
+      const ps = o.payee ? payeeSim(o.payee, t.payee) : 0.5;
+      return ps >= 0.3 || dd <= 3 ? { t, score: ps * 25 + (DAY_WINDOW_MAX - dd) } : null;
+    }).filter(Boolean).sort((a, b) => b.score - a.score);
+    return c.length === 1 || (c.length > 1 && c[0].score - c[1].score >= 10) ? c[0].t : null;
+  }
+  /* 領収書の内容を、カード明細から登録済みの同じ支出に紐付ける。金額・通貨・円の確定額はカード明細の値を残し、空の項目だけ領収書側で埋める */
+  const TWIN_FILL = ['payee', 'desc', 'cat', 'tripId', 'projId', 'scope', 'time', 'taxRate'];
+  function mergeTwin(twin, o) {
+    const m = Object.assign({}, twin, { receiptIds: [...new Set([...(twin.receiptIds || []), ...(o.receiptIds || [])])] });
+    for (const k of TWIN_FILL) if ((m[k] == null || m[k] === '') && o[k] != null && o[k] !== '') m[k] = o[k];
+    if ((m.tax || 'review') === 'review' && o.tax && o.tax !== 'review') { m.tax = o.tax; m.taxRatio = o.taxRatio; }
+    if (m.burden === 'self' && o.burden && o.burden !== 'self') { m.burden = o.burden; m.settle = o.settle || null; }
+    if (o.memo && !(m.memo || '').includes(o.memo)) m.memo = [m.memo, o.memo].filter(Boolean).join(' / ');
+    if (o.cur && o.cur !== 'JPY' && m.cur === o.cur && !(m.amount > 0)) m.amount = o.amount;
+    m.twinOf = { at: new Date().toISOString(), src: o.src || 'receipt' };
+    return m;
   }
   /* 取り消し用：記録しておいた元の値に戻す（キーが無かったものは削除） */
   function revert(t, before) {
@@ -163,7 +278,7 @@ const Fin = (() => {
   const FIELDS = [
     ['no', 'No.'], ['date', '利用日'], ['payee', '支払先'], ['desc', '内容'], ['cat', 'カテゴリー'], ['trip', '大会・遠征'], ['proj', 'プロジェクト'],
     ['cur', '通貨', 1], ['amount', '金額（外貨）', 1], ['rate', '為替レート', 1], ['jpy', '日本円換算額', 1], ['billed', 'カード請求額', 1],
-    ['claim', '精算対象額(円)'], ['method', '支払い方法'], ['burden', '負担区分'], ['status', '精算状況'], ['receipt', '領収書ファイル名'], ['receiptN', '領収書枚数'], ['memo', 'メモ'],
+    ['claim', '精算対象額(円)'], ['jpyStatus', '円換算の状態'], ['method', '支払い方法'], ['burden', '負担区分'], ['status', '精算状況'], ['receipt', '領収書ファイル名'], ['receiptN', '領収書枚数'], ['memo', 'メモ'],
   ];
   const FIELD_LABEL = Object.fromEntries(FIELDS.map(f => [f[0], f[1]]));
   const FX_FIELDS = new Set(FIELDS.filter(f => f[2]).map(f => f[0]));
@@ -202,6 +317,7 @@ const Fin = (() => {
       case 'jpy': return t.jpy || 0;
       case 'billed': return t.billed || '';
       case 'claim': return C().eff(t);
+      case 'jpyStatus': return JPY_STATUS_LABEL[jpyStatus(t)];
       case 'method': return t.method || '';
       case 'burden': return (ctx.burdenLabel && ctx.burdenLabel[t.burden]) || '';
       case 'status': return (ctx.settleLabel && ctx.settleLabel[(t.settle && t.settle.status) || 'unfiled']) || '';
@@ -238,6 +354,9 @@ const Fin = (() => {
     const byCat = new Map(); items.forEach(it => { const k = it.t.cat || '未分類'; const o = byCat.get(k) || { n: 0, v: 0 }; o.n++; o.v += C().eff(it.t); byCat.set(k, o); });
     const summary = [['精算書', opt.title || ''], ['提出先', tpl.recipient || ''], ['対象', opt.scopeLabel || ''], ['期間', opt.period || ''], ['テンプレート', tpl.name], ['件数', items.length], ['合計金額(円)', total], ['作成日', opt.today || '']]
       .map(([k, v]) => ({ '項目': k, '内容': v }));
+    const nProv = items.filter(it => jpyStatus(it.t) === 'provisional').length, nMiss = items.filter(it => jpyStatus(it.t) === 'missing').length;
+    if (nProv) summary.push({ '項目': '円換算が暫定の件数（カード請求額未確定）', '内容': nProv });
+    if (nMiss) summary.push({ '項目': '為替レート未確定の件数（0円で集計）', '内容': nMiss });
     summary.push({ '項目': '', '内容': '' }, { '項目': '【カテゴリー別】', '内容': '' });
     [...byCat].sort((a, b) => b[1].v - a[1].v).forEach(([k, o]) => summary.push({ '項目': k + '（' + o.n + '件）', '内容': o.v }));
     if (g !== 'none' && g !== 'cat') {
@@ -347,7 +466,8 @@ const Fin = (() => {
     return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   }
 
-  return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, buildApply, revert, hash, normP,
+  return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, buildApply, revert, mergeTwin, hash, normP,
+    last4, cards, cardLabel, parseAiStatement, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
     FIELDS, FIELD_LABEL, BUILTIN_TEMPLATES, GROUP_BY, DATE_FORMATS, templates, activeColumns, renderRows, fmtDateBy, buildSettlement, eligibility,
     DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE };
 })();

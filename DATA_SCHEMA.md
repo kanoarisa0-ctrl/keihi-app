@@ -107,13 +107,18 @@
 
 | 項目 | 型 | 意味 | 取りうる値 |
 |---|---|---|---|
-| `method` | string | 支払方法 | 設定 `methods` の値。空文字可（推測で入れない）。カード判定は `/カード|クレジット/` |
+| `method` | string | 支払方法 | 設定 `methods` の値。空文字可（推測で入れない）。カード判定は `/カード|クレジット/` または `card` があること（v2.8.0） |
+| `card` | string / 無し | 利用したカード（v2.8.0） | `settings.cards[].id`。カード番号は持たない |
+| `fee` | number / 無し | 海外事務手数料（円、v2.8.0） | カード明細に別の列で書かれていた分。`billed` はこれを含む |
+| `refunds` / `refundJpy` | array / number（無し可） | 返金・取消（v2.8.0） | `refunds:[{date, jpy, at, imp, line}]`、`refundJpy` はその合計。`Calc.eff` から差し引く（元の `amount`・`billed` は変えない） |
+| `cardRefundPending` | object / 無し | 申請済みの支出への返金（未反映、v2.8.0） | 返金と同じ形。本人が「返金を反映」で `refunds` へ移す |
+| `twinOf` | object / 無し | 領収書をカード明細の支出へ紐付けた記録（v2.8.0） | `{at, src}` |
 | `burden` | string | 負担区分 | `'self'`（自己負担・既定）/ `'company'`（会社負担）/ `'adv_company'`（会社への立替）/ `'adv_other'`（その他団体への立替）/ `'other'`。`BURDENS` |
-| `billed` | number / null | カードの確定請求額（円） | 入力されると円換算の正として優先（`Calc.eff` = `billed > 0 ? billed : jpy`） |
+| `billed` | number / null | カードの確定請求額（円、手数料込み） | 入力されると円換算の正として優先（`Calc.eff` = `max(0, (billed > 0 ? billed : jpy) − refundJpy)`）。円換算の状態は `Fin.jpyStatus`（jpy / confirmed / provisional / missing） |
 | `selfJpy` | number / null | 自己負担額の手入力 | null なら自動計算（`Calc.selfOf`） |
 | `taxRatio` | number | 経費算入割合（%） | 0〜100、既定 100 |
 | `settle` | object / null | 精算状況（立替 `adv_*` のときだけ） | `{ status, batchId?, date?, amount? }`。`status`: `'unfiled'`/`'filed'`/`'checking'`/`'settled'`（`SETTLE`）。`date`・`amount` は settled 時（amount null＝支払額と同額）。`batchId` は misc `_t:'batch'` のID。立替でなければ null |
-| `cardMatched` | object | カード明細との照合記録 | `{ at, imp, line:{date,payee,amount,foreign?,cur?,row}, diff }`（`imp` = cardimp のID） |
+| `cardMatched` | object | カード明細との照合記録 | `{ at, imp, line:{date,payee,amount,foreign?,cur?,row}, diff, fp?, before?, pendingBilled?, diffOk? }`（`imp` = cardimp のID。v2.8.0〜 `fp` 明細行の指紋・`before` 照合前の値（照合の解除用）・`pendingBilled` 申請済みのため未反映の確定額・`diffOk` 円の差額を確認済み） |
 
 ### 3-4. 収入（`kind:'inc'`）だけの項目
 
@@ -184,7 +189,7 @@
 | `use` | チケット使用 | `uid('u')` | `supId, date, count, memo` | `js/views2.js` `openSupDetail` |
 | `batch` | 精算申請のまとまり | `uid('b')` | `title, target（'adv_company'/'adv_other'）, txIds[], filedDate, status（'filed'/'settled'）, settledDate?, amount?（精算額、null＝申請額どおり）` | `js/views1.js` `applyBatch`、`js/views3.js`（精算書作成時） |
 | `imp` | Excel/CSV 取り込みの記録 | `uid('m')` | `file, count, at, undone?` | `js/io.js` `commitImport`/`undoImport` |
-| `cardimp` | カード明細取り込みの記録 | `uid('m')` | `file, method, at, matched, created（**新規登録した件数＝数値**。§12 の注意参照）, changes:[{id, before}], fps[], undone?` | `js/views3.js` `applyImport` |
+| `cardimp` | カード明細取り込みの記録 | `uid('m')` | `file, method, at, matched, created（**新規登録した件数＝数値**。§12 の注意参照）, changes:[{id, before}], fps[], undone?`（v2.8.0〜 `src`（file/chatgpt）・`card`・`lines:[{date,payee,amount,foreign,card4}]`（別形式の同じ明細の重複防止用）。新規件数は `nNew`） | `js/views3.js` `applyImport` |
 | `conflict` | 同期の競合コピー（**この端末だけ**） | `syncconflict_<kind>_<id>_<乱数>` | `kind, rid, kept('local'/'remote'), local, remote, at` | `js/cloud.js` `saveConflict` |
 
 - すべて `created`/`updated`/`del`/`_sync`（conflict を除く）を持ちうる。プレビューのサンプルには `sample:true`。
@@ -211,6 +216,8 @@
 | `company` | string | 所属企業名（精算メール文面用） |
 | `payeeLearned` | `{正規化した読み取り名: 本人が直した支払先}` | 支払先の学習（最大500件。既定には無い） |
 | `cardFps` | `{明細行の指紋: cardimpのID}` | カード明細の二重取り込み防止（既定には無い） |
+| `cards` | `[{id, name, last4, at, del?}]` | 登録カード（v2.8.0）。**下4桁だけ**（カード番号全体・セキュリティコードは保存しない）。削除は `del` |
+| `cardAlias` | `{明細の店名(正規化): 取引の支払先(正規化)}` | 本人が確定した店名の表記ゆれ（v2.8.0、最大500件） |
 | `settleTemplates` | object[] | 精算書テンプレート `{id,name,recipient,columns:[{key,label}],groupBy,dateFormat,includeForeign,sheetName,notes}`。無ければ組み込み（`Fin` `BUILTIN_TEMPLATES`） |
 | `lastSettleTpl` | string | 最後に使ったテンプレートID |
 | `accountMap` | object | 勘定科目の対応 `{exp:{カテゴリー:科目}, inc:{…}, expDefault, incDefault, expCredit, incDebit, taxClass}` |
@@ -271,7 +278,7 @@ erDiagram
 - **tx ↔ rc**: 双方向。取引保存時に `receiptIds` の各 rc に `txId` を付け、外した rc は `txId:null`（`js/forms.js` `save`）。1取引に複数の領収書可。rc をごみ箱に移しても取引の `receiptIds` からは外れない（推定：参照が残る）。
 - **プロジェクト → 管理区分**: `tx.scope` が無ければ `proj.scope` を使う。
 - **精算**: 立替（`burden` が `adv_company`/`adv_other`）の支出だけが精算対象。`batch` で申請・精算済みにすると、各取引の `settle` が `{status, batchId, date, amount（按分）}` に上書きされる（`applyBatch`）。
-- **カード**: `billed` 入力で `jpy`・`rate` を確定値に置き換え、`fxSource.prev` に暫定値を残す。明細照合の取り消しは `cardimp.changes[].before` で元の値に戻す（`Fin.revert`、対象キー: `billed, rate, jpy, rateMissing, fxSource, cardMatched`）。
+- **カード**: `billed` 入力で `jpy`・`rate` を確定値に置き換え、`fxSource.prev` に暫定値を残す。明細照合の取り消しは `cardimp.changes[].before` で元の値に戻す（`Fin.revert`、対象キー: `billed, rate, jpy, rateMissing, fxSource, cardMatched, fee, card, refunds, refundJpy`）。v2.8.0〜 照合済み1件ごとの解除は `cardMatched.before` で戻し、その行の指紋を `cardFps` から外す。localStorage `kh_card_session`（取り込み途中の明細行と選択。反映・やめるで消える）、`kh_card_ai_req`（ChatGPT への明細読み取り依頼の記録、直近10件）。どちらも消えても取引データには影響しない。
 - **conflict**: 同期で採用されなかった側の内容を丸ごと保存。設定画面で採用（`adoptConflict`）か破棄（`discardConflict` = 完全削除）。
 
 ---

@@ -3,23 +3,147 @@
 'use strict';
 
 /* ================= カード請求額 ================= */
-const CardUI = { draft: new Map(), imp: null };
-const cardMethods = () => { const m = (Store.st.settings.methods || []).filter(x => /カード|クレジット/i.test(x)); return m.length ? m : ['クレジットカード']; };
+const CardUI = { draft: new Map(), imp: null, tab: null };
+const cardMethods = () => { const names = new Set(Fin.cards(Store.st.settings).map(c => c.name)); const m = (Store.st.settings.methods || []).filter(x => /カード|クレジット/i.test(x) || names.has(x)); return m.length ? m : ['クレジットカード']; };
+/* 取り込み途中の明細（行・選択）を端末に保存し、ChatGPT から戻ったときや再起動後も続きから照合できるようにする */
+const CARD_SESSION_KEY = 'kh_card_session', CARD_AI_KEY = 'kh_card_ai_req';
+const CardSession = {
+  save(st) { try { localStorage.setItem(CARD_SESSION_KEY, JSON.stringify({ file: st.file, src: st.src, method: st.method, card: st.card || '', lines: st.lines || [], sel: [...(st.sel || new Map())], at: st.at || nowIso() })); } catch (e) { /* 容量不足でも取り込み自体は続けられる */ } },
+  load() { try { const s = JSON.parse(localStorage.getItem(CARD_SESSION_KEY) || 'null'); return s && Array.isArray(s.lines) ? Object.assign(s, { sel: new Map(s.sel || []) }) : null; } catch (e) { return null; } },
+  clear() { localStorage.removeItem(CARD_SESSION_KEY); },
+};
+const cardById = id => Fin.cards(Store.st.settings).find(c => c.id === id) || null;
+/* 照合の条件: 取り込むカード・取引のカード・覚えた表記ゆれ・前回までに取り込んだ行（別形式の同じ明細の重複防止） */
+function cardMatchOpts(cardId) {
+  const prior = [];
+  for (const m of Store.all('cardimp')) if (!m.undone && Array.isArray(m.lines)) prior.push(...m.lines);
+  return { card: cardById(cardId), cardOf: t => (t.card ? cardById(t.card) : null), alias: Store.st.settings.cardAlias || {}, prior };
+}
 
 App.views.card = root => {
-  const billedBox = h('div', { class: 'stack' }), impBox = h('div', { class: 'stack' }), histBox = h('div');
+  const cardsBox = h('div', { class: 'stack' }), overBox = h('div', { class: 'stack', id: 'cm-over' }), billedBox = h('div', { class: 'stack' }), impBox = h('div', { class: 'stack' }), histBox = h('div');
+  if (!CardUI.imp) { const s = CardSession.load(); if (s) { CardUI.imp = s; runMatch(); } } // 取り込み途中の明細を、今の登録内容で照合し直して続きから
   const refresh = () => {
     // 入力中に他の保存で再描画されて、入力途中の値やカーソル位置を失わないようにする
     if (document.activeElement && root.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
-    drawBilled(); drawImport(); drawHist();
+    drawCards(); drawOver(); drawBilled(); drawImport(); drawHist();
   };
+
+  /* ---- 0. カードの登録（名称と下4桁だけ。カード番号全体・セキュリティコードは保存しない） ---- */
+  function drawCards() {
+    clear(cardsBox);
+    const list = Fin.cards(Store.st.settings);
+    const name = inp('cc-name', 'text', '', { placeholder: '例: 楽天カード（遠征用）', maxlength: 30 });
+    const l4 = inp('cc-last4', 'text', '', { inputmode: 'numeric', placeholder: '例: 1234', maxlength: 4, autocomplete: 'off' });
+    const add = () => {
+      const n = name.value.trim(), d = l4.value.trim();
+      if (!n) { toast('カードの名前を入力してください', 'err'); return; }
+      if (d && !/^\d{4}$/.test(d)) { toast('下4桁の数字だけを入力してください（カード番号全体は保存しません）', 'err'); return; }
+      const cards = (Store.st.settings.cards || []).concat([{ id: uid('cd'), name: n, last4: d || '', at: nowIso() }]);
+      const methods = Store.st.settings.methods || [];
+      Store.saveSettings(Object.assign({ cards }, methods.includes(n) ? {} : { methods: methods.concat([n]) })); // 支払い方法の選択肢にも加える
+      toast('カードを登録しました', 'ok'); drawCards(); drawImport();
+    };
+    cardsBox.append(section('カード（' + list.length + '枚）', null,
+      h('p', { class: 'note', text: '名前と、必要なら下4桁だけを登録します。カード番号全体やセキュリティコードは保存しません。支払い方法の選択肢にも追加され、明細の照合で「どのカードの利用か」を見分けるのに使います。' }),
+      list.length ? h('div', { class: 'tx-list', id: 'cc-list' }, list.map(c => h('div', { class: 'tx-row static', 'data-card': c.id },
+        h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: Fin.cardLabel(c) }), h('span', { class: 'tx-sub', text: '利用 ' + Store.txs().filter(t => t.card === c.id).length + '件' })),
+        h('button', { type: 'button', class: 'btn sm danger-text', text: '削除', onclick: async () => {
+          if (!(await confirmDlg('「' + c.name + '」を一覧から外しますか？', { detail: '登録済みの取引はそのまま残ります。', ok: '外す' }))) return;
+          Store.saveSettings({ cards: (Store.st.settings.cards || []).map(x => x.id === c.id ? Object.assign({}, x, { del: nowIso() }) : x) }); drawCards(); drawImport();
+        } })))) : null,
+      h('div', { class: 'grid2' }, field('カードの名前', name), field('下4桁（任意）', l4)),
+      h('div', { class: 'btn-row' }, btn('カードを追加', { cls: 'sm', id: 'cc-add', onclick: add }))));
+  }
+
+  /* ---- 照合状況（照合済み・照合候補あり・領収書なし・カード明細未確定・要確認） ---- */
+  function overview() {
+    const txs = Store.txs().filter(t => t.kind === 'exp');
+    const st = CardUI.imp, R = (st && st.results) || [];
+    const lockedRev = r => { const c = r.pick || (r.cands[0] && r.cands[0].id); const t = c && Store.st.tx.get(c); return t && Fin.locked(t) && t.cur !== 'JPY' && !(t.billed > 0); };
+    const pendingTx = t => t.cardMatched && (t.cardMatched.pendingBilled > 0 || (t.cardMatched.diff && !t.cardMatched.diffOk)) || t.cardRefundPending;
+    return {
+      matched: txs.filter(t => t.cardMatched),
+      cands: R.filter(r => (r.status === 'matched' || r.status === 'cands') && !lockedRev(r)),
+      noRcLines: R.filter(r => r.status === 'none'),
+      noRcTx: txs.filter(t => (t.src === 'card-import' || t.cardMatched) && !(t.receiptIds || []).length),
+      unbilled: Fin.billedTargets(Store.txs()),
+      reviewLines: R.filter(r => r.status === 'refund' || ((r.status === 'matched' || r.status === 'cands') && lockedRev(r))),
+      reviewTx: txs.filter(pendingTx),
+    };
+  }
+  function drawOver() {
+    clear(overBox);
+    const o = overview();
+    const counts = { matched: o.matched.length, cands: o.cands.length, norc: o.noRcLines.length + o.noRcTx.length, unbilled: o.unbilled.length, review: o.reviewLines.length + o.reviewTx.length };
+    const tab = CardUI.tab || (counts.review ? 'review' : counts.cands ? 'cands' : counts.norc ? 'norc' : counts.unbilled ? 'unbilled' : 'matched');
+    const tabs = seg('cm-tab', [['matched', '照合済み ' + counts.matched], ['cands', '照合候補あり ' + counts.cands], ['norc', '領収書なし ' + counts.norc], ['unbilled', 'カード明細未確定 ' + counts.unbilled], ['review', '要確認 ' + counts.review]], tab, v => { CardUI.tab = v; drawOver(); });
+    const body = h('div', { class: 'stack', id: 'cm-body', 'data-tab': tab });
+    const txRow = (t, extra, actions) => h('div', { class: 'tx-row static', 'data-id': t.id },
+      h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: fmtDate(t.date) + ' ' + (t.payee || '（支払先未入力）') }),
+        h('span', { class: 'tx-sub', text: (t.cur !== 'JPY' ? money(t.amount, t.cur) + ' → ' : '') + yen(Calc.eff(t)) + '（' + Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)] + '）' + (t.card && cardById(t.card) ? ' · ' + cardById(t.card).name : '') + (extra ? ' · ' + extra : '') })),
+      actions || null);
+    const lineRow = r => h('div', { class: 'tx-row static', 'data-line': r.line.idx }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: fmtDate(r.line.date) + ' ' + (r.line.payee || '（店名なし）') }), h('span', { class: 'tx-sub', text: yen(r.line.amount) + (r.line.foreign ? '（' + money(r.line.foreign, r.line.cur || '外貨') + '）' : '') })));
+    const gotoImport = () => { const el = $('#ci-results'); if (el) el.scrollIntoView({ block: 'start' }); };
+    if (tab === 'matched') {
+      body.append(h('p', { class: 'note', text: 'カード明細と照合済みの支出です。外貨はカードの確定請求額（実際に支払った円）で集計・精算されます。' }));
+      if (!o.matched.length) body.append(empty('照合済みの支出はまだありません', ''));
+      else body.append(h('div', { class: 'tx-list' }, o.matched.slice(0, 100).map(t => txRow(t, t.fxSource && t.fxSource.spread != null ? '実質レート ' + t.rate + '円（暫定比 ' + (t.fxSource.spread > 0 ? '+' : '') + t.fxSource.spread + '%）' : '',
+        Fin.locked(t) || t.src === 'card-import' || !t.cardMatched.before ? null : h('button', { type: 'button', class: 'btn sm', 'data-unmatch': t.id, text: '照合を解除', onclick: () => unmatch(t.id) })))));
+    } else if (tab === 'cands') {
+      body.append(h('p', { class: 'note', text: '取り込んだ明細のうち、支出の候補が見つかった行です。確実な一致はまとめて確定でき、候補が複数ある行だけ下の照合画面で選びます。' }));
+      const sure = o.cands.filter(r => r.status === 'matched');
+      if (sure.length) body.append(btn('確実な一致をまとめて確定（' + sure.length + '件）', { cls: 'primary big', id: 'cm-sure', onclick: () => applyImport('sure') }));
+      if (o.cands.length) body.append(h('div', { class: 'tx-list' }, o.cands.map(lineRow)), btn('照合画面で確認する', { cls: 'sm', onclick: gotoImport }));
+      else body.append(empty('照合候補はありません', 'カード明細を取り込むと、ここに並びます。'));
+    } else if (tab === 'norc') {
+      body.append(h('p', { class: 'note', text: 'カード明細にしかない利用と、カード明細から登録して領収書がまだ無い支出です。明細だけの利用は、新規の支出としてまとめて登録できます（あとで領収書を撮影すると、自動でこの支出に紐付けます）。' }));
+      if (o.noRcLines.length) body.append(h('h3', { class: 'sub', text: '明細だけにある利用 ' + o.noRcLines.length + '件' }), h('div', { class: 'tx-list' }, o.noRcLines.map(lineRow)),
+        btn('新規の支出としてまとめて登録（' + o.noRcLines.length + '件）', { cls: 'primary', id: 'cm-new-all', onclick: () => { o.noRcLines.forEach(r => CardUI.imp.sel.set(r.line.idx, 'new')); applyImport('new'); } }));
+      if (o.noRcTx.length) body.append(h('h3', { class: 'sub', text: '領収書が無い支出 ' + o.noRcTx.length + '件' }), h('div', { class: 'tx-list' }, o.noRcTx.slice(0, 100).map(t => txRow(t, '', h('button', { type: 'button', class: 'btn sm', text: '開く', onclick: () => openTxForm('exp', t) })))));
+      if (!o.noRcLines.length && !o.noRcTx.length) body.append(empty('ありません', ''));
+    } else if (tab === 'unbilled') {
+      body.append(h('p', { class: 'note', text: '外貨でカード払いした支出のうち、カードの確定請求額がまだ分からないものです（暫定の円換算で集計中）。帰国後にカード明細を取り込むと自動で確定します。手で入力する場合は下の「確定請求額の一括入力」へ。' }));
+      body.append(o.unbilled.length ? h('div', { class: 'tx-list' }, o.unbilled.slice(0, 100).map(t => txRow(t))) : empty('未確定の支出はありません', ''));
+    } else {
+      body.append(h('p', { class: 'note', text: '自動では処理しなかった行です。返金・取消、申請済み・精算済みの立替（提出した金額を勝手に変えないため）、円の金額が明細と違う支出など。内容を確かめてから反映してください。' }));
+      if (o.reviewLines.length) body.append(h('div', { class: 'tx-list' }, o.reviewLines.map(r => lineRow(r))), btn('照合画面で確認する', { cls: 'sm', onclick: gotoImport }));
+      for (const t of o.reviewTx) {
+        const cm = t.cardMatched || {};
+        if (cm.pendingBilled > 0) body.append(txRow(t, '申請済みのため未反映: 明細の請求額 ' + yen(cm.pendingBilled), btn('確定額を反映', { cls: 'sm', id: 'cm-force-' + t.id, onclick: () => forceBilled(t.id) })));
+        else if (t.cardRefundPending) body.append(txRow(t, '申請済みのため未反映: 返金 ' + yen(t.cardRefundPending.jpy), btn('返金を反映', { cls: 'sm', id: 'cm-refund-' + t.id, onclick: () => forceRefund(t.id) })));
+        else if (cm.diff) body.append(txRow(t, '明細との差 ' + (cm.diff > 0 ? '+' : '−') + yen(Math.abs(cm.diff)) + '（取引の金額は変えていません）', btn('確認済みにする', { cls: 'sm', id: 'cm-ok-' + t.id, onclick: () => { const x = Store.st.tx.get(t.id); Store.put('tx', Object.assign({}, x, { cardMatched: Object.assign({}, x.cardMatched, { diffOk: nowIso() }) })); drawOver(); } })));
+      }
+      if (!o.reviewLines.length && !o.reviewTx.length) body.append(empty('確認が必要なものはありません', ''));
+    }
+    overBox.append(section('照合状況', null, tabs, body));
+  }
+  function unmatch(id) {
+    const t = Store.st.tx.get(id); if (!t || !t.cardMatched) return;
+    const fp = t.cardMatched.fp;
+    Store.put('tx', Fin.revert(t, t.cardMatched.before || {}));
+    if (fp) { const fps = Object.assign({}, Store.st.settings.cardFps || {}); delete fps[fp]; Store.saveSettings({ cardFps: fps }); }
+    toast('照合を解除しました（明細をもう一度取り込むと照合し直せます）', 'ok'); refresh();
+  }
+  async function forceBilled(id) {
+    const t = Store.st.tx.get(id), b = t && t.cardMatched && t.cardMatched.pendingBilled; if (!b) return;
+    if (!(await confirmDlg('申請済み・精算済みの支出の円換算額を、カードの確定請求額 ' + yen(b) + ' に変えますか？', { detail: '提出済みの精算書の金額（' + yen(Calc.eff(t)) + '）と違う金額になります。変更は修正履歴に残ります。', ok: '反映する' }))) return;
+    const o = Fin.withBilled(t, b, nowIso()); const cm = Object.assign({}, t.cardMatched); delete cm.pendingBilled;
+    Store.put('tx', Object.assign(o, { cardMatched: cm })); refresh();
+  }
+  async function forceRefund(id) {
+    const t = Store.st.tx.get(id), rf = t && t.cardRefundPending; if (!rf) return;
+    if (!(await confirmDlg('申請済み・精算済みの支出に返金 ' + yen(rf.jpy) + ' を反映しますか？', { detail: '実際の支払額が減ります。提出済みの精算書と違う金額になります。', ok: '反映する' }))) return;
+    const refunds = (t.refunds || []).concat([rf]); const o = Object.assign({}, t, { refunds, refundJpy: refunds.reduce((n, x) => n + x.jpy, 0) }); delete o.cardRefundPending;
+    Store.put('tx', o); refresh();
+  }
 
   /* ---- 1. 確定請求額の一括入力 ---- */
   function drawBilled() {
     clear(billedBox);
     const list = Fin.billedTargets(Store.txs());
     const sec = section('確定請求額の一括入力（' + list.length + '件）', null,
-      h('p', { class: 'note', text: '外貨でカード払いした支出のうち、カード会社の確定請求額（円）が未入力のものです。利用明細を見ながら金額を入力して「まとめて保存」を押すと、日本円換算額と為替レートが確定額に置き換わります（外貨の金額はそのまま残ります）。' }));
+      h('p', { class: 'note', text: '外貨でカード払いした支出のうち、カード会社の確定請求額（円）が未入力のものです。明細を取り込めない場合に、利用明細を見ながら金額を入力して「まとめて保存」を押すと、日本円換算額と為替レートが確定額に置き換わります（外貨の金額はそのまま残ります）。' }));
     billedBox.append(sec);
     if (!list.length) { sec.append(empty('確定請求額が未入力の取引はありません', '外貨のカード払いを登録すると、ここに並びます。')); return; }
     const inputs = [];
@@ -69,91 +193,215 @@ App.views.card = root => {
     if (document.activeElement) document.activeElement.blur();
     plan.forEach(p => { Store.put('tx', p.o); CardUI.draft.delete(p.t.id); });
     toast(plan.length + '件の確定請求額を保存しました', 'ok');
-    drawBilled();
+    drawBilled(); drawOver();
   }
 
-  /* ---- 2. カード明細の取り込み・照合 ---- */
+  /* ---- 2. カード明細の取り込み・照合（CSV・Excel は直接、PDF・スクリーンショットは ChatGPT で読み取り、回答の JSON を取り込む） ---- */
+  const startSession = (lines, meta) => {
+    CardUI.imp = Object.assign({ lines, sel: new Map(), at: nowIso() }, meta);
+    runMatch(); CardSession.save(CardUI.imp); refresh();
+    const el = $('#ci-results'); if (el) el.scrollIntoView({ block: 'start' });
+  };
   function drawImport() {
     clear(impBox);
     const st = CardUI.imp;
-    const methods = cardMethods();
-    const methodPick = pickGrid('ci-method', methods.map(m => [m, m]), (st && st.method) || methods[0], { onChange: v => { if (CardUI.imp) CardUI.imp.method = v; else CardUI.method = v; } });
-    if (!st && CardUI.method) methodPick.set(CardUI.method);
-    impBox.append(section('カード明細（CSV・Excel）の取り込みと照合', null,
-      h('p', { class: 'note', text: 'カード会社のサイトから保存した利用明細（CSV・Excel。Shift_JIS も可）を読み込み、登録済みの支出と照合します。外貨の支出には確定請求額を反映し、円の支出は「照合済み」の印を付けます（円の金額は変更しません）。明細にしかない利用は、選んで支出として登録できます。ファイルが外部に送信されることはありません。' }),
-      field('どのカードの明細ですか', methodPick),
-      h('div', { class: 'btn-row' }, btn('明細ファイルを選択（.csv / .xlsx）', { icon: 'up', cls: 'primary', id: 'ci-pick', onclick: async () => {
-        const files = await pickFile('.csv,.tsv,.txt,.xlsx,.xls'); if (!files.length) return;
-        let wb; try { wb = await IO.readFile(files[0]); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); return; }
-        CardUI.imp = { wb, file: files[0].name, sheet: wb.SheetNames[0], method: methodPick.value || methods[0], sel: new Map() };
-        loadSheet(); drawImport();
-      } }), st ? btn('やめる', { cls: 'sm', onclick: () => { CardUI.imp = null; drawImport(); } }) : null),
-      st ? h('p', { class: 'note', text: '選択中: ' + st.file }) : null));
+    const methods = cardMethods(), cards = Fin.cards(Store.st.settings);
+    const methodPick = pickGrid('ci-method', methods.map(m => [m, m]), (st && st.method) || CardUI.method || methods[0], { onChange: v => { if (CardUI.imp) { CardUI.imp.method = v; CardSession.save(CardUI.imp); } else CardUI.method = v; } });
+    const curCard = (st ? st.card : CardUI.card) || '';
+    const cardPick = cards.length ? pickGrid('ci-card', [['', '指定しない']].concat(cards.map(c => [c.id, Fin.cardLabel(c)])), curCard, { onChange: v => {
+      const c = cardById(v);
+      if (CardUI.imp) { CardUI.imp.card = v; if (c && methods.includes(c.name)) CardUI.imp.method = c.name; runMatch(); CardSession.save(CardUI.imp); drawImport(); drawOver(); }
+      else { CardUI.card = v; if (c && methods.includes(c.name)) { CardUI.method = c.name; methodPick.set(c.name); } }
+    } }) : null;
+    const meta = () => ({ method: methodPick.value || methods[0], card: (cardPick && cardPick.value) || '' });
+    impBox.append(section('カード明細の取り込みと照合', null,
+      h('p', { class: 'note', text: 'CSV・Excel はこの端末の中で直接読み込みます（外部に送りません）。PDF・スクリーンショットは ChatGPT で読み取り、回答をそのまま取り込みます。取り込んだ明細は登録済みの支出・領収書と自動で照合し、外貨の支出には実際の円の請求額（手数料込み）を反映します。同じ支出を二重に登録することはありません。' }),
+      cardPick ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'どのカードの明細ですか' }), cardPick) : null,
+      h('div', { class: 'field' }, h('span', { class: 'field-label', text: cardPick ? '支払い方法（新規登録するときの区分）' : 'どのカードの明細ですか' }), methodPick),
+      h('div', { class: 'btn-row' },
+        btn('CSV・Excel を選ぶ', { icon: 'up', cls: 'primary', id: 'ci-pick', onclick: async () => {
+          const files = await pickFile('.csv,.tsv,.txt,.xlsx,.xls'); if (!files.length) return;
+          let wb; try { wb = await IO.readFile(files[0]); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); return; }
+          CardUI.imp = Object.assign({ wb, file: files[0].name, src: 'file', sheet: wb.SheetNames[0], sel: new Map() }, meta());
+          loadSheet(); CardSession.save(CardUI.imp); refresh();
+        } }),
+        btn('PDF・スクリーンショット（ChatGPTで読み取る）', { icon: 'spark', id: 'ci-ai', onclick: async () => {
+          const files = await pickFile('application/pdf,image/*', true); if (!files.length) return;
+          openStatementAi(files, meta());
+        } }),
+        btn('ChatGPTの回答を取り込む', { cls: 'sm', id: 'ci-json', onclick: () => openStatementAnswer(meta()) }),
+        st ? btn('やめる', { cls: 'sm', onclick: () => { CardUI.imp = null; CardSession.clear(); refresh(); } }) : null),
+      st ? h('p', { class: 'note', text: '取り込み中: ' + st.file + (st.card && cardById(st.card) ? '（' + cardById(st.card).name + '）' : '') }) : null));
     if (!st) return;
-    const headers = (st.rows[st.header] || []).map(x => String(x));
-    const colOpts = [['', '（使わない）'], ...headers.map((hd, i) => [String(i), (hd || '列' + (i + 1)) + '　例: ' + String((st.rows[st.header + 1] || [])[i] ?? '').slice(0, 14)])];
-    const sheetSel = sel('ci-sheet', st.wb.SheetNames, st.sheet); sheetSel.addEventListener('change', () => { st.sheet = sheetSel.value; loadSheet(); drawImport(); });
-    const hdr = inp('ci-header', 'number', st.header + 1, { min: 1, max: st.rows.length }); hdr.addEventListener('change', () => { st.header = Math.max(0, Math.round(num(hdr.value)) - 1); st.map = Fin.guessStmtMap((st.rows[st.header] || []).map(String)); runMatch(); drawImport(); });
-    impBox.append(h('details', { class: 'more', open: st.map.date == null || st.map.amount == null || st.map.payee == null }, h('summary', { text: '列の対応付け（自動で推定済み。違っていれば選び直してください）' }),
-      h('div', { class: 'grid2' }, field('シート', sheetSel), field('見出しがある行番号', hdr)),
-      h('div', { class: 'filter-grid' }, Fin.STMT_TARGETS.map(([key, label]) => { const s = sel('ci-map-' + key, colOpts, st.map[key] != null ? String(st.map[key]) : ''); s.addEventListener('change', () => { if (s.value === '') delete st.map[key]; else st.map[key] = +s.value; runMatch(); drawImport(); }); return field(label, s); }))));
-    if (st.map.date == null || st.map.amount == null) { impBox.append(h('p', { class: 'note warn-note', text: '利用日と利用金額の列を指定してください。' })); return; }
+    if (st.wb) {
+      const headers = (st.rows[st.header] || []).map(x => String(x));
+      const colOpts = [['', '（使わない）'], ...headers.map((hd, i) => [String(i), (hd || '列' + (i + 1)) + '　例: ' + String((st.rows[st.header + 1] || [])[i] ?? '').slice(0, 14)])];
+      const sheetSel = sel('ci-sheet', st.wb.SheetNames, st.sheet); sheetSel.addEventListener('change', () => { st.sheet = sheetSel.value; loadSheet(); CardSession.save(st); drawImport(); drawOver(); });
+      const hdr = inp('ci-header', 'number', st.header + 1, { min: 1, max: st.rows.length }); hdr.addEventListener('change', () => { st.header = Math.max(0, Math.round(num(hdr.value)) - 1); st.map = Fin.guessStmtMap((st.rows[st.header] || []).map(String)); parseLines(); CardSession.save(st); drawImport(); drawOver(); });
+      impBox.append(h('details', { class: 'more', open: st.map.date == null || st.map.amount == null || st.map.payee == null }, h('summary', { text: '列の対応付け（自動で推定済み。違っていれば選び直してください）' }),
+        h('div', { class: 'grid2' }, field('シート', sheetSel), field('見出しがある行番号', hdr)),
+        h('div', { class: 'filter-grid' }, Fin.STMT_TARGETS.map(([key, label]) => { const s = sel('ci-map-' + key, colOpts, st.map[key] != null ? String(st.map[key]) : ''); s.addEventListener('change', () => { if (s.value === '') delete st.map[key]; else st.map[key] = +s.value; st.map.amountInclFee = st.map.amount != null && /総額|請求|合計/.test(headers[st.map.amount] || ''); parseLines(); CardSession.save(st); drawImport(); drawOver(); }); return field(label, s); }))));
+      if (st.map.date == null || st.map.amount == null) { impBox.append(h('p', { class: 'note warn-note', text: '利用日と利用金額の列を指定してください。' })); return; }
+    }
     const R = st.results || [];
     const by = k => R.filter(r => r.status === k);
     const matched = by('matched'), cands = by('cands'), none = by('none'), done = by('done'), refund = by('refund');
-    impBox.append(h('div', { class: 'stats', id: 'ci-stats' }, stat('一致', matched.length + '件', { tone: 'ok' }), stat('候補あり', cands.length + '件', { tone: cands.length ? 'warn' : '' }), stat('該当なし', none.length + '件'), stat('取り込み済み', done.length + '件', { sub: '前回までに反映済み（重複しません）' })));
+    const res = h('div', { class: 'stack', id: 'ci-results' });
+    impBox.append(res);
+    res.append(h('div', { class: 'stats', id: 'ci-stats' }, stat('一致', matched.length + '件', { tone: 'ok' }), stat('候補あり', cands.length + '件', { tone: cands.length ? 'warn' : '' }), stat('該当なし', none.length + '件'), stat('取り込み済み', done.length + '件', { sub: '前回までに反映済み（重複しません）' })));
     const tx = id => Store.st.tx.get(id);
-    const txLabel = t => fmtDate(t.date) + ' ' + (t.payee || '（支払先未入力）') + ' ' + (t.cur !== 'JPY' ? money(t.amount, t.cur) + '（暫定 ' + yen(t.jpy) + '）' : yen(Calc.eff(t)));
-    const lineHead = l => h('div', { class: 'ci-line' }, h('b', { text: fmtDate(l.date) + ' ' + (l.payee || '（店名なし）') }), h('span', { class: 'ci-amt', text: yen(l.amount) + (l.foreign ? '（' + money(l.foreign, l.cur || '外貨') + '）' : '') }));
-    const diffNote = (r, c) => { const t = tx(c.id); if (!t) return null; const fx = t.cur !== 'JPY' && !(t.billed > 0); if (fx) return h('small', { class: 'muted', text: '確定請求額 ' + yen(r.line.amount) + ' を反映（暫定 ' + yen(t.jpy) + '）' }); return c.diff ? pill('金額差 ' + (c.diff > 0 ? '+' : '−') + yen(Math.abs(c.diff)) + '（取引の金額は変更しません）', 'warn') : null; };
-    if (matched.length) impBox.append(section('一致（自動で反映）', null, h('div', { class: 'tx-list' }, matched.map(r => {
+    const txLabel = t => fmtDate(t.date) + ' ' + (t.payee || '（支払先未入力）') + ' ' + (t.cur !== 'JPY' ? money(t.amount, t.cur) + '（' + (t.billed > 0 ? '確定 ' + yen(t.billed) : t.jpy > 0 ? '暫定 ' + yen(t.jpy) : 'レート未確定') + '）' : yen(Calc.eff(t))) + ((t.receiptIds || []).length ? ' · 領収書あり' : '');
+    const lineHead = l => h('div', { class: 'ci-line' }, h('b', { text: fmtDate(l.date) + ' ' + (l.payee || '（店名なし）') }), h('span', { class: 'ci-amt', text: yen(l.amount) + (l.foreign ? '（' + money(l.foreign, l.cur || '外貨') + '）' : '') + (l.fee ? ' 手数料' + yen(l.fee) + '込み' : '') + (l.post ? ' · 記載日 ' + fmtDate(l.post) : '') }));
+    const diffNote = (r, c) => {
+      const t = tx(c.id); if (!t) return null;
+      if (Fin.locked(t)) return pill('申請済み・精算済みのため金額は変えません（要確認に記録）', 'warn');
+      const fx = t.cur !== 'JPY' && !(t.billed > 0); if (fx) return h('small', { class: 'muted', text: '確定請求額 ' + yen(r.line.amount) + ' を反映（' + (t.jpy > 0 ? '暫定 ' + yen(t.jpy) : 'レート未確定') + '）' + (c.how === 'payee' ? ' · 店名と日付だけで推定' : '') });
+      return c.diff ? pill('金額差 ' + (c.diff > 0 ? '+' : '−') + yen(Math.abs(c.diff)) + '（取引の金額は変更しません）', 'warn') : null;
+    };
+    const save = () => CardSession.save(st);
+    if (matched.length) res.append(section('確実な一致（まとめて確定できます）', null, h('div', { class: 'tx-list' }, matched.map(r => {
       const c = r.cands[0], t = tx(r.pick); if (!t) return null;
       if (!st.sel.has(r.line.idx)) st.sel.set(r.line.idx, r.pick);
-      return h('label', { class: 'ci-row', 'data-line': r.line.idx }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-ok-' + r.line.idx, checked: st.sel.get(r.line.idx) === r.pick, onchange: e => { st.sel.set(r.line.idx, e.target.checked ? r.pick : null); } }),
+      return h('label', { class: 'ci-row', 'data-line': r.line.idx }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-ok-' + r.line.idx, checked: st.sel.get(r.line.idx) === r.pick, onchange: e => { st.sel.set(r.line.idx, e.target.checked ? r.pick : null); save(); } }),
         h('span', { class: 'ci-body' }, lineHead(r.line), h('small', { class: 'muted', text: '→ ' + txLabel(t) }), diffNote(r, c)));
-    }))));
-    if (cands.length) impBox.append(section('候補あり（選んで反映）', null, h('div', { class: 'stack' }, cands.map(r => h('div', { class: 'card ci-card', 'data-line': r.line.idx }, lineHead(r.line),
-      h('div', { class: 'ci-cands', role: 'radiogroup' }, [...r.cands.slice(0, 4).map(c => { const t = tx(c.id); return t ? h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, id: 'ci-c-' + r.line.idx + '-' + c.id, checked: st.sel.get(r.line.idx) === c.id, onchange: () => st.sel.set(r.line.idx, c.id) }), h('span', {}, txLabel(t), ' ', diffNote(r, c))) : null; }),
-        h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, checked: !st.sel.get(r.line.idx), onchange: () => st.sel.set(r.line.idx, null) }), h('span', { text: '反映しない' })),
-        h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: () => st.sel.set(r.line.idx, 'new') }), h('span', { text: '別の支出として登録' }))]))))));
+    })), h('div', { class: 'btn-row' }, btn('確実な一致だけをまとめて確定（' + matched.filter(r => !Fin.locked(tx(r.pick))).length + '件）', { cls: 'sm', id: 'ci-apply-sure', onclick: () => applyImport('sure') }))));
+    if (cands.length) res.append(section('候補あり（選んで反映）', null, h('div', { class: 'stack' }, cands.map(r => h('div', { class: 'card ci-card', 'data-line': r.line.idx }, lineHead(r.line),
+      h('div', { class: 'ci-cands', role: 'radiogroup' }, [...r.cands.slice(0, 4).map(c => { const t = tx(c.id); return t ? h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, id: 'ci-c-' + r.line.idx + '-' + c.id, checked: st.sel.get(r.line.idx) === c.id, onchange: () => { st.sel.set(r.line.idx, c.id); save(); } }), h('span', {}, txLabel(t), ' ', diffNote(r, c))) : null; }),
+        h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, checked: !st.sel.get(r.line.idx), onchange: () => { st.sel.set(r.line.idx, null); save(); } }), h('span', { text: '反映しない（あとで決める）' })),
+        h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: () => { st.sel.set(r.line.idx, 'new'); save(); } }), h('span', { text: '別の支出として登録' }))]))))));
     if (none.length) {
-      const all = h('input', { type: 'checkbox', id: 'ci-new-all', checked: none.every(r => st.sel.get(r.line.idx) === 'new'), onchange: e => { none.forEach(r => st.sel.set(r.line.idx, e.target.checked ? 'new' : null)); drawImport(); } });
-      impBox.append(section('該当なし（新規登録できます）', h('label', { class: 'check sm' }, all, h('span', { text: 'すべて登録' })),
-        h('p', { class: 'note', text: '登録すると、支払い方法「' + st.method + '」・カテゴリー未設定・確定申告「要確認」の支出として追加されます（領収書は後から紐付けできます）。' }),
-        h('div', { class: 'tx-list' }, none.map(r => h('label', { class: 'ci-row', 'data-line': r.line.idx }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-new-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: e => st.sel.set(r.line.idx, e.target.checked ? 'new' : null) }),
+      const all = h('input', { type: 'checkbox', id: 'ci-new-all', checked: none.every(r => st.sel.get(r.line.idx) === 'new'), onchange: e => { none.forEach(r => st.sel.set(r.line.idx, e.target.checked ? 'new' : null)); save(); drawImport(); } });
+      res.append(section('明細だけにある利用（新規の支出として登録できます）', h('label', { class: 'check sm' }, all, h('span', { text: 'すべて登録' })),
+        h('p', { class: 'note', text: '登録すると、支払い方法「' + st.method + '」・カテゴリー未設定・確定申告「要確認」の支出として追加されます（あとで領収書を撮影すると、この支出に自動で紐付けます）。' }),
+        h('div', { class: 'tx-list' }, none.map(r => h('label', { class: 'ci-row', 'data-line': r.line.idx }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-new-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: e => { st.sel.set(r.line.idx, e.target.checked ? 'new' : null); save(); } }),
           h('span', { class: 'ci-body' }, lineHead(r.line), h('small', { class: 'muted', text: '支出として登録' })))))));
     }
-    if (refund.length) impBox.append(h('p', { class: 'note', text: '返金・調整（マイナス金額）の行 ' + refund.length + '件は対象外です。必要に応じて手動で修正してください。' }));
-    impBox.append(h('div', { class: 'btn-row' }, btn('選んだ内容を反映する', { cls: 'primary big', id: 'ci-apply', onclick: applyImport })));
+    if (refund.length) res.append(section('返金・取消（要確認）', null, h('p', { class: 'note', text: '元の支出を選ぶと、返金額を記録して実際の支払額から差し引きます（元の金額・外貨金額は変えません）。申請済み・精算済みの支出は自動では変えず「要確認」に残します。' }),
+      h('div', { class: 'stack' }, refund.map(r => h('div', { class: 'card ci-card', 'data-line': r.line.idx }, lineHead(r.line),
+        h('div', { class: 'ci-cands', role: 'radiogroup' }, [...r.cands.slice(0, 4).map(c => { const t = tx(c.id); return t ? h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-r-' + r.line.idx, id: 'ci-r-' + r.line.idx + '-' + c.id, checked: st.sel.get(r.line.idx) === 'refund:' + c.id, onchange: () => { st.sel.set(r.line.idx, 'refund:' + c.id); save(); } }), h('span', {}, '返金の元: ' + txLabel(t) + (c.full ? '（全額の取消）' : ''))) : null; }),
+          h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-r-' + r.line.idx, checked: !st.sel.get(r.line.idx), onchange: () => { st.sel.set(r.line.idx, null); save(); } }), h('span', { text: r.cands.length ? '反映しない' : '元の支出が見つかりません（反映しない）' }))]))))));
+    const dups = done.filter(r => r.dupOf);
+    if (dups.length) res.append(h('p', { class: 'note', id: 'ci-dups', text: '別の形式（CSV・ChatGPT の読み取りなど）で取り込み済みの同じ利用 ' + dups.length + '件は、重複しないよう対象外にしました。' }));
+    res.append(h('div', { class: 'btn-row' }, btn('選んだ内容を反映する', { cls: 'primary big', id: 'ci-apply', onclick: () => applyImport() })));
   }
   function loadSheet() {
     const st = CardUI.imp;
     st.rows = IO.sheetRows(st.wb, st.sheet); st.header = Fin.guessStmtHeader(st.rows); st.map = Fin.guessStmtMap((st.rows[st.header] || []).map(String));
+    parseLines();
+  }
+  function parseLines() {
+    const st = CardUI.imp; st.sel = new Map();
+    st.lines = st.map.date == null || st.map.amount == null ? [] : Fin.parseStatement(st.rows, st.header, st.map);
     runMatch();
   }
   function runMatch() {
-    const st = CardUI.imp; st.sel = new Map();
-    if (st.map.date == null || st.map.amount == null) { st.results = []; st.lines = []; return; }
-    st.lines = Fin.parseStatement(st.rows, st.header, st.map);
-    st.results = Fin.matchStatement(st.lines, Store.txs(), Store.st.settings.cardFps || {});
-  }
-  async function applyImport() {
     const st = CardUI.imp; if (!st) return;
-    const chosen = st.results.filter(r => st.sel.get(r.line.idx));
+    st.results = Fin.matchStatement(st.lines || [], Store.txs(), Store.st.settings.cardFps || {}, cardMatchOpts(st.card));
+    // 保存してあった選択のうち、もう使えないもの（照合済みになった取引など）は外す
+    for (const [k, v] of [...st.sel]) { const r = st.results.find(x => x.line.idx === k); if (!r || r.status === 'done' || (v && v !== 'new' && !String(v).startsWith('refund:') && !r.cands.some(c => c.id === v))) st.sel.delete(k); }
+  }
+  async function applyImport(only) {
+    const st = CardUI.imp; if (!st) return;
+    // 確実な一致の一括確定: 申請済み・精算済みの支出は対象外（要確認で本人が決める）
+    if (only === 'sure') { st.sel = new Map(st.results.filter(r => r.status === 'matched' && !Fin.locked(Store.st.tx.get(r.pick))).map(r => [r.line.idx, r.pick])); }
+    const chosen = st.results.filter(r => st.sel.get(r.line.idx) && r.status !== 'done');
     if (!chosen.length) { toast('反映する行がありません', 'err'); return; }
-    const nNew = chosen.filter(r => st.sel.get(r.line.idx) === 'new').length;
-    if (!(await confirmDlg(chosen.length + '件を反映しますか？', { detail: '照合 ' + (chosen.length - nNew) + '件・新規登録 ' + nNew + '件。あとから「取り消す」で元に戻せます。', ok: '反映する' }))) return;
+    const nNew = chosen.filter(r => st.sel.get(r.line.idx) === 'new').length, nRef = chosen.filter(r => String(st.sel.get(r.line.idx)).startsWith('refund:')).length;
+    if (!(await confirmDlg(chosen.length + '件を反映しますか？', { detail: '照合 ' + (chosen.length - nNew - nRef) + '件・新規登録 ' + nNew + '件' + (nRef ? '・返金 ' + nRef + '件' : '') + '。あとから「取り消す」で元に戻せます。', ok: '反映する' }))) return;
     const impId = uid('m'), at = nowIso();
-    const plan = Fin.buildApply(st.results, st.sel, id => Store.st.tx.get(id), { at, impId, method: st.method, newId: i => uid('t') + 'c' + i });
-    plan.updates.forEach(u => Store.put('tx', u.after));
+    const card = cardById(st.card);
+    const plan = Fin.buildApply(st.results.filter(r => r.status !== 'done'), st.sel, id => Store.st.tx.get(id), { at, impId, method: st.method, card, newId: i => uid('t') + 'c' + i });
+    const lineOf = new Map(st.results.map(r => [r.line.idx, r.line]));
+    const alias = Object.assign({}, Store.st.settings.cardAlias || {});
+    for (const u of plan.updates) {
+      const l = u.after.cardMatched && u.after.cardMatched.line;
+      // 本人が選んだ照合から、店名の表記ゆれを覚える（次回から同じ表記は自動で一致）
+      if (l && l.payee && u.after.payee && Fin.payeeSim(l.payee, u.after.payee) < 1) alias[Fin.normP(l.payee)] = Fin.normP(u.after.payee);
+      Store.put('tx', u.after);
+    }
     plan.creates.forEach(t => Store.put('tx', t));
     const fps = Object.assign({}, Store.st.settings.cardFps || {}); plan.fps.forEach(fp => { fps[fp] = impId; });
-    Store.saveSettings({ cardFps: fps });
-    Store.put('misc', { id: impId, _t: 'cardimp', file: st.file, method: st.method, at, matched: plan.updates.length, nNew: plan.creates.length, changes: plan.updates.map(u => ({ id: u.id, before: u.before })), fps: plan.fps });
-    CardUI.imp = null;
-    toast('反映しました（照合 ' + plan.updates.length + '件・新規 ' + plan.creates.length + '件）', 'ok');
-    drawBilled(); drawImport(); drawHist();
+    const keys = Object.keys(alias); if (keys.length > 500) keys.slice(0, keys.length - 500).forEach(k => delete alias[k]);
+    Store.saveSettings({ cardFps: fps, cardAlias: alias });
+    const usedFps = new Set(plan.fps);
+    const appliedLines = [...lineOf.values()].filter(l => usedFps.has(l.fp)).map(l => ({ date: l.date, payee: l.payee, amount: l.amount, foreign: l.foreign || 0, card4: l.card4 || undefined }));
+    const nReview = plan.updates.filter(u => u.review).length;
+    Store.put('misc', { id: impId, _t: 'cardimp', file: st.file, src: st.src || 'file', method: st.method, card: st.card || undefined, at, matched: plan.updates.length, nNew: plan.creates.length, changes: plan.updates.map(u => ({ id: u.id, before: u.before })), fps: plan.fps, lines: appliedLines });
+    // 決めなかった行は、取り込み途中として残す（あとで続きから照合できる）
+    const rest = (st.lines || []).filter(l => !usedFps.has(l.fp));
+    const restOpen = st.results.filter(r => !usedFps.has(r.line.fp) && r.status !== 'done').length;
+    if (restOpen) { st.lines = rest; st.sel = new Map(); st.wb = null; runMatch(); CardSession.save(st); }
+    else { CardUI.imp = null; CardSession.clear(); }
+    toast('反映しました（照合 ' + (plan.updates.length - nRef) + '件・新規 ' + plan.creates.length + '件' + (nRef ? '・返金 ' + nRef + '件' : '') + '）' + (nReview ? '。' + nReview + '件は「要確認」に入れました' : '') + (restOpen ? '。残り ' + restOpen + '件はあとで照合できます' : ''), nReview ? 'warn' : 'ok');
+    refresh();
   }
+
+  /* ---- ChatGPT でカード明細（PDF・スクリーンショット）を読み取る ---- */
+  async function statementImages(files) {
+    const out = [];
+    for (const f of files) {
+      if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
+        await loadLib('pdf'); pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+        const doc = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
+        for (let p = 1; p <= Math.min(doc.numPages, 12); p++) {
+          const page = await doc.getPage(p), vp = page.getViewport({ scale: 2 });
+          const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+          await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+          out.push(new File([await new Promise(res => c.toBlob(res, 'image/jpeg', 0.9))], 'statement_p' + p + '.jpg', { type: 'image/jpeg' }));
+        }
+      } else out.push(f); // スクリーンショットはそのまま（読み取り精度を優先して縮小しない）
+    }
+    return out;
+  }
+  function aiReqs() { try { return JSON.parse(localStorage.getItem(CARD_AI_KEY) || '[]'); } catch (e) { return []; } }
+  async function openStatementAi(files, m) {
+    toast('明細の画像を準備しています…');
+    let imgs; try { imgs = await statementImages(files); } catch (e) { toast('明細を読み込めませんでした（' + e.message + '）', 'err'); return; }
+    if (!imgs.length) return;
+    const id = 'S' + today().replace(/-/g, '').slice(2) + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    const c = cardById(m.card);
+    const prompt = AiPrompt.statementPrompt({ batchId: id, card: c ? Fin.cardLabel(c) : m.method, pages: imgs.length });
+    localStorage.setItem(CARD_AI_KEY, JSON.stringify(aiReqs().concat([{ id, at: nowIso(), method: m.method, card: m.card, pages: imgs.length, file: files.map(f => f.name).join(', ') }]).slice(-10)));
+    const copy = () => navigator.clipboard ? navigator.clipboard.writeText(prompt).catch(() => {}) : null;
+    const canShare = typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files: imgs }); } catch (e) { return false; } })();
+    const body = h('div', { class: 'stack', id: 'ci-ai-send' },
+      h('p', { text: '明細 ' + imgs.length + '枚を ChatGPT で読み取ります（依頼ID ' + id + '）。画像は、あなたの操作で ChatGPT にだけ送られます。' }),
+      h('ol', { class: 'steps' }, h('li', { text: '「ChatGPTに送る」（または写真に保存して ChatGPT で添付）。指示文は自動でコピーされます' }), h('li', { text: 'ChatGPT の入力欄に貼り付けて送信 → 回答の「コピー」を押してこのアプリに戻る' }), h('li', { text: '「コピーした回答を取り込む」→ 自動で照合します' })),
+      canShare ? btn('ChatGPTに送る（' + imgs.length + '枚）', { cls: 'primary big', id: 'ci-ai-share', icon: 'spark', onclick: async () => { copy(); try { await navigator.share({ files: imgs, text: prompt }); toast('回答をコピーしたら、このアプリに戻って取り込んでください', 'ok'); } catch (e) { /* キャンセル */ } } }) : null,
+      h('div', { class: 'btn-row' },
+        canShare ? btn('写真に保存', { cls: 'sm', id: 'ci-ai-save', onclick: async () => { try { await navigator.share({ files: imgs }); } catch (e) { /* キャンセル */ } } }) : btn('画像を保存', { cls: 'sm', id: 'ci-ai-download', onclick: () => imgs.forEach((f, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(f), download: id + '_' + f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)) }),
+        btn('指示文をコピーしてChatGPTを開く', { cls: 'sm', id: 'ci-ai-open', onclick: () => { copy(); window.open('https://chatgpt.com/', '_blank', 'noopener'); } })),
+      h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'ci-ai-prompt', text: prompt })));
+    const footer = h('div', { class: 'btn-row' }, btn('コピーした回答を取り込む', { cls: 'primary', id: 'ci-ai-goto', onclick: () => { s.close(); openStatementAnswer(m); } }));
+    const s = Sheet.open({ title: 'カード明細を ChatGPT で読み取る', body, footer });
+  }
+  function openStatementAnswer(m) {
+    const ta = h('textarea', { id: 'ci-ai-answer', class: 'inp', rows: 6, placeholder: 'ここに ChatGPT の回答（JSON）を貼り付け' });
+    const err = h('p', { class: 'note warn-note', hidden: true, id: 'ci-ai-err' });
+    const run = text => {
+      const obj = AiPrompt.extractAny(text);
+      if (!obj) { err.textContent = '回答から明細（JSON）を読み取れませんでした。ChatGPT の回答全体をコピーしてください。'; err.hidden = false; return; }
+      const req = obj.batch ? aiReqs().find(r => r.id === obj.batch) : null;
+      const p = Fin.parseAiStatement(obj);
+      if (!p.ok) { err.textContent = p.error; err.hidden = false; return; }
+      s.close();
+      const meta = Object.assign({}, m, req ? { method: req.method || m.method, card: req.card || m.card } : {});
+      // カードを選んでいなくても、明細の下4桁が登録したカードと一致すればそのカードの明細として扱う
+      if (!meta.card) { const l4 = (p.lines.find(l => l.card4) || {}).card4, c = l4 && Fin.cards(Store.st.settings).find(x => x.last4 === l4); if (c) Object.assign(meta, { card: c.id }, cardMethods().includes(c.name) ? { method: c.name } : {}); }
+      startSession(p.lines, Object.assign({ file: 'ChatGPTの読み取り' + (obj.batch ? '（' + obj.batch + '）' : '') + ' ' + p.lines.length + '件', src: 'chatgpt' }, meta));
+      toast(p.lines.length + '件の明細を取り込みました' + (p.bad.length ? '（' + p.bad.length + '行は日付・金額が読めず除外）' : ''), p.bad.length ? 'warn' : 'ok');
+    };
+    const body = h('div', { class: 'stack' },
+      h('p', { text: 'ChatGPT の回答をコピーしてから押してください（ChatGPT 以外で作った同じ形の JSON も取り込めます）。' }),
+      btn('コピーした回答を取り込む', { cls: 'primary big', id: 'ci-ai-paste', icon: 'spark', onclick: async () => {
+        try { const t = await navigator.clipboard.readText(); if (t && t.trim()) return run(t); } catch (e) { /* 貼り付け欄を使う */ }
+        err.textContent = 'クリップボードを読めませんでした。下の欄に貼り付けて「取り込む」を押してください。'; err.hidden = false; ta.focus();
+      } }),
+      field('または、ここに貼り付け', ta), err);
+    const footer = h('div', { class: 'btn-row' }, btn('取り込む', { cls: 'primary', id: 'ci-ai-import', onclick: () => run(ta.value) }));
+    const s = Sheet.open({ title: 'カード明細（ChatGPTの回答）を取り込む', body, footer });
+  }
+
   /* 新規登録した件数。旧版は created に件数を入れていた（0件のときは保存時に日時で上書きされていた）ため、数値のときだけ使う */
   const cardImpNew = m => m.nNew != null ? m.nNew : typeof m.created === 'number' ? m.created : 0;
   function drawHist() {
@@ -168,14 +416,21 @@ App.views.card = root => {
     if (!(await confirmDlg('この取り込みを取り消しますか？', { detail: '新規登録した ' + cardImpNew(m) + '件をごみ箱に移動し、照合で変更した ' + m.matched + '件を元の値に戻します。', ok: '取り消す', danger: true }))) return;
     let n = 0;
     for (const t of Store.txs()) if (t.importId === m.id && t.src === 'card-import') { Store.trash('tx', t.id); n++; }
-    for (const c of m.changes || []) { const t = Store.st.tx.get(c.id); if (t && t.cardMatched && t.cardMatched.imp === m.id) { Store.put('tx', Fin.revert(t, c.before)); n++; } }
+    for (const c of m.changes || []) {
+      const t = Store.st.tx.get(c.id);
+      // 照合・返金の反映を元に戻す（返金は、この取り込みで加えたものだけを外す）
+      if (t && ((t.cardMatched && t.cardMatched.imp === m.id) || (t.refunds || []).some(r => r.imp === m.id) || (t.cardRefundPending && t.cardRefundPending.imp === m.id))) {
+        const o = Fin.revert(t, c.before); if (t.cardRefundPending && t.cardRefundPending.imp === m.id) delete o.cardRefundPending;
+        Store.put('tx', o); n++;
+      }
+    }
     const fps = Object.assign({}, Store.st.settings.cardFps || {}); (m.fps || []).forEach(fp => { if (fps[fp] === m.id) delete fps[fp]; });
     Store.saveSettings({ cardFps: fps });
     Store.put('misc', Object.assign({}, m, { undone: nowIso() }));
     toast(n + '件を取り消しました', 'ok');
   }
 
-  root.append(billedBox, impBox, histBox);
+  root.append(overBox, cardsBox, impBox, billedBox, histBox);
   return refresh;
 };
 
@@ -220,6 +475,8 @@ function openSettleExport(init) {
     const { ok, ng } = compute(), tpl = tpls.find(t => t.id === st.tplId) || tpls[0];
     preview.append(h('div', { class: 'stats' }, stat('出力する件数', ok.length + '件'), stat('合計金額', yen(sum(ok, Calc.eff))), stat('対象外', ng.length + '件', { tone: ng.length ? 'warn' : '', sub: '精算済み・他の申請に含まれる取引' })),
       h('p', { class: 'note', text: '出力: Excel（サマリー・' + (tpl.sheetName || '精算明細') + '・領収書一覧）と、領収書の画像・PDFをまとめたZIP。ZIP内のファイル名はExcelの「領収書ファイル名」と同じです。' + (tpl.recipient ? '提出先: ' + tpl.recipient : '') }));
+    const nProv = ok.filter(t => Fin.jpyStatus(t) === 'provisional').length, nMiss = ok.filter(t => Fin.jpyStatus(t) === 'missing').length;
+    if (nProv || nMiss) preview.append(h('p', { class: 'note warn-note', id: 'se-fx-warn', text: '外貨の支出のうち ' + (nProv ? nProv + '件は為替レートによる暫定額' : '') + (nProv && nMiss ? '、' : '') + (nMiss ? nMiss + '件は為替レート未確定（0円）' : '') + 'です。カード明細を取り込むと実際の円の請求額で確定します。テンプレートに「円換算の状態」列を加えると、明細に確定・暫定が表示されます。' }));
     if (ng.length) preview.append(h('details', { class: 'more' }, h('summary', { text: '対象外の取引（' + ng.length + '件・二重申請防止のため除外）' }),
       h('div', { class: 'tx-list' }, ng.map(x => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: fmtDate(x.t.date) + ' ' + (x.t.payee || '') + ' ' + yen(Calc.eff(x.t)) }), h('span', { class: 'tx-sub', text: x.reason })))))));
   };

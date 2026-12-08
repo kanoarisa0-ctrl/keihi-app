@@ -36,7 +36,9 @@ function txRow(t) {
   if (!isExp && t.incType === 'inkind') pills.push(pill('現物'));
   if (!isExp && t.payStatus !== 'paid' && t.incType !== 'inkind') pills.push(pill('未入金', 'warn'));
   if (t.cur !== 'JPY') pills.push(pill(money(t.amount, t.cur)));
-  if (t.rateMissing) pills.push(pill('レート未確定', 'warn'));
+  if (isExp && t.cur !== 'JPY' && Fin.isCard(t) && !(t.billed > 0)) pills.push(pill(t.rateMissing ? 'カード請求額未確定・レート未確定' : 'カード請求額未確定', 'warn'));
+  else if (t.rateMissing) pills.push(pill('レート未確定', 'warn'));
+  if (isExp && t.refundJpy > 0) pills.push(pill('返金 ' + yen(t.refundJpy)));
   return h('button', { type: 'button', class: 'tx-row', 'data-id': t.id, onclick: () => openTxForm(t.kind, t) },
     h('span', { class: 'tx-date', text: shortDate(t.date) }),
     h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: t.payee || t.desc || (isExp ? '（支払先未入力）' : '（支払元未入力）') }), h('span', { class: 'tx-sub', text: sub })),
@@ -363,6 +365,7 @@ function openTripDetail(id) {
     const txs = Store.txs().filter(t => t.tripId === id).sort(byDateDesc), r = Calc.tripSummary(trip, txs);
     body.append(h('p', { class: 'note', text: [trip.kind, [trip.country, trip.city].filter(Boolean).join(' '), trip.start ? fmtDate(trip.start) + '〜' + fmtDate(trip.end) : ''].filter(Boolean).join(' / ') }),
       h('div', { class: 'stats' }, stat('総費用', yen(r.total)), stat('実際の自己負担額', yen(r.self)), stat('会社負担額', yen(r.company)), stat('立替額', yen(r.advance)), stat('精算済み', yen(r.settled)), stat('未精算', yen(r.unsettled), { tone: r.unsettled ? 'warn' : '' })),
+      r.nProvisional || r.nMissing ? h('p', { class: 'note warn-note', id: 'trip-fx-note', text: '総費用のうち ' + yen(r.provisional) + '（' + r.nProvisional + '件）は為替レートによる暫定額です' + (r.nMissing ? '。ほかに為替レート未確定の外貨の支出が ' + r.nMissing + '件あり、総費用に含まれていません' : '') + '。カード明細を取り込むと、実際の円の請求額で確定します。' }) : null,
       section('費目別', null, Object.keys(r.cats).length ? barList(Object.entries(r.cats).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }))) : h('p', { class: 'note', text: 'まだ支出がありません。' })),
       h('div', { class: 'btn-row' }, btn('この遠征の支出を追加', { icon: 'plus', cls: 'primary', onclick: () => openTxForm('exp', null, { values: { tripId: id } }) }), btn('編集', { onclick: () => openTripForm(trip) }),
         btn('Excel出力', { icon: 'down', disabled: !txs.length, onclick: () => IO.saveXlsx('遠征_' + trip.name + '.xlsx', { '明細': IO.txRows(txs) }) }),
