@@ -189,6 +189,11 @@ details.more>*+*{margin-top:12px}
 button.stat:hover{border-color:var(--line-2)}
 .stat-l{font-size:.75rem;color:var(--ink2);font-weight:600}
 .stat-v{font-size:clamp(1rem,4.6vw,1.25rem);font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
+.stat-v.txt{white-space:normal;font-size:1rem;overflow-wrap:anywhere} /* 金額でない文字の値（保存先など）は折り返して全部見せる */
+.tx-payee.wrap{display:block;-webkit-line-clamp:unset}
+/* 日本語の改行: 行頭の「ー」「ょ」などを避け、最後の行に1文字だけ残る折り返しを減らす */
+body{line-break:strict;text-wrap:pretty}
+.banner .link{white-space:nowrap;flex:none}
 .stat-s{font-size:.6875rem;color:var(--ink3)}
 .todo{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--bg)}
 .todo-row{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:12px;color:var(--ink);font-size:.9375rem;border-bottom:1px solid var(--line);min-height:48px}
@@ -220,7 +225,7 @@ button.stat:hover{border-color:var(--line-2)}
 .pick-row{display:flex;align-items:center;gap:0;border-bottom:1px solid var(--line)} .pick-row .chk{margin:0 4px 0 12px} .pick-row .tx-row{border-bottom:0}
 .pick-bar{position:sticky;bottom:calc(var(--tab-h) + env(safe-area-inset-bottom,0px) + 22px);display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--bg);border:1px solid var(--line);border-radius:var(--r);padding:8px;box-shadow:var(--shadow);z-index:5}
 .pick-bar.top{position:static;box-shadow:none}
-.pick-row .tx-row{flex:1;min-width:0} .pick-row.picked,tr.picked td{background:var(--surface)}
+.pick-row .tx-row{flex:1;min-width:0;padding-left:4px;gap:8px;grid-template-columns:38px minmax(0,1fr) auto} .pick-row .chk{margin:0 2px 0 10px} .pick-row.picked,tr.picked td{background:var(--surface)}
 .bulk-bar{flex-direction:column;align-items:stretch;gap:6px}
 .bulk-sum{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;font-size:.875rem} .bulk-sum .warn{color:var(--warn)}
 .bulk-btns{display:flex;flex-wrap:wrap;gap:6px} .bulk-btns .btn{min-height:40px} .bulk-btns .btn.primary{flex:1 1 100%;min-height:46px}
@@ -247,8 +252,9 @@ button.stat:hover{border-color:var(--line-2)}
 .table th,.table td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis}
 .table th{font-size:.75rem;color:var(--ink2);background:var(--surface);position:sticky;top:0}
 .table td.num,.table th.num{text-align:right}
-.table td.td-payee{white-space:normal;min-width:180px;max-width:300px;overflow-wrap:anywhere} .table td.td-payee .pill{margin-right:6px} .table td.td-payee small{display:block;color:var(--ink2);font-size:.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.table td.td-clip{max-width:160px}
+.table td.td-payee{white-space:normal;min-width:200px;max-width:320px;overflow-wrap:anywhere} .table td.td-payee .pill{margin-right:6px} .table td.td-payee small{display:block;color:var(--ink2);font-size:.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.table td.td-clip{max-width:200px}
+input[type=radio],input[type=checkbox]{accent-color:var(--ink)}
 .table tbody tr[tabindex]{cursor:pointer} .table tbody tr[tabindex]:hover{background:var(--surface)}
 .table tr:last-child td{border-bottom:0}
 .row-err td{background:var(--err-bg)} .row-dup td{background:var(--warn-bg)}

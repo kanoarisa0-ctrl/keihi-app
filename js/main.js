@@ -41,8 +41,10 @@ function drawBanner() {
   const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : null;
   if (!cs || !cs.configured || !(cs.signedIn || cs.everSignedIn)) {
     // クラウド同期が未設定の状態は「同期済み」ではなく、実態どおり「この端末に保存」と表示する
-    sync.className = 'sync';
-    sync.textContent = 'この端末に保存';
+    // 通信が無いときは、それが分かるように表示する（保存はこの端末に確実に行われる）
+    const off = st.offline || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    sync.className = 'sync' + (off ? ' warn' : '');
+    sync.textContent = off ? 'オフライン・この端末に保存' : 'この端末に保存';
   } else if (st.offline || !cs.online) { sync.className = 'sync warn'; sync.textContent = 'オフライン'; }
   else if (cs.lastError || cs.needLogin) { sync.className = 'sync warn'; sync.textContent = '同期エラー'; }
   else if (cs.pending) { sync.className = 'sync busy'; sync.textContent = '未同期 ' + cs.pending + '件'; }

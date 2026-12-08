@@ -89,9 +89,9 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
   await step('Q3. 復帰後、未処理と「登録済みで支払先が空欄」の領収書を選んで ChatGPT に送り、回答を取り込むと、未登録は新規登録・登録済みは空欄だけ補完（手入力の金額は変えない）。二重取り込みは拒否', async () => {
     fxDown = false;
     await page.goto(BASE + '#home'); await page.goto(BASE + '#receipts');
-    await page.waitForSelector('#ai-pick', { timeout: 10000 });
-    assert.ok(/2件/.test(await page.textContent('#ai-pick')), '未処理・補完の件数が違う: ' + await page.textContent('#ai-pick'));
-    await page.click('#ai-pick');
+    await page.waitForSelector('#ai-pick-open', { timeout: 10000 });
+    assert.ok(/2件/.test(await page.textContent('#ai-pick-open')), '未処理・補完の件数が違う: ' + await page.textContent('#ai-pick-open'));
+    await page.click('#ai-pick-open');
     await page.waitForSelector('#ai-picker');
     assert.strictEqual(await page.locator('#ai-picker .ai-pick-chk').count(), 2);
     assert.ok(/登録済み・支払先などが空欄/.test(await page.textContent('#ai-picker')));

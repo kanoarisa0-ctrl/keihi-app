@@ -165,7 +165,7 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     // ログインしていない状態では読み取れない（通常の利用にはログイン不要）
     assert.ok(/未ログイン/.test(await page.textContent('#ai-login-state')));
     // 初回: 登録コード → パスキー登録
-    await page.click('#ai-register');
+    await page.click('#ai-device-register');
     await page.fill('#ai-setup-code', SETUP);
     await page.click('#ai-reg-next');
     await page.waitForSelector('#ai-reg-go:not([hidden])', { timeout: 10000 });
@@ -239,7 +239,7 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     const { ctx, page } = await launch('ai-api-limit');
     await setupApi(page, proxy.url);
     // パスキーが使えない場合の予備ログイン（登録コード）
-    await page.click('#ai-register');
+    await page.click('#ai-device-register');
     await page.fill('#ai-setup-code', SETUP);
     await page.click('#ai-code-login');
     await page.waitForFunction(() => AI.loggedIn(), null, { timeout: 10000 });

@@ -1,6 +1,6 @@
 /* core.js — 共通ユーティリティと初期マスタ */
 'use strict';
-const APP_VERSION = '2.9.0';
+const APP_VERSION = '2.10.0';
 const SCHEMA_VERSION = 1;
 /* プレビュー版の判定: 本番のURL（kanoarisa0-ctrl.github.io）とテスト用の localhost 以外で開かれたときだけ true。
    プレビューでは本番データと保存場所（オリジン）が別になる。保存できない環境では、その場限りのメモリに保存する */
@@ -151,6 +151,6 @@ const TAX = [['review', '要確認'], ['target', '申告対象'], ['exclude', '�
 const TAX_LABEL = Object.fromEntries(TAX);
 const INC_CLS = [['misc', '副業・雑所得'], ['salary', '給与'], ['other', 'その他']];
 const INC_CLS_LABEL = Object.fromEntries(INC_CLS);
-const RC_STATUS = { new: '未処理', review: '確認待ち', done: '登録済み', wait: '精算待ち', settled: '精算済み' };
+const RC_STATUS = { new: '未処理', review: '確認待ち', done: '登録済み', wait: '精算待ち', settled: '精算済み', keep: '保管のみ' };
 
 if (typeof module !== 'undefined') module.exports = { num, normDate, norm, localDate, sum, groupBy, yen, today, uid, fmtDate, shortDate, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX, TAX_LABEL, INC_CLS };

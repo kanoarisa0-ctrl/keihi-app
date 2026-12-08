@@ -41,6 +41,9 @@ function icon(name, size) {
 function toast(msg, tone) {
   const host = $('#toasts');
   const t = h('div', { class: 'toast ' + (tone || ''), role: 'status', text: msg });
+  // 同じ通知は重ねず、古い通知は3件までにする（連続操作で画面が通知で埋まらないように）
+  [...host.children].forEach(x => { if (x.textContent === msg) x.remove(); });
+  while (host.children.length >= 3) host.firstChild.remove();
   host.appendChild(t);
   setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, tone === 'err' ? 5000 : 2600);
 }
@@ -201,7 +204,7 @@ function missNote(n, id) { return n ? h('p', { class: 'note warn-note', id: id |
 function stat(label, value, opts) {
   opts = opts || {};
   return h(opts.onclick ? 'button' : 'div', { class: 'stat' + (opts.cls ? ' ' + opts.cls : ''), type: opts.onclick ? 'button' : null, onclick: opts.onclick },
-    h('span', { class: 'stat-l', text: label }), h('span', { class: 'stat-v' + (opts.tone ? ' ' + opts.tone : ''), text: value }),
+    h('span', { class: 'stat-l', text: label }), h('span', { class: 'stat-v' + (opts.tone ? ' ' + opts.tone : '') + (/\d/.test(String(value)) ? '' : ' txt'), text: value }),
     opts.sub ? h('span', { class: 'stat-s', text: opts.sub }) : null);
 }
 function section(title, right, ...kids) {

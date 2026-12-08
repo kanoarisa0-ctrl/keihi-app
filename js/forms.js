@@ -15,6 +15,7 @@ const Receipts = {
       if (Calc.isAdv(t)) return t.settle && t.settle.status === 'settled' ? 'settled' : 'wait';
       return 'done';
     }
+    if (rc.keep) return 'keep'; // 領収書ではない画像（保管のみ・経費にしない）
     return rc.status === 'review' ? 'review' : 'new';
   },
   /* ファイル群を保存してOCRを予約。保存できた領収書の配列を返す。

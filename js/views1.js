@@ -81,7 +81,7 @@ App.views.home = root => {
     out.append(section('現在の残高', null, h('div', { class: 'stats' },
       stat('未精算金額', yen(os.unsettled), { sub: os.unsettledN + '件' + (os.unsettledMiss ? '（うち円換算未確定 ' + os.unsettledMiss + '件）' : ''), tone: os.unsettledN ? 'warn' : '', onclick: () => { location.hash = 'settle'; } }),
       stat('未入金金額', yen(os.unpaid), { sub: os.unpaidN + '件' + (os.unpaidMiss ? '（うち円換算未確定 ' + os.unpaidMiss + '件）' : ''), tone: os.unpaidN ? 'warn' : '', onclick: () => { V.tx.kind = 'inc'; V.tx.status = 'unpaid'; V.tx.range = 'all'; location.hash = 'tx'; } }),
-      stat('未処理の領収書', rcTodo + '件', { tone: rcTodo ? 'warn' : '', onclick: () => { V.rc.tab = 'todo'; location.hash = 'receipts'; } }))));
+      stat('未登録の領収書', rcTodo + '件', { tone: rcTodo ? 'warn' : '', onclick: () => { V.rc.tab = 'todo'; location.hash = 'receipts'; } }))));
     const recent = [...txs].sort((a, b) => (b.created || '').localeCompare(a.created || '')).slice(0, 6);
     out.append(section('最近の取引', h('a', { href: '#tx', class: 'link', text: 'すべて見る' }), recent.length
       ? h('div', { class: 'tx-list' }, recent.map(t => txRow(t)))
@@ -115,8 +115,10 @@ function filterTx(txs, f) {
   return txs.filter(t => {
     if (f.special && !Calc.txFlag(f.special, t, td)) return false;
     if (f.kind !== 'all' && t.kind !== f.kind) return false;
-    if (!f.special && f.range === 'period' && !(t.date || '').startsWith(App.period)) return false;
-    if (!f.special && f.range === 'year' && !(t.date || '').startsWith(App.year())) return false;
+    // 遠征・プロジェクトで絞り込んだときは、月・年をまたぐ遠征も全体が見えるよう期間で切らない
+    const allTime = f.special || f.trip || f.proj;
+    if (!allTime && f.range === 'period' && !(t.date || '').startsWith(App.period)) return false;
+    if (!allTime && f.range === 'year' && !(t.date || '').startsWith(App.year())) return false;
     if (f.from && (t.date || '') < f.from) return false;
     if (f.to && (t.date || '') > f.to) return false;
     if (f.cat && t.cat !== f.cat) return false;
@@ -192,7 +194,7 @@ App.views.tx = (root, params) => {
     if (f.selecting) { bar = Bulk.bar({ picked: f.picked, visible: () => curList, all: () => Store.txs(), onChange: () => re(), id: 'tx-bulk' }); barBox.append(bar); }
     const inc = sum(list.filter(t => t.kind === 'inc'), t => t.jpy), exp = sum(list.filter(t => t.kind === 'exp'), Calc.eff);
     const nMiss = list.filter(t => Fin.jpyStatus(t) === 'missing').length;
-    clear(sumEl).append(h('span', { text: list.length + '件' }), h('span', { text: '収入 ' + yen(inc) }), h('span', { text: '支払額 ' + yen(exp) }), nMiss ? h('span', { class: 'warn', id: 'tx-sum-miss', text: '円換算未確定 ' + nMiss + '件（金額に含まない）' }) : null);
+    clear(sumEl).append((f.trip || f.proj) && !f.special ? h('span', { id: 'tx-sum-all', text: '全期間' }) : null, h('span', { text: list.length + '件' }), h('span', { text: '収入 ' + yen(inc) }), h('span', { text: '支払額 ' + yen(exp) }), nMiss ? h('span', { class: 'warn', id: 'tx-sum-miss', text: '円換算未確定 ' + nMiss + '件（金額に含まない）' }) : null);
     clear(out);
     if (!list.length) { out.append(empty(f.special ? '該当する取引はありません' : '該当する取引がありません', f.special ? 'この項目はすべて対応済みです。' : Store.txs().length ? '検索条件や期間を変えてみてください。' : '右下の「＋」から最初の取引を登録できます。')); return; }
     // PC: 表、スマホ: リスト（CSSで切替。見えない方は作らない。どちらも先頭から少しずつ描画する）
@@ -228,7 +230,7 @@ App.views.tx = (root, params) => {
 };
 
 /* ================= 領収書 ================= */
-const RC_TABS = [['all', 'すべて'], ['todo', '未登録'], ['new', '未処理'], ['review', '確認待ち'], ['done', '登録済み'], ['wait', '精算待ち'], ['settled', '精算済み']];
+const RC_TABS = [['all', 'すべて'], ['todo', '未登録'], ['new', '未処理'], ['review', '確認待ち'], ['done', '登録済み'], ['wait', '精算待ち'], ['settled', '精算済み'], ['keep', '保管のみ']];
 App.views.receipts = (root, params) => {
   const f = V.rc, out = h('div'), tabs = h('div', { class: 'tabs', role: 'tablist' }), aiBox = h('div', { id: 'ai-box' });
   const pt = params && params.get('tab'); // 例: #receipts?tab=todo（ホームの「やること」から）
@@ -280,7 +282,7 @@ App.views.receipts = (root, params) => {
         h('button', { type: 'button', class: 'rc-card-main', onclick: () => f.selecting ? toggle(r) : t && !t.del ? openTxForm(t.kind, t) : openTxForm('exp', null, { fromReceipt: r }) },
           Receipts.thumb(r, 'lg'),
           h('span', { class: 'rc-info' }, h('span', { class: 'rc-title', text: title }), h('span', { class: 'rc-amt', text: amount }), h('span', { class: 'rc-date', text: date ? fmtDate(date) : '日付未読取' }),
-            pill(RC_STATUS[s], s === 'new' || s === 'review' || s === 'wait' ? 'warn' : 'ok'),
+            pill(RC_STATUS[s], s === 'new' || s === 'review' || s === 'wait' ? 'warn' : s === 'keep' ? '' : 'ok'),
             r.ocrErr && !r.ocr ? pill('読み取り失敗', 'warn') : null)),
         h('div', { class: 'rc-card-acts' },
           h('button', { type: 'button', class: 'link', text: '画像', onclick: () => Receipts.view(r) }),
@@ -344,7 +346,7 @@ App.views.settle = root => {
         let picked = list.filter(t => f.picked.has(t.id));
         clear(bar).append(
           h('button', { type: 'button', class: 'btn sm', id: 'pick-all', text: f.picked.size === list.length && list.length ? '選択解除' : 'すべて選択', onclick: () => { if (f.picked.size === list.length) f.picked.clear(); else list.forEach(t => f.picked.add(t.id)); refresh(); } }),
-          h('span', { class: 'pick-sum', text: picked.length + '件 ' + yen(sum(picked, Calc.eff)) + (picked.some(Calc.isMissing) ? '（円換算未確定 ' + picked.filter(Calc.isMissing).length + '件を除く）' : '') }),
+          h('span', { class: 'pick-sum', text: !picked.length ? '立替を選んでください' : picked.length + '件 ' + yen(sum(picked, Calc.eff)) + (picked.some(Calc.isMissing) ? '（円換算未確定 ' + picked.filter(Calc.isMissing).length + '件を除く）' : '') }),
           h('button', { type: 'button', class: 'btn primary', id: 'pick-file', disabled: !picked.length, text: 'まとめて申請済みにする', onclick: async () => {
             // 円換算が未確定の支出は金額が分からないため申請に含めない（0円で申請しない）
             const miss = picked.filter(Calc.isMissing);
@@ -415,6 +417,13 @@ function openTripForm(trip, onSaved) {
   if (trip) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この遠征を削除しますか？', { detail: '紐付いた取引は削除されません。遠征はごみ箱に移り、ごみ箱から戻すと取引との紐付けも元どおりになります。', ok: '削除', danger: true })) { Store.trash('misc', t.id); Sheet.closeAll(); } } }));
   const sh = Sheet.open({ title: trip ? '遠征・大会の編集' : '遠征・大会を追加', body: h('div', { class: 'form' }, field('大会・合宿名', name), field('種別', kind), h('div', { class: 'grid2' }, field('国', country), field('都市', city)), h('div', { class: 'field' }, h('span', { class: 'field-label', text: '使用通貨' }), curPick), h('div', { class: 'grid2' }, field('開始日', s), field('終了日', e)), field('メモ', memo)), footer: foot });
 }
+/* 遠征・プロジェクトの取引を、取引一覧の選択モードで開く（一覧と同じ「まとめて操作」を使う） */
+function openTxSelect(key, id) {
+  Sheet.closeAll();
+  Object.assign(V.tx, { special: '', q: '', kind: 'all', cat: '', trip: '', proj: '', burden: '', status: '', from: '', to: '', selecting: true }, { [key]: id });
+  V.tx.picked = new Set(Store.txs().filter(t => t[key === 'trip' ? 'tripId' : 'projId'] === id).map(t => t.id));
+  if (location.hash.replace(/\?.*/, '') === '#tx') route(true); else location.hash = 'tx';
+}
 function openTripDetail(id) {
   const body = h('div', { class: 'stack' });
   const draw = () => {
@@ -427,6 +436,7 @@ function openTripDetail(id) {
       section('費目別', null, Object.keys(r.cats).length ? barList(Object.entries(r.cats).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }))) : h('p', { class: 'note', text: 'まだ支出がありません。' })),
       h('div', { class: 'btn-row' }, btn('この遠征の支出を追加', { icon: 'plus', cls: 'primary', onclick: () => openTxForm('exp', null, { values: { tripId: id } }) }), btn('編集', { onclick: () => openTripForm(trip) }),
         btn('Excel出力', { icon: 'down', disabled: !txs.length, onclick: () => IO.saveXlsx('遠征_' + trip.name + '.xlsx', { '明細': IO.txRows(txs) }) }),
+        btn('選んでまとめて操作', { icon: 'list', id: 'trip-bulk', disabled: !txs.length, onclick: () => openTxSelect('trip', id) }),
         btn('精算書を作成', { icon: 'doc', id: 'trip-settle-report', disabled: !txs.some(t => Calc.isAdv(t)), onclick: () => openSettleExport({ scope: 'trip', id }) })),
       section('取引（' + txs.length + '件）', null, txs.length ? h('div', { class: 'tx-list' }, txs.map(t => txRow(t))) : empty('この遠征に紐付いた取引はありません')));
   };
@@ -474,6 +484,7 @@ function openProjDetail(id) {
       h('div', { class: 'stats' }, stat('収入', yen(r.income)), stat('支出', yen(r.expense)), stat('収支', yen(r.balance), { tone: r.balance < 0 ? 'neg' : '' }), stat('入金済み', yen(r.received)), stat('未入金', yen(r.unpaid), { tone: r.unpaid ? 'warn' : '' })), missNote(r.nMissing, 'proj-miss'),
       h('div', { class: 'btn-row' }, btn('収入を追加', { icon: 'inc', cls: 'primary', onclick: () => openTxForm('inc', null, { values: { projId: id } }) }), btn('支出を追加', { icon: 'exp', onclick: () => openTxForm('exp', null, { values: { projId: id } }) }), btn('編集', { onclick: () => openProjForm(p) }),
         btn('Excel出力', { icon: 'down', disabled: !txs.length, onclick: () => IO.saveXlsx('プロジェクト_' + p.name + '.xlsx', { '明細': IO.txRows(txs) }) }),
+        btn('選んでまとめて操作', { icon: 'list', id: 'proj-bulk', disabled: !txs.length, onclick: () => openTxSelect('proj', id) }),
         btn('精算書を作成', { icon: 'doc', id: 'proj-settle-report', disabled: !txs.some(t => Calc.isAdv(t)), onclick: () => openSettleExport({ scope: 'proj', id, burdens: ['adv_company', 'adv_other'] }) })),
       section('関連する取引（' + txs.length + '件）', null, txs.length ? h('div', { class: 'tx-list' }, txs.map(t => txRow(t))) : empty('このプロジェクトの取引はありません')));
   };

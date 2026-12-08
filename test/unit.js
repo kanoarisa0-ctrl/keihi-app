@@ -702,6 +702,23 @@ t('返金の候補と、領収書とカード明細の二重計上防止（カ�
   assert.strictEqual(m.id, 's'); assert.strictEqual(m.billed, 3300, '金額はカード明細の確定額'); assert.strictEqual(m.payee, 'TAXI PARIS', '入力済みの項目は残す');
   assert.strictEqual(m.cat, '交通費'); assert.strictEqual(m.tripId, 'tr1'); assert.strictEqual(m.tax, 'target'); assert.deepStrictEqual(m.receiptIds, ['rc1']);
 });
+t('同じ明細に元の利用と返金がある: 暫定の円換算でも外貨の金額で全額の返金と分かり、確定請求額と返金の両方を1つの更新で反映（v2.10.0）', () => {
+  const t1 = { id: 'p1', kind: 'exp', date: '2026-11-02', payee: 'Paris Shop 1', amount: 11, cur: 'EUR', jpy: 1760, rate: 160, method: 'クレジットカード', burden: 'self' };
+  const t2 = { id: 'p2', kind: 'exp', date: '2026-11-03', payee: 'Paris Shop 11', amount: 21, cur: 'EUR', jpy: 3360, rate: 160, method: 'クレジットカード', burden: 'self' };
+  const rl = { date: '2026-11-08', payee: 'PARIS SHOP 1 REFUND', amount: -1795, foreign: 11, cur: 'EUR' };
+  const c = Fin.refundCands(rl, [t1, t2]);
+  assert.strictEqual(c[0].id, 'p1', '外貨の金額が同じ支出が最有力'); assert.ok(c[0].full);
+  assert.ok(!c[1] || c[0].score - c[1].score >= 20, '次の候補との差がはっきりしている');
+  const results = [{ line: { idx: 0, date: '2026-11-02', payee: 'PARIS SHOP 1', amount: 1795, foreign: 11, cur: 'EUR', fp: 'f0' }, cands: [] },
+    { line: Object.assign({ idx: 1, fp: 'f1' }, rl), cands: c, status: 'refund' }];
+  const sel = new Map([[1, 'refund:p1'], [0, 'p1']]); // 画面での選択順に関係なく、返金は最後に処理する
+  const p = Fin.buildApply(results, sel, id => ({ p1: t1, p2: t2 })[id], { at: 'T', impId: 'm1', newId: i => 'n' + i });
+  assert.strictEqual(p.updates.length, 1, '同じ支出への更新は1つにまとめる');
+  const a = p.updates[0].after;
+  assert.strictEqual(a.billed, 1795); assert.strictEqual(a.refundJpy, 1795); assert.strictEqual(Calc.eff(a), 0, '全額返金で実際の支払額は0');
+  assert.strictEqual(p.updates[0].before.billed, undefined, '取り消しで戻す値は照合前のもの');
+  assert.deepStrictEqual(p.fps.sort(), ['f0', 'f1']);
+});
 t('精算書: 「円換算の状態」列とサマリーの暫定件数', () => {
   const tpl = Object.assign({}, Fin.BUILTIN_TEMPLATES[0], { columns: [{ key: 'payee', label: '支払先' }, { key: 'jpyStatus', label: '円換算の状態' }] });
   const txs = [{ id: '1', date: '2026-11-01', payee: 'A', cur: 'EUR', amount: 10, jpy: 1600, rate: 160, method: 'クレジットカード', kind: 'exp' }, { id: '2', date: '2026-11-02', payee: 'B', cur: 'EUR', amount: 10, billed: 1650, jpy: 1650 }, { id: '3', date: '2026-11-03', payee: 'C', cur: 'JPY', amount: 500, jpy: 500 }];

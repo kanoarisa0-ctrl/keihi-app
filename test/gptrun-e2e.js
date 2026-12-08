@@ -75,7 +75,7 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
   await step('G1. 12枚を全選択 → 10枚で止めず、3枚ずつ4回に分けて送る。進捗の6項目が正しい', async () => {
     assert.strictEqual(allIds.length, 12);
     await page.goto(BASE + '#home'); await page.goto(BASE + '#receipts');
-    await page.waitForSelector('#ai-pick'); await page.click('#ai-pick');
+    await page.waitForSelector('#ai-pick-open'); await page.click('#ai-pick-open');
     await page.waitForSelector('#ai-picker');
     await page.click('#ai-pick-none'); await page.click('#ai-pick-all');
     assert.strictEqual(await page.locator('#ai-picker .ai-pick-chk:checked').count(), 12, '全選択で12枚選ばれない');
@@ -236,7 +236,7 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     const ids = await page.evaluate(() => AI.pending().map(r => r.id));
     const tx0 = await page.evaluate(() => Store.txs().length);
     await page.goto(BASE + '#home'); await page.goto(BASE + '#receipts');
-    await page.click('#ai-pick'); await page.waitForSelector('#ai-picker'); await page.click('#ai-pick-all');
+    await page.click('#ai-pick-open'); await page.waitForSelector('#ai-picker'); await page.click('#ai-pick-all');
     await page.click('#ai-pick-gpt');
     await page.waitForSelector('#gpt-via');
     await page.click('#gpt-via [data-v="photos"]');

@@ -65,7 +65,7 @@ const AI = (() => {
     return { props, conflicts };
   }
   /* AIで読み取り済みで、まだ取引に登録されていない領収書（一括確認の対象） */
-  function readyForReview() { return Store.rcs().filter(rc => !rc.txId && rc.ai && rc.ai.at && rc.ai.isReceipt !== false); }
+  function readyForReview() { return Store.rcs().filter(rc => !rc.txId && !rc.keep && rc.ai && rc.ai.at && rc.ai.isReceipt !== false); }
   /* AIで読み取り済みで、登録済みの取引への補完がまだ確認されていない領収書 */
   function readyForFill() { return Store.rcs().filter(rc => rc.txId && rc.ai && rc.ai.at && rc.ai.forFill && !rc.ai.filled && rc.ai.isReceipt !== false && (() => { const t = Store.st.tx.get(rc.txId); return t && !t.del; })()); }
 
@@ -557,8 +557,14 @@ const AI = (() => {
       const stat = (k, l, v, cls) => h('div', { class: 'prog-item' + (cls ? ' ' + cls : ''), 'data-k': k }, h('b', { text: String(v) }), h('span', { text: l }));
       box.append(h('div', { class: 'prog-grid', id: 'gpt-prog' },
         stat('total', '全体', st.total), stat('queued', '送信待ち', st.queued.length), stat('waiting', '回答待ち', st.waiting.length),
-        stat('read', '確認待ち', st.read.length), stat('registered', '登録済み', st.registered.length), stat('remaining', '残り', st.remaining, 'em')));
-      if (st.skipped.length || st.gone.length) box.append(h('p', { class: 'note', text: (st.skipped.length ? '領収書ではないと判定: ' + st.skipped.length + '枚（未処理に残ります） ' : '') + (st.gone.length ? '削除済み: ' + st.gone.length + '枚' : '') }));
+        stat('read', '確認待ち', st.read.length), stat('registered', '登録済み', st.registered.length), stat('remaining', '未登録', st.remaining, 'em')));
+      if (st.skipped.length || st.gone.length) box.append(h('p', { class: 'note', id: 'gpt-skipped', text: (st.skipped.length ? '領収書ではないと判定: ' + st.skipped.length + '枚（未処理に残ります） ' : '') + (st.gone.length ? '削除済み: ' + st.gone.length + '枚' : '') }));
+      // 領収書ではない画像は「保管のみ」にすると、未処理の件数から外れる（画像は残す。領収書の一覧から戻せる）
+      const notKept = st.skipped.filter(id => { const rc = Store.st.rc.get(id); return rc && !rc.keep && !rc.txId; });
+      if (notKept.length) box.append(h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn sm', id: 'gpt-keep', text: '領収書ではない ' + notKept.length + '枚を「保管のみ」にする', onclick: () => {
+        notKept.forEach(id => { const rc = Store.st.rc.get(id); if (rc && !rc.del && !rc.txId) Store.put('rc', Object.assign({}, rc, { keep: nowIso() })); });
+        toast(notKept.length + '枚を「保管のみ」にしました', 'ok'); draw();
+      } })));
       if (st.remaining === 0) {
         box.append(h('p', { class: 'ok-note', id: 'gpt-run-done', text: 'すべての領収書の読み取りと登録が終わりました。' }));
         endRun();
@@ -964,7 +970,7 @@ const AI = (() => {
         const trip = rowTrip(r);
         const o = Object.assign(txDefaults('exp'), {
           id: uid('t'), date: r.date, payee: r.payee.trim(), desc: r.desc, amount, cur: r.cur, rate, jpy, rateMissing: missing || undefined,
-          cat: r.cat, method: r.method, tripId: trip ? trip.id : null, projId: r.projId || null, burden: r.burden || 'self', memo: '', receiptIds: [r.rc.id], billed: null, selfJpy: null, settle: null,
+          cat: r.cat, method: r.method, card: ((typeof Fin !== 'undefined' && Fin.cardForMethod(S, r.method)) || {}).id || undefined, tripId: trip ? trip.id : null, projId: r.projId || null, burden: r.burden || 'self', memo: '', receiptIds: [r.rc.id], billed: null, selfJpy: null, settle: null,
           time: r.time || undefined, taxRate: r.taxRate != null ? r.taxRate : undefined, taxAmt: r.tax != null ? r.tax : undefined,
           src: 'receipt-ai', srcRef: (Store.st.rc.get(r.rc.id).ai || {}).via || null, fxSource,
         });
@@ -1045,7 +1051,7 @@ const AI = (() => {
     const c = cfg(), n = pending().length, rv = readyForReview().length;
     const row = h('div', { class: 'btn-row', id: 'ai-actions' });
     const nAll = n + fillCandidates().length;
-    if (nAll) row.append(btn('まとめてAIで読み取る（' + nAll + '件から選択）', { cls: 'sm primary', icon: 'spark', id: 'ai-pick', onclick: () => openPicker() }));
+    if (nAll) row.append(btn('まとめてAIで読み取る（' + nAll + '件から選択）', { cls: 'sm primary', icon: 'spark', id: 'ai-pick-open', onclick: () => openPicker() }));
     const run = getRun();
     if (run) row.append(btn('ChatGPT一括読み取りの続き（残り' + runState(run).remaining + '枚）', { cls: 'sm primary', icon: 'spark', id: 'ai-gpt-start', onclick: openGptRun }));
     else if (c.mode === 'chatgpt') row.append(btn('ChatGPTでまとめて読み取る' + (n ? '（' + n + '件）' : ''), { cls: 'sm', icon: 'spark', id: 'ai-gpt-start', onclick: () => startRun() }));
@@ -1087,7 +1093,7 @@ const AI = (() => {
           h('div', { class: 'btn-row' },
             btn('保存', { cls: 'sm primary', id: 'ai-save', onclick: () => { setCfg({ proxyUrl: url.value.trim() }); toast('保存しました', 'ok'); draw(); } }),
             btn(loggedIn(c) ? '本人確認をやり直す' : '本人確認（ログイン）', { cls: 'sm', id: 'ai-login', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openLogin()) draw(); } }),
-            btn('この端末を登録（初回）', { cls: 'sm', id: 'ai-register', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openRegister()) draw(); } }),
+            btn('この端末を登録（初回）', { cls: 'sm', id: 'ai-device-register', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openRegister()) draw(); } }),
             btn('接続・利用額を確認', { cls: 'sm', id: 'ai-test', onclick: async () => {
               setCfg({ proxyUrl: url.value.trim() });
               stEl.textContent = '確認中…';

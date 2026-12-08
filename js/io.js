@@ -11,8 +11,8 @@ const IO = (() => {
       const trip = misc(t.tripId), proj = misc(t.projId), isExp = t.kind === 'exp', miss = Calc.isMissing(t); // 円換算未確定は 0 ではなく空欄
       return {
         '種別': isExp ? '支出' : '収入', '日付': t.date, '支払先/支払元': t.payee || '', '内容': t.desc || '', 'カテゴリー': t.cat || '',
-        '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': miss ? '' : t.jpy, '円換算の状態': Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)], 'カード請求額': isExp ? (t.billed || '') : '',
-        '支払い方法': isExp ? (t.method || '') : '', '負担区分': isExp ? (BURDEN_LABEL[t.burden] || '') : '', '自己負担額': isExp ? (miss ? '' : Calc.selfOf(t)) : '',
+        '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': miss ? '' : t.jpy, '円換算の状態': Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)], 'カード請求額': isExp ? (t.billed || '') : '', '手数料': isExp ? (t.fee || '') : '', '返金額': isExp ? (t.refundJpy || '') : '', '実際の支払額': isExp ? (miss ? '' : Calc.eff(t)) : '',
+        '支払い方法': isExp ? (t.method || '') : '', '使ったカード': isExp && t.card ? Fin.cardLabel(Fin.cards(Store.st.settings).find(c => c.id === t.card)) : '', '負担区分': isExp ? (BURDEN_LABEL[t.burden] || '') : '', '自己負担額': isExp ? (miss ? '' : Calc.selfOf(t)) : '',
         '精算状況': isExp && Calc.isAdv(t) ? SETTLE_LABEL[(t.settle && t.settle.status) || 'unfiled'] : '', '精算日': (t.settle && t.settle.date) || '', '精算金額': isExp ? (Calc.settledAmt(t) || '') : '',
         '入金状況': isExp ? '' : (t.incType === 'inkind' ? '現物支援' : t.payStatus === 'paid' ? '入金済み' : '未入金'), '入金予定日': t.dueDate || '', '入金日': t.paidDate || '',
         '所得区分': isExp ? '' : (INC_CLS_LABEL[t.incCls] || ''), '大会・遠征': trip ? trip.name : '', 'プロジェクト': proj ? proj.name : '', '管理区分': t.scope ? t.scope : proj ? (proj.scope || '個人') : '個人',
@@ -51,7 +51,7 @@ const IO = (() => {
       '月別': m.map(r => ({ '月': r.ym, '収入': r.income, '支出(自己負担)': r.expense, '支払総額': r.paid, '収支': r.balance })),
       'カテゴリー別支出': Calc.byCategory(all, 'exp', String(year)).map(c => ({ 'カテゴリー': c.name, '支払額': c.total, '自己負担額': c.self, '件数': c.n })),
       'カテゴリー別収入': Calc.byCategory(all, 'inc', String(year)).map(c => ({ 'カテゴリー': c.name, '金額': c.total, '件数': c.n })),
-      '遠征別': Store.all('trip').map(tr => { const r = Calc.tripSummary(tr, all); return { '大会・合宿名': tr.name, '国': tr.country || '', '都市': tr.city || '', '開始日': tr.start || '', '終了日': tr.end || '', '総費用': r.total, '自己負担額': r.self, '会社負担額': r.company, '立替額': r.advance, '精算済み': r.settled, '未精算': r.unsettled }; }),
+      '遠征別': Store.all('trip').map(tr => { const r = Calc.tripSummary(tr, all); return { '大会・合宿名': tr.name, '国': tr.country || '', '都市': tr.city || '', '開始日': tr.start || '', '終了日': tr.end || '', '総費用': r.total, '自己負担額': r.self, '会社負担額': r.company, '立替額': r.advance, '精算済み': r.settled, '未精算': r.unsettled, '円換算未確定(件)': r.nMissing || 0 }; }),
       'プロジェクト別': Store.all('proj').map(p => { const r = Calc.projectSummary(p, all); return { 'プロジェクト': p.name, '種類': p.type || '', '管理区分': p.scope || '個人', '収入': r.income, '支出': r.expense, '収支': r.balance, '円換算未確定(件)': r.nMissing, '入金済み': r.received, '未入金': r.unpaid }; }),
     };
   }

@@ -71,6 +71,8 @@ const Fin = (() => {
   function last4(v) { const d = String(v == null ? '' : v).replace(/\D/g, ''); return d.length >= 4 ? d.slice(-4) : ''; }
   /* 登録カード（設定 cards: [{id, name, last4, method}]）。カード番号全体・セキュリティコードは保存しない */
   function cards(settings) { return ((settings && settings.cards) || []).filter(c => c && c.id && !c.del); }
+  /* 支払い方法の名前が登録カードの名前と同じなら、そのカード（1枚に決まるときだけ）。選び直しを減らすため */
+  function cardForMethod(settings, method) { if (!method) return null; const m = cards(settings).filter(c => c.name === method || c.method === method); return m.length === 1 ? m[0] : null; }
   function cardLabel(c) { return c ? c.name + (c.last4 ? '（下4桁 ' + c.last4 + '）' : '') : ''; }
   /* ChatGPT 等で読み取った明細（JSON）→ CSV と同じ形の行。 obj: {batch, card_last4, lines:[{date, post_date, payee, amount_jpy, foreign_amount, currency, fee_jpy, refund}]} */
   function parseAiStatement(obj) {
@@ -222,9 +224,13 @@ const Fin = (() => {
     return txs.filter(t => t && !t.del && t.kind === 'exp' && !(opt && opt.cardOf && opt.card && opt.cardOf(t) && opt.cardOf(t).id !== opt.card.id))
       .map(t => {
         const d = dayNum(line.date) - dayNum(t.date); if (!(d >= -3 && d <= 180)) return null;
-        const left = C().eff(t); if (!(left > 0) || amt > left + 1) return null;
-        const ps = payeeSim(line.payee, t.payee); if (ps < 0.5 && !(line.foreign && Math.abs((t.amount || 0) - line.foreign) < 0.01)) return null;
-        return { id: t.id, score: Math.round(ps * 50) + (Math.abs(left - amt) <= 1 ? 30 : 0) + (t.cardMatched ? 10 : 0), how: 'refund', full: Math.abs(left - amt) <= 1 };
+        // 外貨の金額が同じなら、円の確定請求額が未確定（暫定の円換算は手数料の分だけ少ない）でも全額の返金として扱う
+        const fxSame = !!(line.foreign && t.cur && t.cur !== 'JPY' && (!line.cur || line.cur === t.cur) && Math.abs((t.amount || 0) - line.foreign) < 0.01);
+        const left = C().eff(t); if (!(left > 0) && !fxSame) return null;
+        if (amt > left + 1 && !(fxSame && !(t.billed > 0))) return null;
+        const ps = payeeSim(line.payee, t.payee); if (ps < 0.5 && !fxSame) return null;
+        const full = Math.abs(left - amt) <= 1 || (fxSame && !(t.billed > 0));
+        return { id: t.id, score: Math.round(ps * 50) + (full ? 30 : 0) + (fxSame ? 20 : 0) + (t.cardMatched ? 10 : 0), how: 'refund', full };
       }).filter(Boolean).sort((a, b) => b.score - a.score);
   }
   /* 明細全体を照合する。全明細×全取引の組み合わせを点数の高い順に割り当て（1つの取引は1行だけ・1行は1つの取引だけ）、
@@ -287,25 +293,33 @@ const Fin = (() => {
      円の取引の金額は変更しない（差額は cardMatched.diff に記録し画面で知らせる） */
   function buildApply(results, sel, txById, opt) {
     const at = opt.at, updates = [], creates = [], fps = [], usedTx = new Set();
-    for (const r of results) {
+    // 返金は最後に処理する（同じ明細に元の利用と返金があるとき、確定請求額を反映した後の支出に返金を記録するため）
+    const isRf = r => String(sel.get(r.line.idx) || '').startsWith('refund:');
+    const byId = new Map();
+    for (const r of results.filter(x => !isRf(x)).concat(results.filter(isRf))) {
       const s = sel.get(r.line.idx); if (!s) continue;
       const l = r.line, lineRef = { date: l.date, payee: l.payee, amount: l.amount, foreign: l.foreign || undefined, cur: l.cur || undefined, row: l.row };
       if (typeof s === 'string' && s.startsWith('refund:')) { // 返金・取消: 元の支出に返金額を記録（元の金額・外貨金額は変えない）
-        const t = txById(s.slice(7)); if (!t || usedTx.has(t.id)) continue;
-        const before = {}; KEEP.forEach(k => { if (t[k] !== undefined) before[k] = t[k]; });
+        const id = s.slice(7), prev = byId.get(id);
+        // 同じ取り込みで元の利用を照合済みなら、その反映後の内容に返金を重ねる（1つの更新にまとめる）
+        if (prev && prev.refund) continue; // 1つの支出に返金の行は1つだけ
+        const t = prev ? prev.after : txById(id); if (!t || (!prev && usedTx.has(id))) continue;
+        const before = prev ? prev.before : {}; if (!prev) KEEP.forEach(k => { if (t[k] !== undefined) before[k] = t[k]; });
         const rf = { date: l.date, jpy: Math.abs(l.amount), at, imp: opt.impId, line: lineRef };
-        if (locked(t)) { updates.push({ id: t.id, before, after: Object.assign({}, t, { cardRefundPending: rf }), review: 'locked' }); fps.push(l.fp); usedTx.add(t.id); continue; }
+        if (locked(t)) { const u = { id: t.id, before, after: Object.assign({}, t, { cardRefundPending: rf }), review: 'locked', refund: true }; if (prev) Object.assign(prev, u); else updates.push(u); fps.push(l.fp); usedTx.add(t.id); byId.set(t.id, prev || u); continue; }
         const refunds = (t.refunds || []).concat([rf]);
-        updates.push({ id: t.id, before, after: Object.assign({}, t, { refunds, refundJpy: refunds.reduce((n, x) => n + x.jpy, 0) }), refund: true });
-        usedTx.add(t.id); fps.push(l.fp); continue;
+        const u = { id: t.id, before, after: Object.assign({}, t, { refunds, refundJpy: refunds.reduce((n, x) => n + x.jpy, 0) }), refund: true };
+        if (prev) { prev.after = u.after; prev.refund = true; } else updates.push(u);
+        usedTx.add(t.id); byId.set(t.id, prev || u); fps.push(l.fp); continue;
       }
+      if (s === 'skip') { fps.push(l.fp); continue; } // 対象外（個人の利用など）: 取引は作らず、処理済みとして覚えるだけ
       if (s === 'new') {
         if (l.amount < 0) continue; // 返金だけの行から支出は作らない
         const fx = l.foreign > 0 && l.cur && l.cur !== 'JPY';
         creates.push({ id: opt.newId(creates.length), kind: 'exp', date: l.date, payee: l.payee, desc: '', amount: fx ? l.foreign : l.amount, cur: fx ? l.cur : 'JPY',
           rate: fx ? Math.round(l.amount / l.foreign * 10000) / 10000 : 1, jpy: l.amount, billed: fx ? l.amount : null, fxSource: fx ? { src: 'カード確定請求額', at } : undefined,
           cat: '', method: opt.method || 'クレジットカード', burden: 'self', tax: 'review', taxRatio: 100, memo: 'カード明細から登録', receiptIds: [], selfJpy: null, settle: null,
-          src: 'card-import', importId: opt.impId, cardMatched: { at, imp: opt.impId, line: lineRef, diff: 0, fp: l.fp }, card: (opt.card && opt.card.id) || undefined, fee: l.fee || undefined });
+          src: 'card-import', importId: opt.impId, cardMatched: { at, imp: opt.impId, line: lineRef, diff: 0, fp: l.fp }, card: (opt.card && opt.card.id) || undefined, fee: l.fee || undefined, tripId: (opt.tripFor && opt.tripFor(l.date)) || null });
         fps.push(l.fp); continue;
       }
       const t = txById(s); if (!t || usedTx.has(t.id)) continue; usedTx.add(t.id);
@@ -320,7 +334,8 @@ const Fin = (() => {
       after.cardMatched = Object.assign({ at, imp: opt.impId, line: lineRef, diff, fp: l.fp, before }, lock && fx && !(t.billed > 0) ? { pendingBilled: l.amount } : {});
       if (l.fee && setBilled) after.fee = l.fee;
       if (opt.card && opt.card.id && !t.card) after.card = opt.card.id;
-      updates.push(Object.assign({ id: t.id, before, after }, lock && (diff || (fx && !(t.billed > 0))) ? { review: 'locked' } : diff ? { review: 'diff' } : {}));
+      const u = Object.assign({ id: t.id, before, after }, lock && (diff || (fx && !(t.billed > 0))) ? { review: 'locked' } : diff ? { review: 'diff' } : {});
+      updates.push(u); byId.set(t.id, u);
       fps.push(l.fp);
     }
     return { updates, creates, fps };
@@ -548,7 +563,7 @@ const Fin = (() => {
   }
 
   return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, ratePool, refRate, rateCheck, RATE_HINT, buildApply, revert, mergeTwin, hash, normP,
-    last4, cards, cardLabel, parseAiStatement, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
+    last4, cards, cardForMethod, cardLabel, parseAiStatement, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
     FIELDS, FIELD_LABEL, BUILTIN_TEMPLATES, GROUP_BY, DATE_FORMATS, templates, activeColumns, renderRows, fmtDateBy, buildSettlement, eligibility,
     DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE };
 })();

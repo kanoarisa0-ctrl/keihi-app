@@ -115,7 +115,7 @@
 | `cardRefundPending` | object / 無し | 申請済みの支出への返金（未反映、v2.8.0） | 返金と同じ形。本人が「返金を反映」で `refunds` へ移す |
 | `twinOf` | object / 無し | 領収書をカード明細の支出へ紐付けた記録（v2.8.0） | `{at, src}` |
 | `burden` | string | 負担区分 | `'self'`（自己負担・既定）/ `'company'`（会社負担）/ `'adv_company'`（会社への立替）/ `'adv_other'`（その他団体への立替）/ `'other'`。`BURDENS` |
-| `billed` | number / null | カードの確定請求額（円、手数料込み） | 入力されると円換算の正として優先（`Calc.eff` = `max(0, (billed > 0 ? billed : jpy) − refundJpy)`）。円換算の状態は `Fin.jpyStatus`（jpy / confirmed / provisional / missing） |
+| `billed` | number / null | カードの確定請求額（円、手数料込み） | 入力されると円換算の正として優先（`Calc.eff` = `max(0, (billed > 0 ? billed : jpy) − refundJpy)`）。円換算の状態は `Fin.jpyStatus`（jpy / confirmed＝カード請求額で確定 / rate＝利用日のレートで確定（v2.10.0〜。現金など） / provisional＝暫定 / missing＝円換算未確定）。**missing（`Calc.isMissing`: 外貨で `billed` も `jpy` も無い）は 0円として集計しない**（v2.10.0） |
 | `selfJpy` | number / null | 自己負担額の手入力 | null なら自動計算（`Calc.selfOf`） |
 | `taxRatio` | number | 経費算入割合（%） | 0〜100、既定 100 |
 | `settle` | object / null | 精算状況（立替 `adv_*` のときだけ） | `{ status, batchId?, date?, amount? }`。`status`: `'unfiled'`/`'filed'`/`'checking'`/`'settled'`（`SETTLE`）。`date`・`amount` は settled 時（amount null＝支払額と同額）。`batchId` は misc `_t:'batch'` のID。立替でなければ null |
@@ -162,6 +162,7 @@
 | `ocrErr` | string / null | 端末内OCRの失敗理由（最大200字） | |
 | `ai` | object | AI読み取り結果 | `{ via, model, at, fields, notes, issues[], isReceipt, forFill?, filled?, check? }`（`js/ai.js` `applyItem`）。`ai.at` があれば再送しない。v2.5.0〜: `forFill`＝登録済みの取引に付いた状態で読み取った（空欄の補完が目的）、`filled`＝補完を確認した日時、`check`＝本人の確認後の値との一致 `{amount,date,payee,cur: true/false（比べられない項目は無し）, txCur, at}`（読み取り精度の表示用）。項目の追加のみで、旧版はこれらを無視する |
 | `aiErr` | string / null | AI読み取りの失敗理由（最大200字） | |
+| `keep` | string（日時）/ 無し | 「保管のみ」にした日時（v2.10.0〜）| 経費にしない画像。取引が無いときだけ有効で、表示状態は `'keep'`（保管のみ）。未処理の件数・AI読み取りの対象から外す。外すと項目ごと消える。旧版は無視する（未処理として表示されるだけ） |
 | `cloud` | object | 同期先の画像の場所 | `{ path:'<SupabaseユーザーID>/<encodeURIComponent(rcId)>', size, at }`。大きすぎて送れない場合 `{ path:null, skipped:'too_large', size, at }`（§9） |
 | `created` / `updated` / `del` / `_sync` | | 取引と同じ | |
 
@@ -190,7 +191,7 @@
 | `use` | チケット使用 | `uid('u')` | `supId, date, count, memo` | `js/views2.js` `openSupDetail` |
 | `batch` | 精算申請のまとまり | `uid('b')` | `title, target（'adv_company'/'adv_other'）, txIds[], filedDate, status（'filed'/'settled'）, settledDate?, amount?（精算額、null＝申請額どおり）` | `js/views1.js` `applyBatch`、`js/views3.js`（精算書作成時） |
 | `imp` | Excel/CSV 取り込みの記録 | `uid('m')` | `file, count, at, undone?` | `js/io.js` `commitImport`/`undoImport` |
-| `cardimp` | カード明細取り込みの記録 | `uid('m')` | `file, method, at, matched, created（**新規登録した件数＝数値**。§12 の注意参照）, changes:[{id, before}], fps[], undone?`（v2.8.0〜 `src`（file/chatgpt）・`card`・`lines:[{date,payee,amount,foreign,card4}]`（別形式の同じ明細の重複防止用）。新規件数は `nNew`） | `js/views3.js` `applyImport` |
+| `cardimp` | カード明細取り込みの記録 | `uid('m')` | `file, method, at, matched, created（**新規登録した件数＝数値**。§12 の注意参照）, changes:[{id, before}], fps[], undone?`（v2.8.0〜 `src`（file/chatgpt）・`card`・`lines:[{date,payee,amount,foreign,card4}]`（別形式の同じ明細の重複防止用）。新規件数は `nNew`。v2.10.0〜 `nSkip`＝「対象外（個人の利用など）」にした行の件数。対象外の行は `fps` に入れ、`settings.cardFps` にも記録して次の取り込みで出さない。取り込みの取り消しで戻る） | `js/views3.js` `applyImport` |
 | `conflict` | 同期の競合コピー（**この端末だけ**） | `syncconflict_<kind>_<id>_<乱数>` | `kind, rid, kept('local'/'remote'), local, remote, at` | `js/cloud.js` `saveConflict` |
 
 - すべて `created`/`updated`/`del`/`_sync`（conflict を除く）を持ちうる。プレビューのサンプルには `sample:true`。

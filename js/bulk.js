@@ -35,6 +35,7 @@ const BulkOps = (() => {
         const m = patch.method || t.method;
         if (!isCardMethod(m, ctx.cards)) { if (t.card) patch.card = undefined; }
         else if (v.card != null && v.card !== KEEP && (t.card || '') !== v.card) patch.card = v.card || undefined;
+        else if ((v.card == null || v.card === KEEP) && patch.method && ctx.cards) { const c = ctx.cards.filter(x => x.name === patch.method || x.method === patch.method); if (c.length === 1 && t.card !== c[0].id) patch.card = c[0].id; }
       } else if (op === 'assign') {
         if (v.tripId != null && v.tripId !== KEEP && (t.tripId || '') !== v.tripId) patch.tripId = v.tripId || null;
         if (v.projId != null && v.projId !== KEEP && (t.projId || '') !== v.projId) patch.projId = v.projId || null;
@@ -274,12 +275,19 @@ const Bulk = typeof window === 'undefined' ? null : (() => {
         }),
         api ? act('rcb-api', 'spark', 'AI（Claude）で読み取る', '未登録 ' + unreg.length + '枚', () => AI.readPendingWithConsent(unreg.map(rc => rc.id)), !unreg.length) : null,
         act('rcb-tx', 'list', '登録済みの取引をまとめて操作', txIds.length ? txIds.length + '件（カテゴリー・負担区分・遠征・為替レート・カード照合など）' : '登録済みの取引がありません', () => openActions(txIds, { onDone: opts.onDone }), !txIds.length),
+        // 領収書ではない画像（写真・メモなど）は「保管のみ」にして、未処理の件数・読み取りの対象から外す（画像は消さない）
+        unreg.some(rc => !rc.keep) ? act('rcb-keep', 'check', '経費にしない（保管のみ）', unreg.filter(rc => !rc.keep).length + '枚を「保管のみ」にします（画像は残ります）', () => setKeep(unreg.filter(rc => !rc.keep), true))
+          : act('rcb-unkeep', 'undo', '「保管のみ」をやめる', unreg.length + '枚を未処理に戻します', () => setKeep(unreg, false), !unreg.length),
         act('rcb-zip', 'down', '画像をZIPで保存', rcs.length + '枚', () => IO.receiptsZip(null, rcs.map(rc => rc.id))),
         act('rcb-trash', 'trash', '未登録の領収書を削除', unreg.length ? unreg.length + '枚をごみ箱へ（登録済みは削除しません）' : '未登録の領収書がありません', async () => {
           if (!(await confirmDlg('未登録の領収書 ' + unreg.length + '枚をごみ箱へ移動しますか？', { detail: 'ごみ箱から元に戻せます。登録済みの領収書は対象外です。', ok: '削除', danger: true }))) return;
           unreg.forEach(rc => Store.trash('rc', rc.id)); toast(unreg.length + '枚をごみ箱へ移動しました', 'ok'); if (opts.onDone) opts.onDone(); changed();
         }, !unreg.length)));
     const s = Sheet.open({ title: 'まとめて操作（領収書 ' + rcs.length + '枚）', body });
+  }
+  function setKeep(rcs, on) {
+    rcs.forEach(rc => { const cur = Store.st.rc.get(rc.id); if (cur && !cur.del && !cur.txId) Store.put('rc', Object.assign({}, cur, { keep: on ? nowIso() : undefined })); });
+    toast(rcs.length + '枚を' + (on ? '「保管のみ」にしました（領収書の一覧の「保管のみ」から戻せます）' : '未処理に戻しました'), 'ok'); changed();
   }
   /* カード明細との照合を、選んだ取引だけに絞って行う */
   function cardMatch(txs) {

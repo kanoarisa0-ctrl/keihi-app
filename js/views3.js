@@ -50,7 +50,7 @@ App.views.card = root => {
     cardsBox.append(section('カード（' + list.length + '枚）', null,
       h('p', { class: 'note', text: '名前と、必要なら下4桁だけを登録します。カード番号全体やセキュリティコードは保存しません。支払い方法の選択肢にも追加され、明細の照合で「どのカードの利用か」を見分けるのに使います。' }),
       list.length ? h('div', { class: 'tx-list', id: 'cc-list' }, list.map(c => h('div', { class: 'tx-row static', 'data-card': c.id },
-        h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: Fin.cardLabel(c) }), h('span', { class: 'tx-sub', text: '利用 ' + Store.txs().filter(t => t.card === c.id).length + '件' })),
+        h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee wrap', text: Fin.cardLabel(c) }), h('span', { class: 'tx-sub', text: '利用 ' + Store.txs().filter(t => t.card === c.id).length + '件' })),
         h('button', { type: 'button', class: 'btn sm danger-text', text: '削除', onclick: async () => {
           if (!(await confirmDlg('「' + c.name + '」を一覧から外しますか？', { detail: '登録済みの取引はそのまま残ります。', ok: '外す' }))) return;
           Store.saveSettings({ cards: (Store.st.settings.cards || []).map(x => x.id === c.id ? Object.assign({}, x, { del: nowIso() }) : x) }); drawCards(); drawImport();
@@ -84,7 +84,7 @@ App.views.card = root => {
     const body = h('div', { class: 'stack', id: 'cm-body', 'data-tab': tab });
     const txRow = (t, extra, actions) => h('div', { class: 'tx-row static', 'data-id': t.id },
       h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: fmtDate(t.date) + ' ' + (t.payee || '（支払先未入力）') }),
-        h('span', { class: 'tx-sub', text: (t.cur !== 'JPY' ? money(t.amount, t.cur) + (Calc.isMissing(t) ? '' : ' → ' + yen(Calc.eff(t))) : yen(Calc.eff(t))) + '（' + Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)] + '）' + (t.card && cardById(t.card) ? ' · ' + cardById(t.card).name : '') + (extra ? ' · ' + extra : '') })),
+        h('span', { class: 'tx-sub', text: (t.cur !== 'JPY' ? money(t.amount, t.cur) + (Calc.isMissing(t) ? '' : ' → ' + yen(Calc.eff(t))) : yen(Calc.eff(t))) + ' · ' + Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)] + (t.card && cardById(t.card) ? ' · ' + cardById(t.card).name : '') + (extra ? ' · ' + extra : '') })),
       actions || null);
     const lineRow = r => h('div', { class: 'tx-row static', 'data-line': r.line.idx }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: fmtDate(r.line.date) + ' ' + (r.line.payee || '（店名なし）') }), h('span', { class: 'tx-sub', text: yen(r.line.amount) + (r.line.foreign ? '（' + money(r.line.foreign, r.line.cur || '外貨') + '）' : '') })));
     const gotoImport = () => { const el = $('#ci-results'); if (el) el.scrollIntoView({ block: 'start' }); };
@@ -100,9 +100,9 @@ App.views.card = root => {
       if (o.cands.length) body.append(h('div', { class: 'tx-list' }, o.cands.map(lineRow)), btn('照合画面で確認する', { cls: 'sm', onclick: gotoImport }));
       else body.append(empty('照合候補はありません', 'カード明細を取り込むと、ここに並びます。'));
     } else if (tab === 'norc') {
-      body.append(h('p', { class: 'note', text: 'カード明細にしかない利用と、カード明細から登録して領収書がまだ無い支出です。明細だけの利用は、新規の支出としてまとめて登録できます（あとで領収書を撮影すると、自動でこの支出に紐付けます）。' }));
+      body.append(h('p', { class: 'note', text: 'カード明細にしかない利用と、カード明細から登録して領収書がまだ無い支出です。明細だけの利用は、新規の支出としてまとめて登録できます（あとで領収書を撮影すると、自動でこの支出に紐付けます）。個人の利用など登録しない行は、照合画面で「対象外」にすると次回から出なくなります。' }));
       if (o.noRcLines.length) body.append(h('h3', { class: 'sub', text: '明細だけにある利用 ' + o.noRcLines.length + '件' }), h('div', { class: 'tx-list' }, o.noRcLines.map(lineRow)),
-        btn('新規の支出としてまとめて登録（' + o.noRcLines.length + '件）', { cls: 'primary', id: 'cm-new-all', onclick: () => { o.noRcLines.forEach(r => CardUI.imp.sel.set(r.line.idx, 'new')); applyImport('new'); } }));
+        btn('新規の支出としてまとめて登録（' + o.noRcLines.length + '件）', { cls: 'sm', id: 'cm-new-all', onclick: () => { o.noRcLines.forEach(r => CardUI.imp.sel.set(r.line.idx, 'new')); applyImport('new'); } }));
       if (o.noRcTx.length) body.append(h('h3', { class: 'sub', text: '領収書が無い支出 ' + o.noRcTx.length + '件' }), h('div', { class: 'tx-list' }, o.noRcTx.slice(0, 100).map(t => txRow(t, '', h('button', { type: 'button', class: 'btn sm', text: '開く', onclick: () => openTxForm('exp', t) })))));
       if (!o.noRcLines.length && !o.noRcTx.length) body.append(empty('ありません', ''));
     } else if (tab === 'unbilled') {
@@ -290,7 +290,7 @@ App.views.card = root => {
     // 選んだ支出は、ほかの明細では選べないようにする（同じ領収書を複数の明細に紐付けない）
     const syncTaken = () => {
       const owner = new Map();
-      for (const [k, v] of st.sel) if (v && v !== 'new' && !String(v).startsWith('refund:')) owner.set(v, k);
+      for (const [k, v] of st.sel) if (v && v !== 'new' && v !== 'skip' && !String(v).startsWith('refund:')) owner.set(v, k);
       for (const el of res.querySelectorAll('input[data-tx]')) {
         const o = owner.get(el.dataset.tx), taken = o != null && String(o) !== el.dataset.line;
         el.disabled = taken; el.closest('.cm-row').classList.toggle('taken', taken);
@@ -325,19 +325,24 @@ App.views.card = root => {
         return h('div', { class: 'cm-line ci-card', 'data-line': r.line.idx }, lineHead(r.line),
           ...r.cands.slice(0, 5).map(c => radioRow(r, c, name, c.id, 'ci-c-')),
           r.hidden.length ? h('details', { class: 'cm-hidden' }, h('summary', { text: 'レートが合わない候補 ' + r.hidden.length + '件' }), ...r.hidden.slice(0, 5).map(c => radioRow(r, c, name, c.id, 'ci-c-'))) : null,
-          optRow(r, name, null, 'あとで決める'), optRow(r, name, 'new', '別の支出として登録'));
+          optRow(r, name, null, 'あとで決める'), optRow(r, name, 'new', '別の支出として登録'), optRow(r, name, 'skip', '対象外（個人の利用など・登録しない）', 'ci-skip-' + r.line.idx));
       }))));
     if (none.length) {
       const all = h('input', { type: 'checkbox', id: 'ci-new-all', checked: none.every(r => st.sel.get(r.line.idx) === 'new'), onchange: e => { none.forEach(r => st.sel.set(r.line.idx, e.target.checked ? 'new' : null)); save(); drawImport(); } });
       res.append(section('明細だけにある利用 ' + none.length + '件', h('label', { class: 'check sm' }, all, h('span', { text: 'すべて登録' })),
         h('p', { class: 'note', text: 'チェックすると「' + st.method + '」の支出として登録します（あとで撮影した領収書は自動で紐付けます）。' }),
-        h('div', { class: 'stack cm-list' }, none.map(r => h('div', { class: 'cm-line', 'data-line': r.line.idx }, h('label', { class: 'cm-row opt' }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-new-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: e => { st.sel.set(r.line.idx, e.target.checked ? 'new' : null); save(); } }),
-          lineHead(r.line)), r.hidden.length ? h('details', { class: 'cm-hidden' }, h('summary', { text: 'レートが合わない候補 ' + r.hidden.length + '件' }), colHead(), ...r.hidden.slice(0, 5).map(c => radioRow(r, c, 'ci-h-' + r.line.idx, c.id, 'ci-c-'))) : null)))));
+        h('div', { class: 'stack cm-list' }, none.map(r => h('div', { class: 'cm-line', 'data-line': r.line.idx }, h('label', { class: 'cm-row opt' }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-new-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: e => { st.sel.set(r.line.idx, e.target.checked ? 'new' : null); save(); drawImport(); } }),
+          lineHead(r.line)),
+          // 個人の利用など、経費として登録しない行。反映すると「処理済み」として覚え、次に同じ明細を取り込んでも出さない
+          h('button', { type: 'button', class: 'btn sm' + (st.sel.get(r.line.idx) === 'skip' ? ' on' : ''), id: 'ci-skip-' + r.line.idx, 'aria-pressed': String(st.sel.get(r.line.idx) === 'skip'), text: st.sel.get(r.line.idx) === 'skip' ? '対象外にする（選択中・押すと戻す）' : '対象外（個人の利用など）', onclick: () => { st.sel.set(r.line.idx, st.sel.get(r.line.idx) === 'skip' ? null : 'skip'); save(); drawImport(); } }), r.hidden.length ? h('details', { class: 'cm-hidden' }, h('summary', { text: 'レートが合わない候補 ' + r.hidden.length + '件' }), colHead(), ...r.hidden.slice(0, 5).map(c => radioRow(r, c, 'ci-h-' + r.line.idx, c.id, 'ci-c-'))) : null)))));
     }
     if (refund.length) res.append(section('返金・取消 ' + refund.length + '件', null, h('p', { class: 'note', text: '元の支出を選ぶと、返金額を実際の支払額から差し引きます（元の金額は変えません）。' }),
-      h('div', { class: 'stack cm-list' }, refund.map(r => h('div', { class: 'cm-line ci-card', 'data-line': r.line.idx }, lineHead(r.line),
+      h('div', { class: 'stack cm-list' }, refund.map(r => (
+        // 元の支出がはっきりしていれば（候補が1件、または金額が全額一致で次の候補より明らかに点数が高い）初期選択する。反映前の確認画面で件数を示す
+        r.cands.length && (r.cands.length === 1 || (r.cands[0].full && r.cands[0].score - r.cands[1].score >= 20)) && !st.sel.has(r.line.idx) && ![...st.sel.values()].includes('refund:' + r.cands[0].id) && st.sel.set(r.line.idx, 'refund:' + r.cands[0].id),
+        h('div', { class: 'cm-line ci-card', 'data-line': r.line.idx }, lineHead(r.line),
         ...r.cands.slice(0, 4).map(c => { const t = tx(c.id); return t ? h('label', { class: 'cm-row' }, h('input', { type: 'radio', name: 'ci-r-' + r.line.idx, id: 'ci-r-' + r.line.idx + '-' + c.id, checked: st.sel.get(r.line.idx) === 'refund:' + c.id, onchange: () => choose(r.line.idx, 'refund:' + c.id) }), ...txRowCells(t, null, r).slice(0, 3), h('span', { class: 'cm-rate', text: c.full ? '全額' : '一部' })) : null; }),
-        optRow(r, 'ci-r-' + r.line.idx, null, r.cands.length ? '反映しない' : '元の支出が見つかりません（反映しない）'))))));
+        optRow(r, 'ci-r-' + r.line.idx, null, r.cands.length ? '反映しない' : '元の支出が見つかりません（反映しない）')))))));
     const dups = done.filter(r => r.dupOf);
     if (dups.length) res.append(h('p', { class: 'note', id: 'ci-dups', text: '別の形式（CSV・ChatGPT など）で取り込み済みの同じ利用 ' + dups.length + '件は対象外にしました。' }));
     syncTaken();
@@ -363,7 +368,7 @@ App.views.card = root => {
       st.results.forEach((r, i) => { const f = full[i]; if (r.status === 'none' && f && (f.status !== 'none' || f.cands.length)) r.status = 'outside'; });
     }
     // 保存してあった選択のうち、もう使えないもの（照合済みになった取引など）は外す
-    for (const [k, v] of [...st.sel]) { const r = st.results.find(x => x.line.idx === k); if (!r || r.status === 'done' || (v && v !== 'new' && !String(v).startsWith('refund:') && !r.cands.some(c => c.id === v))) st.sel.delete(k); }
+    for (const [k, v] of [...st.sel]) { const r = st.results.find(x => x.line.idx === k); if (!r || r.status === 'done' || (v && v !== 'new' && v !== 'skip' && !String(v).startsWith('refund:') && !r.cands.some(c => c.id === v))) st.sel.delete(k); }
   }
   async function applyImport(only) {
     const st = CardUI.imp; if (!st) return;
@@ -373,11 +378,13 @@ App.views.card = root => {
     if (only === 'new') { st.sel = new Map([...st.sel].filter(([, v]) => v === 'new')); }
     const chosen = st.results.filter(r => st.sel.get(r.line.idx) && r.status !== 'done');
     if (!chosen.length) { toast('反映する行がありません', 'err'); return; }
-    const nNew = chosen.filter(r => st.sel.get(r.line.idx) === 'new').length, nRef = chosen.filter(r => String(st.sel.get(r.line.idx)).startsWith('refund:')).length;
-    if (!(await confirmDlg(chosen.length + '件を反映しますか？', { detail: '照合 ' + (chosen.length - nNew - nRef) + '件・新規登録 ' + nNew + '件' + (nRef ? '・返金 ' + nRef + '件' : '') + '。あとから「取り消す」で元に戻せます。', ok: '反映する' }))) return;
+    const nNew = chosen.filter(r => st.sel.get(r.line.idx) === 'new').length, nSkip = chosen.filter(r => st.sel.get(r.line.idx) === 'skip').length, nRef = chosen.filter(r => String(st.sel.get(r.line.idx)).startsWith('refund:')).length;
+    if (!(await confirmDlg(chosen.length + '件を反映しますか？', { detail: '照合 ' + (chosen.length - nNew - nRef - nSkip) + '件・新規登録 ' + nNew + '件' + (nRef ? '・返金 ' + nRef + '件' : '') + (nSkip ? '・対象外 ' + nSkip + '件（登録しない）' : '') + '。あとから「取り消す」で元に戻せます。', ok: '反映する' }))) return;
     const impId = uid('m'), at = nowIso();
     const card = cardById(st.card);
-    const plan = Fin.buildApply(st.results.filter(r => r.status !== 'done'), st.sel, id => Store.st.tx.get(id), { at, impId, method: st.method, card, newId: i => uid('t') + 'c' + i });
+    const plan = Fin.buildApply(st.results.filter(r => r.status !== 'done'), st.sel, id => Store.st.tx.get(id), { at, impId, method: st.method, card, newId: i => uid('t') + 'c' + i,
+      // 手入力と同じく、利用日に開催中の遠征を自動で設定する（負担区分は推測しない）
+      tripFor: d => { const tr = typeof tripActiveOn === 'function' ? tripActiveOn(Store.all('trip'), d) : null; return tr ? tr.id : null; } });
     const lineOf = new Map(st.results.map(r => [r.line.idx, r.line]));
     const alias = Object.assign({}, Store.st.settings.cardAlias || {});
     for (const u of plan.updates) {
@@ -393,7 +400,7 @@ App.views.card = root => {
     const usedFps = new Set(plan.fps);
     const appliedLines = [...lineOf.values()].filter(l => usedFps.has(l.fp)).map(l => ({ date: l.date, payee: l.payee, amount: l.amount, foreign: l.foreign || 0, card4: l.card4 || undefined }));
     const nReview = plan.updates.filter(u => u.review).length;
-    Store.put('misc', { id: impId, _t: 'cardimp', file: st.file, src: st.src || 'file', method: st.method, card: st.card || undefined, at, matched: plan.updates.length, nNew: plan.creates.length, changes: plan.updates.map(u => ({ id: u.id, before: u.before })), fps: plan.fps, lines: appliedLines });
+    Store.put('misc', { id: impId, _t: 'cardimp', file: st.file, src: st.src || 'file', method: st.method, card: st.card || undefined, at, matched: plan.updates.length, nNew: plan.creates.length, nSkip: nSkip || undefined, changes: plan.updates.map(u => ({ id: u.id, before: u.before })), fps: plan.fps, lines: appliedLines });
     // 決めなかった行は、取り込み途中として残す（あとで続きから照合できる）
     const rest = (st.lines || []).filter(l => !usedFps.has(l.fp));
     const restOpen = st.results.filter(r => !usedFps.has(r.line.fp) && r.status !== 'done').length;
@@ -454,7 +461,9 @@ App.views.card = root => {
       s.close();
       const meta = Object.assign({}, m, req ? { method: req.method || m.method, card: req.card || m.card } : {});
       // カードを選んでいなくても、明細の下4桁が登録したカードと一致すればそのカードの明細として扱う
-      if (!meta.card) { const l4 = (p.lines.find(l => l.card4) || {}).card4, c = l4 && Fin.cards(Store.st.settings).find(x => x.last4 === l4); if (c) Object.assign(meta, { card: c.id }, cardMethods().includes(c.name) ? { method: c.name } : {}); }
+      // 別のカードを選んでいても、明細の下4桁が別の登録カードと一致すればそちらに切り替える（選び直しの手間と、別カードとの誤照合を防ぐ）
+      { const l4 = (p.lines.find(l => l.card4) || {}).card4, all = Fin.cards(Store.st.settings), c = l4 && all.find(x => x.last4 === l4), cur = meta.card && all.find(x => x.id === meta.card);
+        if (c && (!cur || cur.id !== c.id)) { Object.assign(meta, { card: c.id }, cardMethods().includes(c.name) ? { method: c.name } : {}); if (cur) setTimeout(() => toast('明細の下4桁（' + l4 + '）から「' + c.name + '」の明細として取り込みました', 'warn'), 1600); } }
       startSession(p.lines, Object.assign({ file: 'ChatGPTの読み取り' + (obj.batch ? '（' + obj.batch + '）' : '') + ' ' + p.lines.length + '件', src: 'chatgpt' }, meta));
       toast(p.lines.length + '件の明細を取り込みました' + (p.bad.length ? '（' + p.bad.length + '行は日付・金額が読めず除外）' : ''), p.bad.length ? 'warn' : 'ok');
     };
@@ -476,7 +485,7 @@ App.views.card = root => {
     const imps = Store.all('cardimp').sort((a, b) => (b.at || '').localeCompare(a.at || ''));
     if (!imps.length) return;
     histBox.append(section('カード明細の取り込み履歴', null, h('div', { class: 'tx-list' }, imps.slice(0, 30).map(m => h('div', { class: 'tx-row static' },
-      h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: m.file + '（' + (m.method || '') + '）' }), h('span', { class: 'tx-sub', text: fmtDate(localDate(m.at)) + ' · 照合 ' + m.matched + '件・新規 ' + cardImpNew(m) + '件' + (m.undone ? ' · 取り消し済み' : '') })),
+      h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: m.file + '（' + (m.method || '') + '）' }), h('span', { class: 'tx-sub', text: fmtDate(localDate(m.at)) + ' · 照合 ' + m.matched + '件・新規 ' + cardImpNew(m) + '件' + (m.nSkip ? '・対象外 ' + m.nSkip + '件' : '') + (m.undone ? ' · 取り消し済み' : '') })),
       m.undone ? null : h('button', { type: 'button', class: 'btn sm danger-text', 'data-imp': m.id, text: '取り消す', onclick: () => undoCardImport(m) }))))));
   }
   async function undoCardImport(m) {
