@@ -379,6 +379,7 @@ App.views.settle = root => {
           h('div', { class: 'card-acts' },
             b.status === 'filed' ? btn('確認中にする', { cls: 'sm', onclick: () => applyBatch(b, { status: 'checking' }) }) : null,
             b.status !== 'settled' ? btn('精算済みにする', { cls: 'sm primary', onclick: () => openSettleDone(b) }) : null,
+            btn('まとめて操作', { cls: 'sm', id: 'batch-bulk-' + b.id, onclick: () => Bulk.openActions(txs.map(t => t.id), { onDone: refresh }) }),
             btn('Excel', { cls: 'sm', icon: 'down', onclick: () => IO.saveXlsx('精算_' + b.title + '.xlsx', { '精算明細': settleRows(txs) }) }),
             btn('CSV', { cls: 'sm', icon: 'down', onclick: () => IO.saveCsv('精算_' + b.title + '.csv', settleRows(txs)) }),
             btn('メール文面', { cls: 'sm', onclick: () => Assist.mail('settle', { batch: b, txs }) }),
@@ -387,7 +388,7 @@ App.views.settle = root => {
           h('details', {}, h('summary', { text: txs.length + '件の明細' }), h('div', { class: 'tx-list' }, txs.map(t => txRow(t))))));
       }
       const loose = list.filter(t => !inBatch.has(t.id));
-      if (loose.length) out.append(section('個別に変更した取引', null, h('div', { class: 'tx-list' }, loose.map(t => txRow(t)))));
+      if (loose.length) out.append(section('個別に変更した取引', btn('まとめて操作', { cls: 'sm', id: 'settle-loose-bulk', onclick: () => Bulk.openActions(loose.map(t => t.id), { onDone: refresh }) }), h('div', { class: 'tx-list' }, loose.map(t => txRow(t)))));
       if (!batches.length && !loose.length) out.append(empty(SETTLE_LABEL[f.tab] + 'の精算はありません'));
     }
     const open = mine.filter(t => Calc.unsettledOf(t));

@@ -87,11 +87,13 @@ App.views.card = root => {
         h('span', { class: 'tx-sub', text: (t.cur !== 'JPY' ? money(t.amount, t.cur) + (Calc.isMissing(t) ? '' : ' → ' + yen(Calc.eff(t))) : yen(Calc.eff(t))) + ' · ' + Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)] + (t.card && cardById(t.card) ? ' · ' + cardById(t.card).name : '') + (extra ? ' · ' + extra : '') })),
       actions || null);
     const lineRow = r => h('div', { class: 'tx-row static', 'data-line': r.line.idx }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: fmtDate(r.line.date) + ' ' + (r.line.payee || '（店名なし）') }), h('span', { class: 'tx-sub', text: yen(r.line.amount) + (r.line.foreign ? '（' + money(r.line.foreign, r.line.cur || '外貨') + '）' : '') })));
+    // 一覧の取引をまとめて操作（取引一覧と同じメニュー。カテゴリー・負担区分・カード・遠征・為替レート・ChatGPT など）
+    const bulkBtn = (txs, id) => txs.length ? h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn sm', id, text: 'この ' + txs.length + '件をまとめて操作', onclick: () => Bulk.openActions(txs.map(t => t.id), { onDone: refresh }) })) : null;
     const gotoImport = () => { const el = $('#ci-results'); if (el) el.scrollIntoView({ block: 'start' }); };
     if (tab === 'matched') {
       body.append(h('p', { class: 'note', text: 'カード明細と照合済みの支出です。外貨はカードの確定請求額（実際に支払った円）で集計・精算されます。' }));
       if (!o.matched.length) body.append(empty('照合済みの支出はまだありません', ''));
-      else body.append(h('div', { class: 'tx-list' }, o.matched.slice(0, 100).map(t => txRow(t, t.fxSource && t.fxSource.spread != null ? '実質レート ' + t.rate + '円（暫定比 ' + (t.fxSource.spread > 0 ? '+' : '') + t.fxSource.spread + '%）' : '',
+      else body.append(bulkBtn(o.matched, 'cm-bulk-matched'), h('div', { class: 'tx-list' }, o.matched.slice(0, 100).map(t => txRow(t, t.fxSource && t.fxSource.spread != null ? '実質レート ' + t.rate + '円（暫定比 ' + (t.fxSource.spread > 0 ? '+' : '') + t.fxSource.spread + '%）' : '',
         Fin.locked(t) || t.src === 'card-import' || !t.cardMatched.before ? null : h('button', { type: 'button', class: 'btn sm', 'data-unmatch': t.id, text: '照合を解除', onclick: () => unmatch(t.id) })))));
     } else if (tab === 'cands') {
       body.append(h('p', { class: 'note', text: '取り込んだ明細のうち、支出の候補が見つかった行です。確実な一致はまとめて確定でき、候補が複数ある行だけ下の照合画面で選びます。' }));
@@ -103,11 +105,11 @@ App.views.card = root => {
       body.append(h('p', { class: 'note', text: 'カード明細にしかない利用と、カード明細から登録して領収書がまだ無い支出です。明細だけの利用は、新規の支出としてまとめて登録できます（あとで領収書を撮影すると、自動でこの支出に紐付けます）。個人の利用など登録しない行は、照合画面で「対象外」にすると次回から出なくなります。' }));
       if (o.noRcLines.length) body.append(h('h3', { class: 'sub', text: '明細だけにある利用 ' + o.noRcLines.length + '件' }), h('div', { class: 'tx-list' }, o.noRcLines.map(lineRow)),
         btn('新規の支出としてまとめて登録（' + o.noRcLines.length + '件）', { cls: 'sm', id: 'cm-new-all', onclick: () => { o.noRcLines.forEach(r => CardUI.imp.sel.set(r.line.idx, 'new')); applyImport('new'); } }));
-      if (o.noRcTx.length) body.append(h('h3', { class: 'sub', text: '領収書が無い支出 ' + o.noRcTx.length + '件' }), h('div', { class: 'tx-list' }, o.noRcTx.slice(0, 100).map(t => txRow(t, '', h('button', { type: 'button', class: 'btn sm', text: '開く', onclick: () => openTxForm('exp', t) })))));
+      if (o.noRcTx.length) body.append(h('h3', { class: 'sub', text: '領収書が無い支出 ' + o.noRcTx.length + '件' }), bulkBtn(o.noRcTx, 'cm-bulk-norc'), h('div', { class: 'tx-list' }, o.noRcTx.slice(0, 100).map(t => txRow(t, '', h('button', { type: 'button', class: 'btn sm', text: '開く', onclick: () => openTxForm('exp', t) })))));
       if (!o.noRcLines.length && !o.noRcTx.length) body.append(empty('ありません', ''));
     } else if (tab === 'unbilled') {
       body.append(h('p', { class: 'note', text: '外貨でカード払いした支出のうち、カードの確定請求額がまだ分からないものです（暫定の円換算で集計中）。帰国後にカード明細を取り込むと自動で確定します。手で入力する場合は下の「確定請求額の一括入力」へ。' }));
-      body.append(o.unbilled.length ? h('div', { class: 'tx-list' }, o.unbilled.slice(0, 100).map(t => txRow(t))) : empty('未確定の支出はありません', ''));
+      body.append(o.unbilled.length ? bulkBtn(o.unbilled, 'cm-bulk-unbilled') : null, o.unbilled.length ? h('div', { class: 'tx-list' }, o.unbilled.slice(0, 100).map(t => txRow(t))) : empty('未確定の支出はありません', ''));
     } else {
       body.append(h('p', { class: 'note', text: '自動では処理しなかった行です。返金・取消、申請済み・精算済みの立替（提出した金額を勝手に変えないため）、円の金額が明細と違う支出など。内容を確かめてから反映してください。' }));
       if (o.reviewLines.length) body.append(h('div', { class: 'tx-list' }, o.reviewLines.map(r => lineRow(r))), btn('照合画面で確認する', { cls: 'sm', onclick: gotoImport }));

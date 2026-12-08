@@ -221,7 +221,7 @@ const closeSheets = page => page.evaluate(() => Sheet.closeAll());
     await page.evaluate(() => { CardUI.imp = null; localStorage.removeItem('kh_card_session'); });
   });
 
-  await step('B10. 経費精算・確定申告の一覧からも「まとめて操作」を開ける', async () => {
+  await step('B10. 経費精算（未申請・申請済み）・確定申告・カード請求額の照合状況の一覧からも「まとめて操作」を開ける', async () => {
     await page.goto(BASE + '#settle'); await page.waitForSelector('#pick-j1');
     await page.check('#pick-j1');
     await tap('#settle-bulk'); await page.waitForSelector('#bulk-act-sum');
@@ -231,6 +231,25 @@ const closeSheets = page => page.evaluate(() => Sheet.closeAll());
     await page.goto(BASE + '#tax'); await page.waitForSelector('#tax-bulk');
     await page.locator('.pick-row .chk').first().check();
     await tap('#tax-bulk'); await page.waitForSelector('#bulk-act-sum');
+    await closeSheets(page);
+    // v2.10.0: 申請済みの申請（まとめ）と、カード請求額画面の照合状況の一覧からも
+    await page.evaluate(() => {
+      const t = Store.st.tx.get('j1');
+      Store.put('misc', { id: 'bT', _t: 'batch', title: 'テスト申請', target: t.burden, txIds: ['j1'], filedDate: '2026-11-30', status: 'filed' });
+      Store.put('tx', Object.assign({}, t, { settle: { status: 'filed', batchId: 'bT' } }));
+      Store.put('tx', { id: 'ub1', kind: 'exp', date: '2026-11-20', payee: 'Unbilled Cafe', amount: 12, cur: 'EUR', rate: 160, jpy: 1920, method: 'クレジットカード', burden: 'self', cat: '食費', receiptIds: [], created: nowIso() });
+    });
+    await page.goto(BASE + '#settle'); await page.waitForSelector('#settle-target');
+    await page.evaluate(() => { V.settle.tab = 'filed'; V.settle.target = Store.st.tx.get('j1').burden; route(true); });
+    await page.waitForSelector('#batch-bulk-bT');
+    await tap('#batch-bulk-bT'); await page.waitForSelector('#bulk-act-sum');
+    assert.ok(/1件/.test(await page.textContent('#bulk-act-sum')));
+    await closeSheets(page);
+    await page.goto(BASE + '#card'); await page.waitForSelector('#cm-tab');
+    await page.evaluate(() => { CardUI.tab = 'unbilled'; route(true); });
+    await page.waitForSelector('#cm-bulk-unbilled');
+    await tap('#cm-bulk-unbilled'); await page.waitForSelector('#bulk-act-sum');
+    assert.ok(await page.$('#bulk-fx'), '為替レートの取得がメニューに無い');
     await closeSheets(page);
   });
 
