@@ -97,7 +97,7 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
     assert.ok(/登録済み・支払先などが空欄/.test(await page.textContent('#ai-picker')));
     await page.click('#ai-pick-gpt');
     await page.click('#dlg-ok'); // ChatGPT への送信の同意（初回のみ）
-    await page.waitForSelector('#gpt-send', { timeout: 20000 });
+    await page.waitForSelector('#gpt-run #gpt-prompt', { state: 'attached', timeout: 20000 });
     const batch = await page.evaluate(() => JSON.parse(localStorage.getItem('kh_ai_batches')).pop());
     assert.strictEqual(batch.items.length, 2);
     const ids = await page.evaluate(() => ({ linked: Store.txs()[0].receiptIds[0], free: AI.pending()[0].id }));
@@ -108,6 +108,7 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
     ] }) + '\n```';
     await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
     await page.fill('#gpt-answer', answer); await page.click('#gpt-import');
+    await page.waitForSelector('#gpt-review', { timeout: 10000 }); await page.click('#gpt-review');
     await page.waitForSelector('#ai-review', { timeout: 10000 });
     // 確認が必要な行（手入力と食い違いのある補完）だけ表示され、問題のない行は省略される
     assert.strictEqual(await page.locator('#ai-review .ai-row').count(), 1, '確認不要の行まで表示されている');

@@ -60,7 +60,7 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     await page.goto(BASE + '#home'); await page.goto(BASE + '#receipts');
     await page.waitForSelector('#ai-gpt-start:not([disabled])', { timeout: 10000 });
     await page.click('#ai-gpt-start');
-    await page.waitForSelector('#gpt-send', { timeout: 20000 });
+    await page.waitForSelector('#gpt-run #gpt-prompt', { state: 'attached', timeout: 20000 });
     const batch = await page.evaluate(() => JSON.parse(localStorage.getItem('kh_ai_batches')).pop());
     assert.strictEqual(batch.items.length, 2, 'バッチに2枚含まれていない');
     const prompt = await page.textContent('#gpt-prompt');
@@ -76,6 +76,10 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     ] }) + '\n```';
     await page.fill('#gpt-answer', answer);
     await page.click('#gpt-import');
+    // 一括読み取りの進行画面に戻り、読み取り完了2枚 → 「確認して登録」
+    await page.waitForSelector('#gpt-review', { timeout: 10000 });
+    assert.strictEqual(await page.textContent('#gpt-prog [data-k=read] b'), '2');
+    await page.click('#gpt-review');
     await page.waitForSelector('#ai-review .ai-row', { timeout: 10000 });
     // 初期表示は確認が必要な行だけ（日付が読めなかった2件目）。全件を表示して確認する
     assert.strictEqual(await page.locator('#ai-review .ai-row').count(), 1, '確認が必要な行だけの表示になっていない');

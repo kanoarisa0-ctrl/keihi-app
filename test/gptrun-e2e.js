@@ -1,0 +1,207 @@
+/* ChatGPT 一括読み取り（枚数の上限なし・小分けにして順番に送る）の E2E。実ブラウザ（Chromium）で実際の画面を操作する。
+   共有メニュー（navigator.share）は実機の iPhone でしか本物を呼べないため、呼ばれた内容を記録する代役に置き換える。
+   G1. 12枚を全選択 → 3枚ずつ4回に自動で分ける。進捗（全体・送信待ち・回答待ち・読み取り完了・登録済み・残り）が正しい
+   G2. 回答に無かった番号は送信待ちに戻り、次のバッチで送り直される
+   G3. アプリを閉じて開き直しても、同じバッチ（同じ番号）から続きを再開できる
+   G4. 共有先に ChatGPT が出なかった → 枚数を減らして分け直す。分け直す前のバッチの回答は取り込まない。共有の記録で原因（枚数/容量）を判定
+   G5. 1回の枚数を変えると、まだ共有していないバッチを分け直す
+   G6. 最後まで送って一括登録 → 12件がそれぞれ1件ずつ登録され（重複・漏れなし）、一括読み取りが終わる。同じ回答の二重取り込みは拒否
+   G7. 取り込み前のバッチは件数に関係なく保存され続ける（古い取り込み済みだけを整理）
+   実行: node test/gptrun-e2e.js */
+const { chromium } = require('playwright');
+const { spawn } = require('child_process');
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const OUT = path.join(__dirname, 'out-real');
+const PORT = +process.env.GPTRUN_E2E_PORT || 8794, PREFIX = '/keihi-app', BASE = `http://localhost:${PORT}${PREFIX}/`;
+const results = [];
+let serverProc;
+function startServer() {
+  return new Promise(resolve => {
+    serverProc = spawn(process.execPath, [path.join(__dirname, 'real-server.js'), String(PORT), PREFIX], { stdio: 'pipe' });
+    serverProc.stdout.on('data', d => { if (/static server/.test(String(d))) resolve(); });
+    setTimeout(resolve, 1500);
+  });
+}
+async function step(name, f) {
+  try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
+  catch (e) { results.push(['FAIL', name, e.message]); console.log('FAIL', name, '\n    ', String(e.stack).split('\n').slice(0, 12).join('\n     ')); }
+}
+async function makePng(ctx, text, file) {
+  const p = await ctx.newPage();
+  await p.setViewportSize({ width: 360, height: 240 });
+  await p.setContent('<body style="font:24px sans-serif;padding:20px;background:#fff">' + text + '</body>');
+  const f = path.join(OUT, file);
+  await p.screenshot({ path: f }); await p.close();
+  return f;
+}
+const answerFor = (b, skip) => JSON.stringify({ batch: b.id, receipts: b.items.filter(x => !(skip || []).includes(x.label)).map(x => ({
+  label: x.label, is_receipt: true, date: '2026-12-01', date_certain: true, time: null, total: 100 + Number(x.rcId.replace(/\D/g, '').slice(-3)), currency: 'JPY', tax: null, tax_rate: null,
+  payee: 'Shop ' + x.rcId.slice(-4), payment_method: 'cash', category: '交通費', description: null, receipt_number: null, invoice_reg_no: null, notes: null })) });
+const prog = page => page.$$eval('#gpt-prog [data-k]', els => Object.fromEntries(els.map(e => [e.dataset.k, Number(e.querySelector('b').textContent)])));
+const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r && AI.runState(r).cur; });
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  await startServer();
+  const dir = path.join(OUT, 'profile-gptrun');
+  fs.rmSync(dir, { recursive: true, force: true });
+  const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  // 共有メニューの代役: 共有された枚数・指示文の有無を記録し、__shareMode='abort' のときは「キャンセル」と同じ AbortError を返す
+  await ctx.addInitScript(() => {
+    window.__shared = [];
+    navigator.canShare = () => true;
+    navigator.share = async d => { if (window.__shareMode === 'abort') throw new DOMException('Share canceled', 'AbortError'); window.__shared.push({ n: d.files.length, text: !!d.text, bytes: d.files.reduce((s, f) => s + f.size, 0) }); };
+  });
+  const page = await ctx.newPage();
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  await page.goto(BASE, { waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+  await page.evaluate(() => AI.setCfg({ mode: 'chatgpt' }));
+  const files = [];
+  for (let i = 1; i <= 12; i++) files.push(await makePng(ctx, 'RECEIPT No.' + i + ' TOTAL ' + (i * 100) + ' JPY', 'gptrun_' + i + '.png'));
+  await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-file');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-file')]);
+  await chooser.setFiles(files);
+  await page.waitForFunction(() => Store.rcs().length === 12, null, { timeout: 30000 });
+  const allIds = await page.evaluate(() => AI.pending().map(r => r.id));
+  const waitReady = () => page.waitForSelector('#gpt-run #gpt-prompt', { state: 'attached', timeout: 20000 });
+
+  await step('G1. 12枚を全選択 → 10枚で止めず、3枚ずつ4回に分けて送る。進捗の6項目が正しい', async () => {
+    assert.strictEqual(allIds.length, 12);
+    await page.goto(BASE + '#home'); await page.goto(BASE + '#receipts');
+    await page.waitForSelector('#ai-pick'); await page.click('#ai-pick');
+    await page.waitForSelector('#ai-picker');
+    await page.click('#ai-pick-none'); await page.click('#ai-pick-all');
+    assert.strictEqual(await page.locator('#ai-picker .ai-pick-chk:checked').count(), 12, '全選択で12枚選ばれない');
+    assert.ok(/12枚・3枚ずつ4回/.test(await page.textContent('#ai-pick-gpt')), 'ボタンの表示: ' + await page.textContent('#ai-pick-gpt'));
+    await page.click('#ai-pick-gpt');
+    await page.click('#dlg-ok'); // 送信の同意（初回のみ）
+    await waitReady();
+    const b = await curBatch(page);
+    assert.deepStrictEqual(b.items.map(x => x.label), ['R1', 'R2', 'R3']);
+    assert.deepStrictEqual(b.items.map(x => x.rcId), allIds.slice(0, 3), '撮影順に送っていない');
+    assert.deepStrictEqual(await prog(page), { total: 12, queued: 12, waiting: 0, read: 0, registered: 0, remaining: 12 });
+    assert.ok(/[KM]B/.test(await page.textContent('#gpt-batch-info')), '容量の表示がない');
+    await page.click('#gpt-share');
+    await page.waitForFunction(() => window.__shared.length === 1);
+    const sh = await page.evaluate(() => window.__shared[0]);
+    assert.ok(sh.n === 3 && sh.text, '共有内容が違う: ' + JSON.stringify(sh));
+    await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=waiting] b').textContent === '3');
+    assert.deepStrictEqual(await prog(page), { total: 12, queued: 9, waiting: 3, read: 0, registered: 0, remaining: 12 });
+    await page.screenshot({ path: path.join(OUT, 'gptrun-sheet.png') });
+  });
+
+  let firstBatch;
+  await step('G2. 回答に無かった番号（R3）は送信待ちに戻り、次のバッチの先頭で送り直される', async () => {
+    firstBatch = await curBatch(page);
+    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
+    await page.fill('#gpt-answer', answerFor(firstBatch, ['R3'])); await page.click('#gpt-import');
+    await waitReady();
+    await page.waitForFunction(id => { const r = AI.getRun(); const c = r && AI.runState(r).cur; return c && c.id !== id; }, firstBatch.id);
+    const b = await curBatch(page);
+    assert.deepStrictEqual(b.items.map(x => x.rcId), [allIds[2], allIds[3], allIds[4]], '結果のなかった領収書が送り直されない');
+    assert.deepStrictEqual(await prog(page), { total: 12, queued: 10, waiting: 0, read: 2, registered: 0, remaining: 12 });
+    assert.ok(await page.locator('#gpt-review').count(), '確認して登録のボタンがない');
+  });
+
+  await step('G3. アプリを閉じて開き直しても、同じバッチ・同じ番号から続きを再開できる', async () => {
+    const before = await curBatch(page);
+    await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+    await page.waitForSelector('#ai-banner-run', { timeout: 10000 });
+    assert.ok(/残り 12枚/.test(await page.textContent('#ai-banner-run')), 'バナー: ' + await page.textContent('#ai-banner-run'));
+    await page.click('#ai-run-continue');
+    await waitReady();
+    const after = await curBatch(page);
+    assert.deepStrictEqual(after, before, '再開後にバッチが変わった');
+    assert.ok((await page.textContent('#gpt-prompt')).includes(before.id), '指示文のバッチIDが違う');
+    assert.deepStrictEqual(await prog(page), { total: 12, queued: 10, waiting: 0, read: 2, registered: 0, remaining: 12 });
+  });
+
+  await step('G4. 共有先に ChatGPT が出なかった → 枚数を減らして分け直す（3→2枚）。分け直す前のバッチの回答は取り込まない。記録から原因を判定', async () => {
+    const old = await curBatch(page);
+    await page.evaluate(() => { window.__shareMode = 'abort'; });
+    await page.click('#gpt-share');
+    await page.waitForSelector('#gpt-trouble');
+    await page.click('#gpt-trouble-fewer');
+    await page.evaluate(() => { window.__shareMode = ''; });
+    await waitReady();
+    await page.waitForFunction(id => { const r = AI.getRun(); const c = r && AI.runState(r).cur; return c && c.id !== id; }, old.id);
+    const b = await curBatch(page);
+    assert.deepStrictEqual(b.items.map(x => x.rcId), old.items.map(x => x.rcId).slice(0, 2), '2枚に分け直されていない');
+    assert.strictEqual(await page.evaluate(() => AI.cfg().gptChunk), 2);
+    assert.ok(/on/.test(await page.getAttribute('#gpt-chunk [data-v="2"]', 'class')), '枚数の選択表示が2枚になっていない');
+    const rej = await page.evaluate(a => AI.importChatgpt(a), answerFor(old));
+    assert.ok(!rej.ok && /分け直した/.test(rej.error), '分け直す前のバッチの回答が取り込まれた: ' + JSON.stringify(rej));
+    const log = await page.evaluate(() => AI.shareLog());
+    assert.ok(log.some(e => e.result === 'cancel' && e.reason === 'not-listed' && e.n === 3 && e.bytes > 0), '共有の記録がない: ' + JSON.stringify(log));
+    // 2枚なら共有できた → 原因判定の材料になる
+    const n0 = await page.evaluate(() => window.__shared.length); // 開き直し（G3）で記録は0から
+    await page.click('#gpt-share');
+    await page.waitForFunction(n => window.__shared.length === n + 1 && window.__shared[n].n === 2, n0);
+    // 判定ロジック（枚数か容量か）
+    const d = await page.evaluate(() => [
+      AI.shareDiag([{ result: 'ok', n: 3, bytes: 3e6, text: true }, { result: 'cancel', reason: 'not-listed', n: 10, bytes: 2e6, text: true }]).cause,
+      AI.shareDiag([{ result: 'ok', n: 5, bytes: 1e6, text: true }, { result: 'cancel', reason: 'not-listed', n: 5, bytes: 6e6, text: true }]).cause,
+      AI.shareDiag([{ result: 'ok', n: 5, bytes: 3e6, text: false }, { result: 'cancel', reason: 'not-listed', n: 5, bytes: 3e6, text: true }]).cause,
+      AI.shareDiag([]).cause]);
+    assert.deepStrictEqual(d, ['count', 'size', 'text', null]);
+    assert.ok(await page.locator('#gpt-share-log').count(), '共有の記録の表示がない');
+  });
+
+  await step('G5. 1回の枚数を5枚に変えると、まだ共有していない次のバッチは5枚で作られる', async () => {
+    const b = await curBatch(page);
+    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
+    await page.fill('#gpt-answer', answerFor(b)); await page.click('#gpt-import');
+    await waitReady();
+    await page.waitForFunction(id => { const r = AI.getRun(); const c = r && AI.runState(r).cur; return c && c.id !== id; }, b.id);
+    assert.strictEqual((await curBatch(page)).items.length, 2);
+    await page.click('#gpt-chunk [data-v="5"]');
+    await page.waitForFunction(() => { const r = AI.getRun(); const c = r && AI.runState(r).cur; return c && c.items.length === 5; });
+    await waitReady();
+    assert.deepStrictEqual(await prog(page), { total: 12, queued: 8, waiting: 0, read: 4, registered: 0, remaining: 12 });
+  });
+
+  await step('G6. 最後まで送って一括登録 → 12件が1件ずつ登録され（重複・漏れなし）、一括読み取りが終わる。二重取り込みは拒否', async () => {
+    for (let guard = 0; guard < 10; guard++) {
+      const b = await curBatch(page);
+      if (!b) break;
+      await page.click('#gpt-share');
+      await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
+      await page.fill('#gpt-answer', answerFor(b)); await page.click('#gpt-import');
+      await page.waitForSelector('#gpt-run');
+      await page.waitForFunction(id => { const r = AI.getRun(); const c = r && AI.runState(r).cur; return !c || c.id !== id; }, b.id);
+      await page.waitForFunction(() => { const r = AI.getRun(); const st = AI.runState(r); return !st.queued.length || document.querySelector('#gpt-run #gpt-prompt'); });
+    }
+    assert.deepStrictEqual(await prog(page), { total: 12, queued: 0, waiting: 0, read: 12, registered: 0, remaining: 12 });
+    await page.click('#gpt-review');
+    await page.waitForSelector('#ai-review');
+    await page.click('#ai-register');
+    await page.waitForSelector('#gpt-run-done', { timeout: 15000 });
+    const r = await page.evaluate(ids => ({ txs: Store.txs().length, linked: ids.map(id => Store.txs().filter(t => t.receiptIds.includes(id)).length), run: AI.getRun(), pending: AI.pending().length }), allIds);
+    assert.strictEqual(r.txs, 12);
+    assert.deepStrictEqual(r.linked, Array(12).fill(1), '重複または漏れ: ' + JSON.stringify(r.linked));
+    assert.strictEqual(r.run, null, '一括読み取りが終わっていない');
+    assert.strictEqual(r.pending, 0);
+    const again = await page.evaluate(a => AI.importChatgpt(a), answerFor(firstBatch));
+    assert.ok(!again.ok && /取り込み済み/.test(again.error), '二重取り込みが拒否されない');
+    assert.strictEqual(await page.evaluate(() => Store.txs().length), 12);
+    await page.evaluate(() => Sheet.closeAll());
+    assert.strictEqual(await page.locator('#ai-banner-run').count(), 0, '終了後もバナーが残っている');
+  });
+
+  await step('G7. 取り込み前のバッチは件数に関係なく残る（取り込み済みは直近50件まで）', async () => {
+    const kept = await page.evaluate(() => {
+      const list = [{ id: 'KOLD-OPEN', created: '2026-01-01T00:00:00Z', run: 'run_x', items: [], imported: false }];
+      for (let i = 0; i < 70; i++) list.push({ id: 'KDONE-' + i, created: '2026-01-02T00:00:00Z', items: [], imported: '2026-01-02T00:00:00Z' });
+      AI.saveBatches(list);
+      return JSON.parse(localStorage.getItem('kh_ai_batches')).map(b => b.id);
+    });
+    assert.ok(kept.includes('KOLD-OPEN'), '取り込み前の古いバッチが消えた');
+    assert.strictEqual(kept.length, 51);
+  });
+
+  assert.deepStrictEqual(errors, [], '画面エラー: ' + errors.join(' / '));
+  await ctx.close(); serverProc.kill();
+  const pass = results.filter(r => r[0] === 'PASS').length;
+  console.log('\n=== 結果（ChatGPT 一括読み取り） ===\n' + pass + '/' + results.length + ' PASS');
+  process.exit(pass === results.length ? 0 : 1);
+})().catch(e => { console.error('FATAL', e); if (serverProc) serverProc.kill(); process.exit(1); });

@@ -53,7 +53,7 @@ const HomeTodo = (() => {
     if (typeof AI !== 'undefined' && rc.todo) {
       const mode = AI.cfg().mode, pn = AI.pending().length;
       if (pn && mode === 'api') action = { label: 'AIで読み取る', fn: () => (AI.apiConfigured() ? AI.readPendingWithConsent() : toast('設定画面で中継サーバーのURLと送信への同意を設定してください', 'warn')) };
-      else if (pn && mode === 'chatgpt') action = { label: 'ChatGPTで読み取る', fn: () => AI.startChatgpt() };
+      else if (pn && mode === 'chatgpt') action = { label: 'ChatGPTで読み取る', fn: () => AI.startRun() };
     }
     add({ id: 'receipts', icon: 'receipt', label: '未処理の領収書', count: rc.todo, tone: 'warn', href: '#receipts?tab=todo',
       hint: action ? '撮影した領収書をまとめて読み取って登録できます' : '撮影した領収書を取引として登録しましょう', action });
