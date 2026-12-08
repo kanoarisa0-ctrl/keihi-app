@@ -68,13 +68,13 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     // 番号付きの画像（写し）が作れること（共有メニューが無い環境では保存ボタン）
     assert.ok(await page.locator('#gpt-download').count(), '画像の保存ボタンがない');
     await page.click('#gpt-goto-import');
-    await page.waitForSelector('#gpt-answer');
+    await page.waitForSelector('#gpt-answer', { state: 'attached' });
     // ChatGPT の回答（説明文・コードブロック付き）を貼り付けて取り込む
     const answer = '読み取り結果です。\n```json\n' + JSON.stringify({ batch: batch.id, receipts: [
       { label: 'R1', is_receipt: true, date: '2026-11-20', date_certain: true, total: 1980, currency: 'JPY', tax: 180, payee: '見本食堂', payment_method: 'cash', category: '食費', description: '昼食', receipt_number: null, invoice_reg_no: null, notes: null },
       { label: 'R2', is_receipt: true, date: null, date_certain: false, total: 25.5, currency: 'USD', tax: null, payee: 'Sample Taxi', payment_method: 'card', category: '交通費', description: 'タクシー', receipt_number: null, invoice_reg_no: null, notes: '日付が判読できません' },
     ] }) + '\n```';
-    await page.fill('#gpt-answer', answer);
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', answer);
     await page.click('#gpt-import');
     // 一括読み取りの進行画面に戻り、読み取り完了2枚 → 「確認して登録」
     await page.waitForSelector('#gpt-review', { timeout: 10000 });

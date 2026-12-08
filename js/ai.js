@@ -811,12 +811,10 @@ const AI = (() => {
   }
   /* prefill: カード請求額の画面に貼り付けられた領収書の回答を、そのまま取り込む */
   function openImport(prefill) {
-    const ta = h('textarea', { id: 'gpt-answer', class: 'inp', rows: 6, placeholder: 'ここに ChatGPT の回答を貼り付け' });
-    const err = h('p', { class: 'note warn-note', hidden: true, id: 'gpt-import-err' });
-    const run = text => {
+    const run = (text, showErr) => {
       const r = importChatgpt(text);
       if (r.kind === 'statement') { s.close(); routeStatement(text); return; }
-      if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
+      if (!r.ok) { showErr(r.error); return; }
       s.close();
       // 入力画面から送った領収書は、その画面に直接入力する（確認画面へ移動しない）
       const formRc = Receipts.formRc && Receipts.formRc();
@@ -829,19 +827,12 @@ const AI = (() => {
       toast(r.applied + '件の読み取り結果を取り込みました' + (r.missing.length ? '（' + r.missing.join(', ') + ' は結果なし）' : ''), r.missing.length ? 'warn' : 'ok');
       openReview(r.rcIds);
     };
-    const body = h('div', { class: 'stack' },
-      h('p', { text: 'ChatGPT の回答をコピーしてから押してください。' }),
-      btn('コピーした回答を取り込む', { cls: 'primary big', id: 'gpt-paste', icon: 'spark', onclick: async () => {
-        try { const t = await navigator.clipboard.readText(); if (t && t.trim()) return run(t); } catch (e) { /* 貼り付け欄を使う */ }
-        err.textContent = 'クリップボードを読めませんでした。下の欄に貼り付けて「取り込む」を押してください。'; err.hidden = false; ta.focus();
-      } }),
-      field('または、ここに貼り付け', ta), err);
-    const footer = h('div', { class: 'btn-row' },
-      btn('このバッチを破棄', { cls: 'sm', onclick: () => { const b = openBatch(); if (b) { saveBatches(batches().map(x => x.id === b.id ? Object.assign(x, { imported: true, discarded: true }) : x)); } s.close(); if (typeof drawBanner === 'function') drawBanner(); } }),
-      btn('取り込む', { cls: 'primary', id: 'gpt-import', onclick: () => run(ta.value) }));
-    const s = Sheet.open({ title: 'ChatGPTの回答を取り込む', body, footer });
-    if (typeof prefill === 'string' && prefill) { ta.value = prefill; run(prefill); } // ボタンから直接呼ばれたとき（引数がクリックのイベント）は貼り付けない
+    const o = answerSheet({ title: 'ChatGPTの回答を取り込む', taId: 'gpt-answer', errId: 'gpt-import-err', pasteId: 'gpt-paste', importId: 'gpt-import', run: (t, e) => run(t, e),
+      intro: 'ChatGPT の回答の「コピー」を押してから、下のボタンを押してください（領収書かカード明細かは自動で見分け、番号が一致する依頼に取り込みます）。' });
+    const s = o.sheet;
+    if (typeof prefill === 'string' && prefill) run(prefill, o.showErr); // ボタンから直接呼ばれたとき（引数がクリックのイベント）は貼り付けない
   }
+
 
   /* 回答テキスト → バッチを特定 → 番号で元の領収書に自動で対応づけて保存 */
   function importChatgpt(text) {

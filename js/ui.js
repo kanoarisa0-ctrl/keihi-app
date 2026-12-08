@@ -1,10 +1,89 @@
 /* ui.js — 共通UI部品 */
 'use strict';
-/* キーボード表示中に入力シートを見えている高さに合わせる（iPhone で保存ボタンがキーボードの裏に隠れないように） */
-if (typeof window !== 'undefined' && window.visualViewport) {
-  const vv = window.visualViewport, setVv = () => { document.documentElement.style.setProperty('--vvh', Math.round(vv.height) + 'px'); document.documentElement.style.setProperty('--vvt', Math.round(vv.offsetTop) + 'px'); };
-  vv.addEventListener('resize', setVv); vv.addEventListener('scroll', setVv); setVv();
-}
+/* ---- 表示領域・キーボード・モーダルの共通管理（v2.11.1）----
+   iPhone の Safari / ホーム画面のアプリでは、キーボードが出ると「見えている領域」（visualViewport）だけが縮み、
+   さらに入力欄を見せるために画面全体が上に送られる（offsetTop が増える）。position:fixed の要素は送られる前の位置に残るため、
+   従来はシートの上端（見出し）が画面外に出て、下に背後の画面が見えていた（2026-12-08 実機の報告）。
+   ここで見えている領域の位置と高さを CSS 変数（--vvt・--vvh）に入れ、シート・ダイアログ・通知をその中に置く。
+   - モーダルを開いている間は背後の画面を固定（body を position:fixed）し、操作できないようにする（inert）
+   - 入力欄にカーソルが入ったら、キーボードの上に見えるように入力シートの中だけをスクロールする
+   - キーボードを閉じたら元の配置に戻す（iOS が残す画面のずれを戻す） */
+const Viewport = (() => {
+  const W = typeof window !== 'undefined' ? window : null, root = W ? document.documentElement : null;
+  const vv = W && W.visualViewport;
+  let locks = 0, savedY = 0, base = 0;
+  const editable = el => !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !/^(checkbox|radio|button|submit|file|range|color)$/.test(el.type || '')) || (!!el && el.isContentEditable);
+  function update() {
+    if (!root) return;
+    const h = vv ? vv.height : W.innerHeight, top = vv ? Math.max(0, vv.offsetTop) : 0;
+    const layoutH = root.clientHeight || W.innerHeight;
+    if (!base || !editable(document.activeElement)) base = Math.max(layoutH, h);
+    root.style.setProperty('--vvh', Math.round(h) + 'px');
+    root.style.setProperty('--vvt', Math.round(top) + 'px');
+    // キーボード表示中: 入力欄にカーソルがあり、見えている高さが大きく減っている
+    const kb = editable(document.activeElement) && base - h > 120;
+    root.classList.toggle('kb-open', kb);
+  }
+  function lock() {
+    if (!W || locks++) return;
+    savedY = W.scrollY || W.pageYOffset || 0;
+    const b = document.body.style;
+    b.position = 'fixed'; b.top = -savedY + 'px'; b.left = '0'; b.right = '0'; b.width = '100%';
+    document.body.classList.add('sheet-open');
+  }
+  function unlock() {
+    if (!W || !locks || --locks) return;
+    const b = document.body.style;
+    b.position = ''; b.top = ''; b.left = ''; b.right = ''; b.width = '';
+    document.body.classList.remove('sheet-open');
+    W.scrollTo(0, savedY);
+  }
+  /* いちばん上のモーダルだけ操作できるようにする（下のシート・背後の画面は inert）。#app は通常の画面 */
+  function layers() {
+    if (!W) return;
+    const host = document.getElementById('sheets'), app = document.getElementById('app');
+    const list = host ? [...host.children].filter(x => x.classList.contains('sheet-wrap') || x.classList.contains('dlg-wrap')) : [];
+    list.forEach((x, i) => { const top = i === list.length - 1; x.inert = !top; if (top) x.removeAttribute('aria-hidden'); else x.setAttribute('aria-hidden', 'true'); });
+    if (app) { app.inert = list.length > 0; if (list.length) app.setAttribute('aria-hidden', 'true'); else app.removeAttribute('aria-hidden'); }
+  }
+  /* 入力欄がキーボード・固定フッターに隠れないよう、入っているスクロール領域だけを動かす */
+  function reveal(el) {
+    if (!el || !el.isConnected || !editable(el)) return;
+    const scroller = el.closest('.sheet-body, .dlg');
+    if (!scroller) return; // 通常の画面はブラウザに任せる
+    const sh = scroller.closest('.sheet');
+    const foot = sh && sh.querySelector('.sheet-foot'), head = sh && sh.querySelector('.sheet-head');
+    const r = el.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
+    const vTop = vv ? vv.offsetTop : 0, vBottom = vTop + (vv ? vv.height : W.innerHeight);
+    const top = Math.max(sr.top, head ? head.getBoundingClientRect().bottom : 0, vTop) + 8;
+    const bottom = Math.min(sr.bottom, foot ? foot.getBoundingClientRect().top : Infinity, vBottom) - 12;
+    const tall = r.height > bottom - top; // 長い入力欄は先頭を見せる
+    if (r.bottom > bottom && !tall) scroller.scrollTop += r.bottom - bottom;
+    else if (r.top < top || (tall && r.top > bottom - 40)) scroller.scrollTop -= top - r.top;
+  }
+  if (W) {
+    if (vv) { vv.addEventListener('resize', () => { update(); later(); }); vv.addEventListener('scroll', update); }
+    W.addEventListener('resize', update);
+    W.addEventListener('orientationchange', () => setTimeout(update, 300));
+    document.addEventListener('focusin', e => { update(); later(e.target); });
+    document.addEventListener('focusout', () => setTimeout(() => {
+      update();
+      // キーボードを閉じたら、iOS が残した画面のずれを戻す（モーダル表示中は背後が固定なので先頭へ）
+      if (!editable(document.activeElement) && locks && (W.scrollY || 0) !== 0) W.scrollTo(0, 0);
+    }, 120));
+    // 別のアプリから戻ったとき（キーボードが閉じた状態で戻ることがある）
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(update, 100); });
+    update();
+  }
+  let laterT = [];
+  function later(el) {
+    laterT.forEach(clearTimeout);
+    const t = el || document.activeElement;
+    // iOS はキーボードの表示が終わるまで何度か大きさが変わるため、少し遅らせて数回確認する
+    laterT = [60, 250, 500].map(ms => setTimeout(() => { update(); reveal(t); }, ms));
+  }
+  return { update, lock, unlock, layers, reveal, get locked() { return locks; } };
+})();
 /* 子要素に null・undefined・false を渡しても画面に "null" などと表示しない（条件付きの要素を append に直接渡す書き方が多いため、共通で防ぐ） */
 if (typeof Element !== 'undefined') for (const P of [Element.prototype, DocumentFragment.prototype]) for (const m of ['append', 'prepend', 'replaceChildren']) {
   const orig = P[m]; if (!orig || orig.__safe) continue;
@@ -63,8 +142,14 @@ const Sheet = {
         h('header', { class: 'sheet-head' }, h('h2', { text: title }), closeBtn),
         h('div', { class: 'sheet-body' }, body),
         footer ? h('footer', { class: 'sheet-foot' }, footer) : null));
-    const api = { el, close() { el.remove(); Sheet.stack = Sheet.stack.filter(s => s !== api); if (!Sheet.stack.length) document.body.classList.remove('sheet-open'); if (onClose) onClose(); } };
-    host.appendChild(el); Sheet.stack.push(api); document.body.classList.add('sheet-open');
+    let closed = false;
+    const api = { el, close() {
+      if (closed) return; closed = true;
+      // 閉じるシートの中の入力欄にカーソルがあれば外す（キーボードを閉じてから戻す）
+      if (el.contains(document.activeElement)) document.activeElement.blur();
+      el.remove(); Sheet.stack = Sheet.stack.filter(s => s !== api); Viewport.unlock(); Viewport.layers(); if (onClose) onClose();
+    } };
+    host.appendChild(el); Sheet.stack.push(api); Viewport.lock(); Viewport.layers();
     return api;
   },
   closeAll() { [...Sheet.stack].forEach(s => s.close()); },
@@ -74,15 +159,41 @@ function confirmDlg(message, opts) {
   opts = opts || {};
   return new Promise(res => {
     let done = false;
-    const fin = v => { if (done) return; done = true; el.remove(); res(v); };
+    const fin = v => { if (done) return; done = true; el.remove(); Viewport.unlock(); Viewport.layers(); res(v); };
     const el = h('div', { class: 'dlg-wrap' }, h('div', { class: 'sheet-bg', onclick: () => fin(false) }),
       h('div', { class: 'dlg', role: 'alertdialog', 'aria-modal': 'true' },
         h('p', { class: 'dlg-msg', text: message }), opts.detail ? h('p', { class: 'dlg-detail', text: opts.detail }) : null,
         h('div', { class: 'dlg-btns' },
           h('button', { class: 'btn', type: 'button', onclick: () => fin(false), text: opts.cancel || 'キャンセル' }),
           h('button', { class: 'btn ' + (opts.danger ? 'danger' : 'primary'), type: 'button', id: 'dlg-ok', onclick: () => fin(true), text: opts.ok || 'OK' }))));
-    $('#sheets').appendChild(el);
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); // 確認の間はキーボードを閉じる
+    $('#sheets').appendChild(el); Viewport.lock(); Viewport.layers();
+    setTimeout(() => { const ok = el.querySelector('#dlg-ok'); if (ok && el.isConnected) ok.focus({ preventScroll: true }); }, 30);
   });
+}
+
+/* ChatGPT の回答を取り込む画面（領収書・カード明細で共通）。
+   基本は「コピーした回答を取り込む」ボタンだけで完結し、キーボードを出さない。
+   手で貼り付ける欄は、クリップボードを読めないときの予備として折りたたんでおく（自動でカーソルを入れない＝キーボードを出さない） */
+function answerSheet(o) {
+  const ta = h('textarea', { id: o.taId, class: 'inp', rows: 6, placeholder: 'ここに ChatGPT の回答を貼り付け', autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const err = h('p', { class: 'note warn-note', hidden: true, id: o.errId });
+  const showErr = t => { err.textContent = t; err.hidden = false; };
+  const manual = h('details', { class: 'manual-paste', id: o.taId + '-box' }, h('summary', { text: '自動で取り込めないとき（手で貼り付ける）' }),
+    h('div', { class: 'stack' }, h('p', { class: 'note', text: '下の欄を長押しして「ペースト」→「取り込む」。' }), ta,
+      h('div', { class: 'btn-row' }, btn('取り込む', { cls: 'primary', id: o.importId, onclick: () => { if (!ta.value.trim()) { showErr('回答が貼り付けられていません。'); return; } ta.blur(); o.run(ta.value, showErr); } }))));
+  const body = h('div', { class: 'stack' },
+    h('p', { text: o.intro || 'ChatGPT の回答の「コピー」を押してから、下のボタンを押してください。' }),
+    btn('コピーした回答を取り込む', { cls: 'primary big', id: o.pasteId, icon: 'spark', onclick: async () => {
+      err.hidden = true;
+      let t = '';
+      try { t = await navigator.clipboard.readText(); } catch (e) { t = null; }
+      if (t && t.trim()) return o.run(t, showErr);
+      manual.open = true;
+      showErr(t === null ? 'クリップボードを読めませんでした（「ペースト」を許可しなかった、またはブラウザの制限）。もう一度押して「ペースト」を選ぶか、下の欄に貼り付けてください。' : 'クリップボードが空です。ChatGPT の回答の「コピー」を押してから、もう一度押してください。');
+    } }), err, manual);
+  const s = Sheet.open({ title: o.title, body, footer: o.footer || null });
+  return { sheet: s, ta, showErr };
 }
 
 /* パスワード入力ダイアログ。confirm:true なら確認入力欄も表示し、一致しないと進めない */

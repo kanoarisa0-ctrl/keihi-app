@@ -58,7 +58,7 @@
 [hidden]{display:none!important}
 html,body{height:100%}
 body{margin:0;background:var(--app);color:var(--ink);font-family:var(--font);font-size:16px;line-height:1.5;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
-body.sheet-open{overflow:hidden}
+body.sheet-open{overflow:hidden;overscroll-behavior:none}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0;padding:0;text-align:inherit}
 a{color:var(--accent);text-decoration:none}
@@ -232,7 +232,7 @@ body{line-break:strict;text-wrap:pretty}
 .ci-src-item:hover{background:var(--hover)}
 .ci-src-n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--ink);color:var(--surface);font-size:13px;font-weight:700}
 .ci-src-body{display:grid;gap:2px;min-width:0}.ci-src-body small{color:var(--ink2);font-size:12.5px;line-height:1.45}
-.paste-zone{min-height:52px;padding:12px 14px;border:1.5px dashed var(--line-2);border-radius:var(--r);background:var(--bg);color:var(--ink3);font-size:14px;outline:none;-webkit-user-select:text;user-select:text;overflow:hidden;max-height:96px}
+.paste-zone{min-height:52px;padding:12px 14px;border:1.5px dashed var(--line-2);border-radius:var(--r);background:var(--bg);color:var(--ink3);font-size:16px;outline:none;-webkit-user-select:text;user-select:text;overflow:hidden;max-height:96px}
 .paste-zone:empty::before{content:attr(data-placeholder);color:var(--ink3)}
 .paste-zone:focus,.paste-zone.hint{border-color:var(--accent);background:var(--accent-soft)}
 .ci-tray{display:grid;gap:10px}.ci-tray:empty{display:none}
@@ -265,8 +265,6 @@ body{line-break:strict;text-wrap:pretty}
 .pick-bar .btn.primary{flex:1 1 100%} .pick-row.picked .tx-row{background:var(--surface)}
 .cm-date,.cm-head .cm-date{white-space:nowrap}
 .rc-card-acts .link{min-height:40px;padding:8px 6px;display:inline-flex;align-items:center}
-/* キーボード表示中は、見えている高さに合わせて入力シートを縮める（保存ボタンがキーボードの裏に隠れないように） */
-.sheet-wrap{top:var(--vvt,0px);height:var(--vvh,100%);bottom:auto}
 .rc-card{position:relative} .rc-card .rc-chk{position:absolute;top:8px;left:8px;z-index:2;background:var(--bg);border-radius:4px} .rc-card.picked{outline:2px solid var(--ink);outline-offset:-2px}
 .pick-sum{flex:1;white-space:nowrap;font-weight:700;font-variant-numeric:tabular-nums;text-align:right}
 .row-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
@@ -341,18 +339,26 @@ input[type=radio],input[type=checkbox]{accent-color:var(--ink)}
 .chart-tip{position:absolute;top:0;right:0;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:.75rem;display:flex;flex-direction:column;box-shadow:var(--shadow);font-variant-numeric:tabular-nums}
 
 /* ---- シート・ダイアログ ---- */
-.sheet-wrap,.dlg-wrap{position:fixed;inset:0;z-index:50;display:flex;align-items:flex-end;justify-content:center}
+/* シート・ダイアログは「見えている領域」（visualViewport。--vvt・--vvh は js/ui.js の Viewport が更新）に置く。
+   キーボード表示中に画面が上に送られても、見出し・入力欄・ボタンがすべて見え、背後の画面は見えない（2026-12-08 実機の不具合） */
+.sheet-wrap,.dlg-wrap{position:fixed;left:0;right:0;top:var(--vvt,0px);height:var(--vvh,100vh);z-index:50;display:flex;align-items:flex-end;justify-content:center;overscroll-behavior:contain}
+@supports (height:100dvh){.sheet-wrap,.dlg-wrap{height:var(--vvh,100dvh)}}
 .dlg-wrap{z-index:70;align-items:center;padding:20px}
 .sheet-bg{position:absolute;inset:0;background:var(--scrim)}
-.sheet{position:relative;background:var(--bg);width:100%;height:100%;display:flex;flex-direction:column;animation:up .22s ease-out}
+.sheet{position:relative;background:var(--bg);width:100%;height:100%;max-height:100%;display:flex;flex-direction:column;animation:up .22s ease-out;min-height:0}
 @keyframes up{from{transform:translateY(24px);opacity:.6}to{transform:none;opacity:1}}
 @media (prefers-reduced-motion:reduce){.sheet{animation:none}.toast{transition:none}}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:calc(env(safe-area-inset-top,0px) + 8px) max(8px,env(safe-area-inset-right,0px)) 8px max(16px,env(safe-area-inset-left,0px));border-bottom:1px solid var(--line)}
 .sheet-head h2{font-size:1.125rem;min-width:0;overflow-wrap:anywhere}
-.sheet-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:16px max(16px,env(safe-area-inset-right,0px)) 24px max(16px,env(safe-area-inset-left,0px))}
+.sheet-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:16px max(16px,env(safe-area-inset-right,0px)) 24px max(16px,env(safe-area-inset-left,0px))}
 .sheet-foot{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px max(16px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 12px) max(16px,env(safe-area-inset-left,0px));border-top:1px solid var(--line);background:var(--bg)}
 .sheet-foot .btn.big{flex:1 1 150px}
-.dlg{position:relative;background:var(--bg);border-radius:16px;padding:20px;max-width:420px;width:100%;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
+.sheet-head,.sheet-foot{flex:none}
+/* キーボード表示中: ボタンの下のホームバーの余白は不要（キーボードが覆う）。下部のタブバーは隠す（キーボードの上に浮かないように） */
+html.kb-open .sheet-foot{padding-bottom:8px}
+html.kb-open #tabbar{display:none}
+html.kb-open #toasts{bottom:auto;top:calc(var(--vvt,0px) + env(safe-area-inset-top,0px) + 8px)}
+.dlg{position:relative;background:var(--bg);border-radius:16px;padding:20px;max-width:420px;width:100%;max-height:100%;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
 .dlg-msg{font-weight:700}.dlg-detail{font-size:.875rem;color:var(--ink2);overflow-wrap:anywhere}
 .dlg-btns{display:flex;gap:8px;justify-content:flex-end;margin-top:6px} .dlg-btns .btn{flex:1}
 .add-menu{display:flex;flex-direction:column;gap:10px}
@@ -362,14 +368,14 @@ input[type=radio],input[type=checkbox]{accent-color:var(--ink)}
 #toasts{position:fixed;left:0;right:0;bottom:calc(var(--tab-h) + env(safe-area-inset-bottom,0px) + 26px);z-index:90;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;padding:0 16px}
 .toast{background:var(--ink);color:var(--app);padding:10px 16px;border-radius:99px;font-size:.875rem;font-weight:600;box-shadow:var(--shadow);transition:opacity .3s;max-width:100%}
 .toast.err{background:var(--neg);color:var(--on-status)} .toast.ok{background:var(--pos);color:var(--on-status)} .toast.warn{background:var(--warn-bg);color:var(--warn)} .toast.out{opacity:0}
-.copy-box{display:flex;flex-direction:column;gap:6px;align-items:flex-start} .copy-ta{font-size:.875rem;line-height:1.6}
+.copy-box{display:flex;flex-direction:column;gap:6px;align-items:flex-start} .copy-ta{font-size:1rem;line-height:1.6}
 .list-ed{display:flex;flex-direction:column;gap:6px}
 .list-ed-row{display:flex;gap:6px;align-items:center} .list-ed-row select{width:auto;flex:none}
 
 /* ---- PC ---- */
 @media (min-width:900px){
   #app{display:grid;grid-template-columns:232px minmax(0,1fr)} #main{min-width:0}
-  #side{display:flex;flex-direction:column;gap:16px;position:sticky;top:0;height:100vh;padding:24px 14px;border-right:1px solid var(--line);overflow-y:auto;background:var(--app)}
+  #side{display:flex;flex-direction:column;gap:16px;position:sticky;top:0;height:100vh;height:100dvh;padding:24px 14px;border-right:1px solid var(--line);overflow-y:auto;background:var(--app)}
   .brand{display:flex;align-items:flex-end;gap:10px;padding:2px 10px 6px;color:var(--ink)}
   .brand .mark{width:44px;height:auto;flex:none}
   .brand-name{font-size:.6875rem;font-weight:600;letter-spacing:.24em;white-space:nowrap;line-height:1;padding-bottom:1px}
@@ -380,7 +386,7 @@ input[type=radio],input[type=checkbox]{accent-color:var(--ink)}
   #main{padding:8px 40px 56px;margin:0;max-width:1240px;width:100%}
   .only-wide{display:block} .only-narrow{display:none}
   .sheet-wrap{align-items:center;padding:24px}
-  .sheet{max-width:620px;height:auto;max-height:calc(100vh - 48px);border-radius:16px;box-shadow:var(--shadow)} .sheet.wide{max-width:860px}
+  .sheet{max-width:620px;height:auto;max-height:calc(var(--vvh,100vh) - 48px);border-radius:16px;box-shadow:var(--shadow)} .sheet.wide{max-width:860px}
   #toasts{bottom:24px}
   .pick-bar{bottom:16px}
   .hero-v{font-size:2.25rem}

@@ -77,8 +77,8 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
   await step('RT1. 領収書の取り込み画面に明細の JSON（S…）を貼る → カード請求額の画面で明細として取り込む。領収書バッチは回答待ちのまま', async () => {
     assert.strictEqual(await page.evaluate(t => AI.importChatgpt(t).kind, stmtText), 'statement');
     await page.evaluate(() => AI.openImport());
-    await page.waitForSelector('#gpt-answer');
-    await page.fill('#gpt-answer', stmtText);
+    await page.waitForSelector('#gpt-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', stmtText);
     await page.click('#gpt-import');
     await page.waitForSelector('#ci-results', { timeout: 10000 });
     assert.strictEqual(await page.evaluate(() => location.hash), '#card');
@@ -103,8 +103,8 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
   await step('RT3. カード請求額の画面に領収書の JSON（K…）を貼る → 番号が一致するバッチに紐付く（回答待ちが2つあっても）', async () => {
     await page.evaluate(() => { Sheet.closeAll(); CardUI.imp = null; CardSession.clear(); });
     await page.goto(BASE + '#card'); await ready();
-    await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer');
-    await page.fill('#ci-ai-answer', '```json\n' + rcAnswer(KB, ['R1', 'R2']) + '\n```');
+    await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', '```json\n' + rcAnswer(KB, ['R1', 'R2']) + '\n```');
     await page.click('#ci-ai-import');
     await page.waitForFunction(() => Store.st.rc.get('rcT3').ai && Store.st.rc.get('rcT4').ai, null, { timeout: 10000 });
     const r = await page.evaluate(() => ({ t1: !!Store.st.rc.get('rcT1').ai, t3: Store.st.rc.get('rcT3').ai.fields.payee, t4: Store.st.rc.get('rcT4').ai.fields.amount, imp: CardUI.imp }));
@@ -118,16 +118,16 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
 
   await step('RT4. 同じ回答をもう一度取り込む → 領収書は取り込み済みとして拒否、明細は反映済みの行が出ず取引も増えない', async () => {
     await page.evaluate(() => Sheet.closeAll());
-    await page.evaluate(() => AI.openImport()); await page.waitForSelector('#gpt-answer');
-    await page.fill('#gpt-answer', rcAnswer(KB, ['R1', 'R2']));
+    await page.evaluate(() => AI.openImport()); await page.waitForSelector('#gpt-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', rcAnswer(KB, ['R1', 'R2']));
     await page.click('#gpt-import');
     await page.waitForSelector('#gpt-import-err:not([hidden])');
     assert.ok(/取り込み済み/.test(await page.textContent('#gpt-import-err')));
     // 明細の再取り込み（カード請求額の画面から）
     await page.evaluate(() => Sheet.closeAll());
     await page.goto(BASE + '#card'); await ready();
-    await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer');
-    await page.fill('#ci-ai-answer', stmtText);
+    await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', stmtText);
     await page.click('#ci-ai-import'); await page.waitForSelector('#ci-results');
     const r = await page.evaluate(() => ({ open: CardUI.imp.results.filter(x => x.status !== 'done').length, n: Store.txs().length }));
     assert.deepStrictEqual(r, { open: 0, n: before.nTx });

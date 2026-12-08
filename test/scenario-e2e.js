@@ -230,8 +230,8 @@ const answerFor = (b, idxOf) => JSON.stringify({ batch: b.id, receipts: b.items.
     await page.goto(BASE + '#card'); await ready();
     await page.click('#ci-card [data-v="cdR"]');
     await page.click('#ci-json');
-    await page.waitForSelector('#ci-ai-answer');
-    await page.fill('#ci-ai-answer', '```json\n' + JSON.stringify(stmt) + '\n```');
+    await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', '```json\n' + JSON.stringify(stmt) + '\n```');
     await page.click('#ci-ai-import');
     await page.waitForSelector('#ci-results');
     assert.strictEqual(await page.evaluate(() => CardUI.imp.card), 'cdA', '明細の下4桁で Amex に切り替わらない');
@@ -259,8 +259,8 @@ const answerFor = (b, idxOf) => JSON.stringify({ batch: b.id, receipts: b.items.
     // 同じ明細をもう一度取り込む → 反映済み・対象外の行は出ず、取引は増えない
     await page.evaluate(() => { CardUI.imp = null; CardSession.save(null); });
     await page.goto(BASE + '#card'); await ready();
-    await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer');
-    await page.fill('#ci-ai-answer', JSON.stringify(stmt));
+    await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', JSON.stringify(stmt));
     await page.click('#ci-ai-import'); await page.waitForSelector('#ci-results');
     const again = await page.evaluate(() => { const rs = CardUI.imp.results; return { open: rs.filter(r => r.status !== 'done').map(r => r.line.payee), n: Store.txs().length }; });
     assert.ok(!again.open.some(p => /^PERSONAL SHOP [012]$/.test(p)), '対象外にした行がまた出た');

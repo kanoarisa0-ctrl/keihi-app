@@ -106,8 +106,8 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
       { label: lab(ids.free), is_receipt: true, date: '2026-11-28', date_certain: true, time: '19:05', total: 1280, currency: 'HKD', tax: null, tax_rate: null, payee: '翠華餐廳', payment_method: 'unknown', category: '食費', description: '夕食', receipt_number: null, invoice_reg_no: null, notes: null },
       { label: lab(ids.linked), is_receipt: true, date: '2026-11-27', date_certain: true, time: '12:10', total: 30, currency: 'EUR', tax: 2.73, tax_rate: 10, payee: 'Café de Flore', payment_method: 'card', category: '食費', description: '昼食', receipt_number: null, invoice_reg_no: null, notes: null },
     ] }) + '\n```';
-    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
-    await page.fill('#gpt-answer', answer); await page.click('#gpt-import');
+    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', answer); await page.click('#gpt-import');
     await page.waitForSelector('#gpt-review', { timeout: 10000 }); await page.click('#gpt-review');
     await page.waitForSelector('#ai-review', { timeout: 10000 });
     // 確認が必要な行（手入力と食い違いのある補完）だけ表示され、問題のない行は省略される
@@ -161,8 +161,8 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
     await page.waitForSelector('#gpt-send', { timeout: 20000 });
     const batch = await page.evaluate(() => JSON.parse(localStorage.getItem('kh_ai_batches')).pop());
     assert.strictEqual(batch.items.length, 1, '入力中の領収書1枚だけを送っていない');
-    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
-    await page.fill('#gpt-answer', JSON.stringify({ batch: batch.id, receipts: [{ label: 'R1', is_receipt: true, date: '2026-11-30', date_certain: true, time: null, total: 450, currency: 'TWD', tax: null, tax_rate: null, payee: '鼎泰豐', payment_method: 'cash', category: '交通費', description: null, receipt_number: null, invoice_reg_no: null, notes: null }] }));
+    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', JSON.stringify({ batch: batch.id, receipts: [{ label: 'R1', is_receipt: true, date: '2026-11-30', date_certain: true, time: null, total: 450, currency: 'TWD', tax: null, tax_rate: null, payee: '鼎泰豐', payment_method: 'cash', category: '交通費', description: null, receipt_number: null, invoice_reg_no: null, notes: null }] }));
     await page.click('#gpt-import');
     await page.waitForFunction(() => document.getElementById('f-payee') && document.getElementById('f-payee').value === '鼎泰豐', null, { timeout: 10000 });
     assert.strictEqual(await page.locator('#ai-review').count(), 0, '確認画面に移動した（入力画面に直接入れる）');

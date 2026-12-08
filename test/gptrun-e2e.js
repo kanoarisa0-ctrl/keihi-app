@@ -100,8 +100,8 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
   let firstBatch;
   await step('G2. 回答に無かった番号（R3）は送信待ちに戻り、次のバッチの先頭で送り直される', async () => {
     firstBatch = await curBatch(page);
-    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
-    await page.fill('#gpt-answer', answerFor(firstBatch, ['R3'])); await page.click('#gpt-import');
+    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', answerFor(firstBatch, ['R3'])); await page.click('#gpt-import');
     await waitReady();
     await page.waitForFunction(id => { const r = AI.getRun(); const c = r && AI.runState(r).cur; return c && c.id !== id; }, firstBatch.id);
     const b = await curBatch(page);
@@ -156,8 +156,8 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
 
   await step('G5. 1回の枚数を5枚に変えると、まだ共有していない次のバッチは5枚で作られる', async () => {
     const b = await curBatch(page);
-    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
-    await page.fill('#gpt-answer', answerFor(b)); await page.click('#gpt-import');
+    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', answerFor(b)); await page.click('#gpt-import');
     await waitReady();
     await page.waitForFunction(id => { const r = AI.getRun(); const c = r && AI.runState(r).cur; return c && c.id !== id; }, b.id);
     assert.strictEqual((await curBatch(page)).items.length, 2);

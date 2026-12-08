@@ -119,8 +119,8 @@ const STATEMENT = {
     await page.goto(BASE + '#card');
     await page.waitForSelector('#ci-json');
     await page.click('#ci-json');
-    await page.waitForSelector('#ci-ai-answer');
-    await page.fill('#ci-ai-answer', 'こちらが読み取り結果です。\n```json\n' + JSON.stringify(STATEMENT) + '\n```');
+    await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', 'こちらが読み取り結果です。\n```json\n' + JSON.stringify(STATEMENT) + '\n```');
     await page.click('#ci-ai-import');
     await page.waitForSelector('#ci-results');
     const stats = await page.$$eval('#ci-stats .stat-v', els => els.map(e => e.textContent));
@@ -273,8 +273,8 @@ const STATEMENT = {
     assert.ok(prompt.includes(req.id) && /card_statement/.test(prompt), '指示文に依頼IDと形式が無い');
     assert.ok(!/4111|セキュリティコード:/.test(prompt));
     await page.click('#ci-ai-goto');
-    await page.waitForSelector('#ci-ai-answer');
-    await page.fill('#ci-ai-answer', '読み取れませんでした');
+    await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', '読み取れませんでした');
     await page.click('#ci-ai-import');
     assert.ok(await page.isVisible('#ci-ai-err'), '読めない回答でエラー表示が出ない');
     await page.keyboard.press('Escape');

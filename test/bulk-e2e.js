@@ -172,8 +172,8 @@ const closeSheets = page => page.evaluate(() => Sheet.closeAll());
     const b = await page.evaluate(() => AI.runState(AI.getRun()).cur);
     const ans = { batch: b.id, receipts: b.items.map(x => ({ label: x.label, is_receipt: true, date: '2026-11-20', date_certain: true, time: null,
       total: x.rcId === 'rcH1' ? 55.5 : 42, currency: 'HKD', tax: null, tax_rate: null, payee: x.rcId === 'rcH1' ? 'Tim Ho Wan (Sham Shui Po)' : 'Tim Ho Wan', payment_method: 'credit_card', category: '食費', description: null, receipt_number: null, invoice_reg_no: null, notes: null })) };
-    await tap('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
-    await page.fill('#gpt-answer', JSON.stringify(ans)); await tap('#gpt-import');
+    await tap('#gpt-goto-import'); await page.waitForSelector('#gpt-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', JSON.stringify(ans)); await tap('#gpt-import');
     await page.waitForSelector('#gpt-review', { timeout: 15000 });
     await tap('#gpt-review'); await page.waitForSelector('#ai-review');
     const fillRows = await page.$$eval('.ai-row.ai-fill', els => els.map(e => ({ tx: e.dataset.tx, text: e.textContent })));
@@ -205,8 +205,8 @@ const closeSheets = page => page.evaluate(() => Sheet.closeAll());
       { date: '2026-11-21', payee: 'LAWSON HK', amount_jpy: 2500, refund: false },
       { date: '2026-11-22', payee: 'MANNINGS', amount_jpy: 640, foreign_amount: 32, currency: 'HKD', refund: false },
     ] };
-    await tap('#ci-json'); await page.waitForSelector('#ci-ai-answer');
-    await page.fill('#ci-ai-answer', JSON.stringify(ST)); await tap('#ci-ai-import');
+    await tap('#ci-json'); await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', JSON.stringify(ST)); await tap('#ci-ai-import');
     await page.waitForSelector('#ci-results');
     const res = await page.evaluate(() => CardUI.imp.results.map(r => ({ status: r.status, best: r.best, cands: r.cands.map(c => c.id) })));
     assert.strictEqual(res[0].best, 'h1', '逆算レートで h1（55.50 HKD）が最有力にならない: ' + JSON.stringify(res));

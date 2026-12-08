@@ -479,7 +479,7 @@ App.views.card = root => {
     // 読めない環境: 貼り付け欄・写真の選択を案内する
     const z = $('#ci-paste-zone');
     toast(r.error ? Clip.helpText('明細') : 'クリップボードが空です。明細の画像や文字をコピーしてから押してください', r.error ? 'warn' : 'warn');
-    if (z) { z.classList.add('hint'); z.focus(); }
+    if (z) { z.classList.add('hint'); z.scrollIntoView({ block: 'center' }); } // カーソルは入れない（iPhone でキーボードが勝手に出ないように。長押しで貼り付ける）
   }
   /* PDF: 文字のデータがあれば抜き出す（日本語の文字の対応表 cMap を使う）。無ければページを画像にする。
      画像にした場合は、文字のあるはずの場所に何も描かれていないページ（日本語の文字が欠ける）を見つける */
@@ -583,19 +583,12 @@ App.views.card = root => {
     return null;
   }
   function openStatementAnswer(m) {
-    const ta = h('textarea', { id: 'ci-ai-answer', class: 'inp', rows: 6, placeholder: 'ここに ChatGPT の回答（JSON）を貼り付け' });
-    const err = h('p', { class: 'note warn-note', hidden: true, id: 'ci-ai-err' });
-    const run = text => { const e = importStatementText(text, m, () => s.close()); if (e) { err.textContent = e; err.hidden = false; } };
-    const body = h('div', { class: 'stack' },
-      h('p', { text: 'ChatGPT の回答をコピーしてから押してください（ChatGPT 以外で作った同じ形の JSON も取り込めます。領収書の回答を貼り付けた場合は、領収書として取り込みます）。' }),
-      btn('コピーした回答を取り込む', { cls: 'primary big', id: 'ci-ai-paste', icon: 'spark', onclick: async () => {
-        try { const t = await navigator.clipboard.readText(); if (t && t.trim()) return run(t); } catch (e) { /* 貼り付け欄を使う */ }
-        err.textContent = 'クリップボードを読めませんでした。下の欄に貼り付けて「取り込む」を押してください。'; err.hidden = false; ta.focus();
-      } }),
-      field('または、ここに貼り付け', ta), err);
-    const footer = h('div', { class: 'btn-row' }, btn('取り込む', { cls: 'primary', id: 'ci-ai-import', onclick: () => run(ta.value) }));
-    const s = Sheet.open({ title: 'カード明細（ChatGPTの回答）を取り込む', body, footer });
+    let s;
+    const run = (text, showErr) => { const e = importStatementText(text, m, () => s.close()); if (e) showErr(e); };
+    s = answerSheet({ title: 'カード明細（ChatGPTの回答）を取り込む', taId: 'ci-ai-answer', errId: 'ci-ai-err', pasteId: 'ci-ai-paste', importId: 'ci-ai-import', run,
+      intro: 'ChatGPT の回答の「コピー」を押してから、下のボタンを押してください（領収書の回答なら領収書として取り込みます）。' }).sheet;
   }
+
 
   /* 新規登録した件数。旧版は created に件数を入れていた（0件のときは保存時に日時で上書きされていた）ため、数値のときだけ使う */
   const cardImpNew = m => m.nNew != null ? m.nNew : typeof m.created === 'number' ? m.created : 0;

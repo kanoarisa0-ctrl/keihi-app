@@ -81,7 +81,7 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト（v2.8.0、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体58件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ カード明細の自動照合13（`card2-e2e`、v2.8.0）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 6×2（`touch-e2e`、WebKit と Chromium）** ＋ 既存データの移行3（`migrate-e2e`、本物の v2.2.0 からの更新）＋ 読み取り方針・簡単登録6（`quick-e2e`）＋ ChatGPT 一括読み取り 9×2（`gptrun-e2e`、Chromium と WebKit）＋ **一覧の一括操作 11×2（`bulk-e2e`、v2.9.0、Chromium と WebKit）** ＋ **実際の使い方に近い大きな流れ8（`scenario-e2e`、v2.10.0：遠征3つ・3通貨・カード2枚・領収書55枚・明細124行・オフライン・再開・再取り込み）** ＋ **回答待ちの管理・貼り付け・PDF 8×2×2（`paste-e2e`、v2.11.0：iPhone と Mac の画面、Chromium と WebKit）** ＋ **ChatGPT の回答の自動判別5（`route-e2e`、v2.10.2：領収書 K…／明細 S… の混在・両方の画面から取り込み・重複防止）**。中継サーバーは `npm run test:worker`（16件）
+- テスト（v2.8.0、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体58件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ カード明細の自動照合13（`card2-e2e`、v2.8.0）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 6×2（`touch-e2e`、WebKit と Chromium）** ＋ 既存データの移行3（`migrate-e2e`、本物の v2.2.0 からの更新）＋ 読み取り方針・簡単登録6（`quick-e2e`）＋ ChatGPT 一括読み取り 9×2（`gptrun-e2e`、Chromium と WebKit）＋ **一覧の一括操作 11×2（`bulk-e2e`、v2.9.0、Chromium と WebKit）** ＋ **実際の使い方に近い大きな流れ8（`scenario-e2e`、v2.10.0：遠征3つ・3通貨・カード2枚・領収書55枚・明細124行・オフライン・再開・再取り込み）** ＋ **回答待ちの管理・貼り付け・PDF 8×2×2（`paste-e2e`、v2.11.0：iPhone と Mac の画面、Chromium と WebKit）** ＋ **キーボード表示・入力画面 7×2（`kb-e2e`、v2.11.0：visualViewport の代役で iOS のキーボードを再現、Chromium と WebKit のダーク）** ＋ **ChatGPT の回答の自動判別5（`route-e2e`、v2.10.2：領収書 K…／明細 S… の混在・両方の画面から取り込み・重複防止）**。中継サーバーは `npm run test:worker`（16件）
   - `ai-e2e.js` は `worker/node_modules`（`@anthropic-ai/sdk`）が必要: 初回は `npm run test:worker` か `cd worker && npm install`
   - 並行してテストする場合はポートを変える: `E2E_PORT=8866 AI_E2E_PORT=8868 UX_E2E_PORT=8870 PERF_E2E_PORT=8880 SYNC_E2E_PORT=8883 SYNC_E2E_SB_PORT=8884 npm test`
   - `npm test` は最初に失敗したテストファイルで止まる（後のファイルは実行されない）点に注意
@@ -107,7 +107,7 @@
 ## 開発ルール
 
 - 作業前に `git status` と `git log` で状態を確認
-- 変更後は必ず `npm test`（全18ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
+- 変更後は必ず `npm test`（全19ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
 - コミット前に `node --check js/*.js` で構文確認（1行の文の途中に `//` コメントを入れると以降が無効になり、アプリが起動しなくなった事例あり）
 - 新機能・修正には対応するテストを追加
 - **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、「新しいバージョンがあります」バナーを表示（本人のタップで切替、次回起動時は自動）。**手動でキャッシュ名を上げる必要はない**
@@ -196,6 +196,7 @@ keihi-app/
 - **ボタンの並び（pickGrid・seg・複数のボタン）を `<label>` の中に入れない**（iPhone の Safari でタップが先頭のボタンに回され、JPY 以外の通貨が選べない不具合の原因と推定・2026-12-02）。`field(label, control)` は control が入力欄1つのときだけ `<label>`、それ以外は `<div>` を作る。選択ボタンのクリック処理でボタン自体を作り直さない（表示の切替だけ）。test/touch-e2e.js の T1 が全画面で検査
 - **一覧の複数選択と一括操作**は `js/bulk.js`：`Bulk.bar({picked, visible, all, onChange})` で選択バー、`Bulk.openActions(取引IDの配列)` で共通メニュー（v2.9.0、K-25「どの一覧からでも複数選択してまとめて処理」）。新しい一覧にもこれを使う
 - **円換算が未確定の外貨（`Calc.isMissing`）は 0円として表示・集計しない**（v2.10.0）。金額の表示は `yenOf(t)`（js/ui.js）、未確定の件数の注記は `missNote()`、状態は `Fin.jpyStatus`（jpy/confirmed/rate/provisional/missing）。新しい集計・出力もこれに従う
+- **入力画面・キーボード表示の共通設計（v2.11.0、K-30）**：モーダルは必ず `Sheet.open`／`confirmDlg` を使う（`Viewport`（js/ui.js）が見えている領域 `--vvt`/`--vvh` への追従・背後の固定と inert・重なり・入力欄の表示位置を担当）。独自の `position:fixed` のモーダルを作らない。`.sheet-wrap,.dlg-wrap` の位置指定は index.html の1か所だけ（以前、後ろの `inset:0` がキーボード用の指定を上書きした・CHANGELOG 58）。入力欄の文字は16px以上。勝手に `focus()` してキーボードを出さない。ChatGPT の回答の取り込み画面は `answerSheet`（ボタンで読み取り、手入力欄は折りたたみ）。test/kb-e2e.js が全入力画面で検査
 - `append(null)` は DOM の仕様で "null" という文字になるため、`js/ui.js` で null・undefined・false を無視するようにしてある（消さない）
 - 金額の読み取りは `num()`（js/core.js）。欧州式の小数（`28,50`）に対応済み。独自の parseFloat を書かない
 
