@@ -79,7 +79,9 @@ const AiPrompt = (() => {
       rules(ctx),
       '',
       '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。',
-      '{"batch":"' + ctx.batchId + '","receipts":[{"label":"R1","is_receipt":true,"date":"2026-01-31","date_certain":true,"time":"12:35","total":1234,"currency":"JPY","tax":112,"tax_rate":10,"payee":"店名","payment_method":"cash","category":"食費","description":"昼食","receipt_number":null,"invoice_reg_no":null,"notes":null}]}',
+      '{"batch":"' + ctx.batchId + '","receipts":[{"label":"R1","image_batch":"' + ctx.batchId + '","is_receipt":true,"date":"2026-01-31","date_certain":true,"time":"12:35","total":1234,"currency":"JPY","tax":112,"tax_rate":10,"payee":"店名","payment_method":"cash","category":"食費","description":"昼食","receipt_number":null,"invoice_reg_no":null,"notes":null}]}',
+      '各画像の上部の白い帯に、番号（R1 など）とバッチID が印字されています。label には帯の番号を、image_batch には帯に印字されたバッチIDをそのまま入れてください（読めなければ null）。',
+      '帯のバッチIDが ' + ctx.batchId + ' ではない画像は、読み取らずに結果から除いてください。',
       '画像の枚数分（' + labels.length + ' 件）を必ず返してください。',
     ].join('\n');
   }

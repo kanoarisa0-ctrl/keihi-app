@@ -90,8 +90,9 @@ const AI = (() => {
   const canvasToBlob = (c, q) => new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('画像を作成できませんでした'))), 'image/jpeg', q || 0.85));
   // ChatGPT へ共有する画像の大きさ。std: 長辺1600px、small: 長辺1280px（共有できない原因が容量の場合に使う）。
   // ChatGPT は受け取った画像を内部で縮小して読む（短辺768px程度）ため、長辺1280〜1600pxなら読み取りに必要な細かさは残る。
-  // 容量は画質で調整する: 1枚が maxKB を超えるときだけ画質を minQ まで下げる（文字がにじむほどは下げない）
-  const IMG_SIZES = { std: { side: 1600, q: 0.85, minQ: 0.75, maxKB: 380 }, small: { side: 1280, q: 0.78, minQ: 0.7, maxKB: 240 } };
+  // 標準は読み取り精度を優先して画質を下げない（v2.7.0。共有の失敗は容量ではなく枚数が原因と判明したため）。
+  // 「小さめ」だけ、1枚が maxKB を超えるときに画質を minQ まで下げる
+  const IMG_SIZES = { std: { side: 1600, q: 0.85 }, small: { side: 1280, q: 0.78, minQ: 0.7, maxKB: 240 } };
   async function imageFor(rc, size) {
     const z = IMG_SIZES[size] || IMG_SIZES.std;
     const blob = Receipts.blobs.get(rc.id) || await Store.imageBlob(rc);
@@ -111,7 +112,7 @@ const AI = (() => {
     g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, band);
     g.fillStyle = '#000000'; g.font = 'bold ' + Math.round(band * 0.72) + 'px sans-serif'; g.textBaseline = 'middle';
     g.fillText(label, Math.round(band * 0.25), Math.round(band / 2));
-    g.font = Math.round(band * 0.3) + 'px sans-serif'; g.fillStyle = '#555555';
+    g.font = 'bold ' + Math.round(band * 0.4) + 'px sans-serif'; g.fillStyle = '#333333'; // バッチIDも ChatGPT が読める大きさで（別のバッチの画像の取り違え防止）
     g.fillText(batchId, Math.round(band * 0.25) + g.measureText(label).width * 2.6, Math.round(band / 2));
     g.drawImage(src, 0, band);
     let out = await canvasToBlob(c, im.q);
@@ -356,7 +357,11 @@ const AI = (() => {
   // 回答待ちのバッチ（一括読み取り中のものは日数で切らない。海外遠征中に数日空いても続きから取り込めるように）
   const openBatch = () => batches().filter(b => !b.imported && !b.discarded && (b.run || Date.now() - Date.parse(b.created) < 3 * 86400000)).pop() || null;
   function newBatchId() { const d = today().replace(/-/g, '').slice(2); return 'K' + d + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(); }
-  const gptChunk = () => { const v = Number(cfg().gptChunk); return GPT_CHUNKS.includes(v) ? v : GPT_CHUNK_DEFAULT; };
+  // 送り方: share＝共有メニューで ChatGPT へ直接（少ない枚数向け）／photos＝番号付き画像を写真に保存し、ChatGPT 側で添付（大量向け。共有メニューの枚数制限を受けない）
+  const gptVia = () => cfg().gptVia === 'photos' ? 'photos' : 'share';
+  const CHUNK_KEY = () => gptVia() === 'photos' ? 'gptChunkPhotos' : 'gptChunk';
+  const gptChunk = () => { const v = Number(cfg()[CHUNK_KEY()]); return GPT_CHUNKS.includes(v) ? v : (gptVia() === 'photos' ? 10 : GPT_CHUNK_DEFAULT); };
+  const AHEAD_MAX = 50; // 写真に保存する方式で、一度にまとめて保存する最大枚数（端末のメモリを使いすぎないため）
   const redrawBanner = () => { if (typeof drawBanner === 'function') drawBanner(); };
 
   async function ensureGptConsent() {
@@ -391,10 +396,13 @@ const AI = (() => {
   function getRun() { try { const r = JSON.parse(localStorage.getItem(RUN_KEY) || 'null'); return r && Array.isArray(r.rcIds) ? r : null; } catch (e) { return null; } }
   function saveRun(r) { if (r) localStorage.setItem(RUN_KEY, JSON.stringify(r)); else localStorage.removeItem(RUN_KEY); }
   const runBatches = run => batches().filter(b => b.run === run.id);
-  const currentBatch = run => runBatches(run).filter(b => !b.imported && !b.discarded).pop() || null;
+  // 回答待ちのバッチ（作った順）。写真に保存する方式では、先の回の分もまとめて作って保存するため複数になる
+  const openBatches = run => runBatches(run).filter(b => !b.imported && !b.discarded);
+  const currentBatch = run => openBatches(run)[0] || null;
   function runState(run) {
     const st = { total: run.rcIds.length, queued: [], waiting: [], read: [], registered: [], gone: [], skipped: [] };
-    const cur = currentBatch(run), inCur = new Set(cur ? cur.items.map(x => x.rcId) : []);
+    const open = openBatches(run), cur = open[0] || null, where = new Map();
+    for (const b of open) for (const x of b.items) if (!where.has(x.rcId)) where.set(x.rcId, b);
     const fill = new Set(run.fill || []);
     for (const id of run.rcIds) {
       const rc = Store.st.rc.get(id);
@@ -403,14 +411,18 @@ const AI = (() => {
       else if (fill.has(id) ? !!(rc.ai && rc.ai.filled) : !!rc.txId) st.registered.push(id);
       else if (rc.ai && rc.ai.at && rc.ai.isReceipt === false) st.skipped.push(id);
       else if (rc.ai && rc.ai.at) st.read.push(id);
-      else if (cur && cur.sent && inCur.has(id)) st.waiting.push(id);
+      else if (where.has(id) && where.get(id).sent) st.waiting.push(id);
       else st.queued.push(id);
     }
     st.remaining = st.total - st.registered.length - st.gone.length - st.skipped.length;
-    st.cur = cur;
-    // 今のバッチの領収書がすべて別の方法で登録・削除された場合は、そのバッチを片付けて次へ進めるようにする
-    if (cur && !cur.items.some(x => st.queued.includes(x.rcId) || st.waiting.includes(x.rcId))) {
-      saveBatches(batches().map(b => b.id === cur.id ? Object.assign(b, { discarded: nowIso() }) : b));
+    st.cur = cur; st.open = open;
+    st.free = st.queued.filter(id => !where.has(id)); // どのバッチにもまだ入っていない領収書
+    // バッチの領収書がすべて別の方法で登録・削除された場合は、そのバッチを片付けて次へ進めるようにする
+    const live = new Set(st.queued.concat(st.waiting));
+    const dead = open.filter(b => !b.items.some(x => live.has(x.rcId) && where.get(x.rcId) === b));
+    if (dead.length) {
+      const ids = new Set(dead.map(b => b.id));
+      saveBatches(batches().map(b => ids.has(b.id) ? Object.assign(b, { discarded: nowIso() }) : b));
       return runState(run);
     }
     return st;
@@ -431,16 +443,22 @@ const AI = (() => {
     redrawBanner();
     openGptRun();
   }
+  /* まだ共有・保存していないバッチを取り消す（その領収書は送信待ちに戻る）。共有・保存済みのバッチは残し、後から回答を取り込めるようにする */
+  function discardUnsent(run, alsoId) {
+    const ids = new Set(openBatches(run).filter(b => !b.sent || b.id === alsoId).map(b => b.id));
+    if (!ids.size) return;
+    saveBatches(batches().map(b => ids.has(b.id) ? Object.assign(b, { discarded: nowIso() }) : b));
+    ids.forEach(id => runFiles.delete(id));
+  }
   function endRun() {
     const run = getRun(); if (!run) return;
-    const cur = currentBatch(run);
-    // まだ共有していないバッチは取り消す。共有済み（回答待ち）のバッチは残し、後から回答を取り込めるようにする
-    if (cur && !cur.sent) saveBatches(batches().map(b => b.id === cur.id ? Object.assign(b, { discarded: nowIso() }) : b));
+    discardUnsent(run);
     saveRun(null); runFiles.clear(); redrawBanner();
   }
-  function markSent(batchId) {
+  function markSent(batchIds, how) {
+    const ids = new Set([].concat(batchIds));
     let changed = false;
-    saveBatches(batches().map(b => { if (b.id === batchId && !b.sent) { changed = true; return Object.assign(b, { sent: nowIso() }); } return b; }));
+    saveBatches(batches().map(b => { if (ids.has(b.id) && !b.sent) { changed = true; return Object.assign(b, { sent: nowIso(), via: how || 'share' }); } return b; }));
     if (changed) redrawBanner();
   }
 
@@ -479,19 +497,31 @@ const AI = (() => {
     runFiles.set(b.id, v);
     return v;
   }
-  async function prepare(run) {
-    if (preparing) return preparing;
+  const wantSize = () => cfg().gptSize === 'small' ? 'small' : 'std';
+  /* 送るバッチを作り、画像の写しを用意する。共有の方式は1回分、写真に保存する方式は先の回の分も（最大 AHEAD_MAX 枚）まとめて */
+  function needsPrep(run) {
+    const st = runState(run), photos = gptVia() === 'photos';
+    const stale = b => { const f = runFiles.get(b.id); return !f || f.size !== wantSize(); };
+    if (!photos) return (!st.cur && st.free.length > 0) || (st.cur && stale(st.cur));
+    const unsent = st.open.filter(b => !b.sent);
+    return (st.free.length > 0 && unsent.reduce((n, b) => n + b.items.length, 0) < AHEAD_MAX) || unsent.some(stale);
+  }
+  async function prepare(run, only) {
+    // 準備中に送り方・枚数が変わった場合は、今の準備が終わってから新しい条件でもう一度準備する
+    if (preparing) return preparing.then(() => { const r = getRun(); return r && (only || needsPrep(r)) ? prepare(r, only) : null; });
     preparing = (async () => {
       try {
-        let st = runState(run), b = st.cur;
-        if (!b) {
-          const ids = st.queued.slice(0, gptChunk());
-          if (!ids.length) return;
-          b = { id: newBatchId(), created: nowIso(), run: run.id, items: ids.map((id, i) => ({ label: 'R' + (i + 1), rcId: id })), imported: false };
-          const list = batches(); list.push(b); saveBatches(list);
+        const st = runState(run), photos = gptVia() === 'photos', k = gptChunk();
+        const free = st.free.slice(), list = batches(), made = [];
+        const make = () => { const ids = free.splice(0, k); const b = { id: newBatchId(), created: nowIso(), run: run.id, items: ids.map((id, i) => ({ label: 'R' + (i + 1), rcId: id })), imported: false }; list.push(b); made.push(b); };
+        if (!only) {
+          if (!photos) { if (!st.cur && free.length) make(); }
+          else { let n = st.open.filter(b => !b.sent).reduce((m, b) => m + b.items.length, 0); while (free.length && n < AHEAD_MAX) { n += Math.min(k, free.length); make(); } }
+          if (made.length) saveBatches(list);
         }
-        const have = runFiles.get(b.id);
-        if (!have || have.size !== (cfg().gptSize === 'small' ? 'small' : 'std')) await prepareFiles(b);
+        const open = openBatches(run);
+        const targets = only ? open.filter(b => b.id === only) : photos ? open.filter(b => !b.sent) : open.slice(0, 1);
+        for (const b of targets) { const have = runFiles.get(b.id); if (!have || have.size !== wantSize()) await prepareFiles(b); }
       } catch (e) { toast('画像を準備できませんでした（' + e.message + '）', 'err'); }
       finally { preparing = null; }
     })();
@@ -500,9 +530,8 @@ const AI = (() => {
   /* 今のバッチを取り消し、その領収書を送信待ちに戻す（ChatGPT が共有先に出ないときに、より少ない枚数で分け直す） */
   function resplit(run, fewer) {
     const cur = currentBatch(run); if (!cur) return;
-    saveBatches(batches().map(b => b.id === cur.id ? Object.assign(b, { discarded: nowIso() }) : b));
-    runFiles.delete(cur.id);
-    if (fewer) { const n = cur.items.length, next = n <= 3 ? n - 1 : Math.floor(n / 2); setCfg({ gptChunk: GPT_CHUNKS.filter(v => v <= Math.max(1, next)).pop() || 1 }); }
+    discardUnsent(run, cur.id);
+    if (fewer) { const n = cur.items.length, next = n <= 3 ? n - 1 : Math.floor(n / 2); setCfg({ [CHUNK_KEY()]: GPT_CHUNKS.filter(v => v <= Math.max(1, next)).pop() || 1 }); }
   }
 
   function openGptRun() {
@@ -535,18 +564,22 @@ const AI = (() => {
       }
       // 1回に送る枚数と画像の大きさ（端末に保存。次のバッチから使う）
       const chunkSeg = seg('gpt-chunk', GPT_CHUNKS.map(v => [String(v), v + '枚']), String(gptChunk()), v => {
-        setCfg({ gptChunk: Number(v) });
-        const cur = currentBatch(run);
-        if (cur && !cur.sent && cur.items.length !== Number(v)) resplit(run, false);
+        setCfg({ [CHUNK_KEY()]: Number(v) });
+        discardUnsent(run); // まだ共有・保存していない分を、新しい枚数で作り直す
         draw(); kick();
       });
+      const viaSeg = seg('gpt-via', [['share', '共有で送る'], ['photos', '写真に保存して添付']], gptVia(), v => { setCfg({ gptVia: v }); discardUnsent(run); draw(); kick(); });
+      const photos = gptVia() === 'photos';
       const sizeSeg = seg('gpt-size', [['std', '標準'], ['small', '小さめ']], cfg().gptSize === 'small' ? 'small' : 'std', v => { setCfg({ gptSize: v }); draw(); kick(); });
-      box.append(h('div', { class: 'run-opts' },
-        h('div', {}, h('span', { class: 'lbl', text: '1回に送る枚数' }), chunkSeg),
+      const opts = (h('div', { class: 'run-opts', id: 'gpt-opts' },
+        h('div', {}, h('span', { class: 'lbl', text: '送り方' }), viaSeg),
+        h('div', {}, h('span', { class: 'lbl', text: photos ? 'ChatGPT で1回に添付する枚数' : '1回に送る枚数' }), chunkSeg),
         h('div', {}, h('span', { class: 'lbl', text: '画像の大きさ' }), sizeSeg),
-        h('p', { class: 'note', text: '共有先に ChatGPT が出ないときは枚数を減らすか、画像を小さめにしてください。' })));
+        h('p', { class: 'note', text: photos ? '番号付きの画像を写真に保存し、ChatGPT の「＋ → 写真」から添付します。共有メニューの枚数制限を受けないので、大量の領収書に向いています（先の回の分も最大' + AHEAD_MAX + '枚まとめて保存）。' : '共有先に ChatGPT が出ないときは枚数を減らすか、「写真に保存して添付」をお使いください。' })));
+      // 操作ボタンを画面の上の方に置くため、設定は進捗と操作の下に表示する
       const cur = st.cur;
-      if (cur) {
+      if (cur && photos) box.append(photoBox(run, st, cur));
+      else if (cur) {
         const f = runFiles.get(cur.id);
         const labels = cur.items.map(x => x.label);
         const batchBox = h('div', { class: 'card stack', id: 'gpt-batch', 'data-batch': cur.id },
@@ -584,25 +617,79 @@ const AI = (() => {
         }
         batchBox.append(h('div', { class: 'btn-row' },
           // 1タップで取り込み（クリップボードを読めない端末・失敗時は貼り付け画面へ）
-          btn('コピーした回答を取り込む', { cls: cur.sent ? 'primary big' : '', id: 'gpt-paste-run', icon: 'spark', onclick: async () => {
-            markSent(cur.id);
-            let t = '';
-            try { t = await navigator.clipboard.readText(); } catch (e) { /* 貼り付け画面へ */ }
-            if (!t || !t.trim()) { s.close(); openImport(); return; }
-            const r = importChatgpt(t);
-            if (!r.ok) { toast(r.error, 'err'); return; }
-            toast(r.applied + '件を取り込みました' + (r.missing.length ? '（' + r.missing.join(', ') + ' は結果がなかったため、次のバッチで送り直します）' : '。次のバッチを準備します'), r.missing.length ? 'warn' : 'ok');
-            draw(); kick();
-          } }),
+          btn('コピーした回答を取り込む', { cls: cur.sent ? 'primary big' : '', id: 'gpt-paste-run', icon: 'spark', onclick: () => { markSent(cur.id); return pasteImport(); } }),
           btn('貼り付けて取り込む', { cls: 'sm', id: 'gpt-goto-import', onclick: () => { markSent(cur.id); s.close(); openImport(); } }),
           cur.items.length > 1 ? btn('枚数を減らして分け直す', { cls: 'sm', id: 'gpt-resplit', onclick: () => { resplit(run, true); draw(); kick(); } }) : null));
         box.append(batchBox);
       }
+      if (cur && st.open.length > 1) box.append(h('p', { class: 'note', id: 'gpt-open-list', text: '回答待ち・準備済みのバッチ: ' + st.open.map(b => b.id + '（' + b.items.length + '枚' + (b.sent ? '・保存済み' : '') + '）').join('、') }));
       if (st.read.length) box.append(btn('読み取り結果を確認して登録（' + st.read.length + '件）', { cls: cur ? '' : 'primary big', id: 'gpt-review', onclick: () => { s.close(); openReview(st.read, { onClose: () => { if (getRun()) openGptRun(); } }); } }));
+      box.append(opts);
       const d = shareDiag();
       if (d.ok || d.ng) box.append(h('details', { id: 'gpt-share-log' }, h('summary', { text: '共有の記録（枚数・容量の調査）' }), d.lines.map(t => h('p', { class: 'note', text: t }))));
     };
-    const kick = () => { const run = getRun(); if (!run) return; const st = runState(run); if ((st.cur && !runFiles.get(st.cur.id)) || (!st.cur && st.queued.length) || (st.cur && runFiles.get(st.cur.id).size !== (cfg().gptSize === 'small' ? 'small' : 'std'))) prepare(run).then(draw); };
+    const kick = () => { const run = getRun(); if (run && needsPrep(run)) prepare(run).then(draw); };
+    const pasteImport = async () => {
+      let t = '';
+      try { t = await navigator.clipboard.readText(); } catch (e) { /* 貼り付け画面へ */ }
+      if (!t || !t.trim()) { s.close(); openImport(); return; }
+      const r = importChatgpt(t);
+      if (!r.ok) { toast(r.error, 'err'); return; }
+      toast(r.applied + '件を取り込みました' + (r.mismatch && r.mismatch.length ? '（' + r.mismatch.join(', ') + ' は別のバッチの画像だったため取り込まず、送り直します）' : '') + (r.missing.length ? '（' + r.missing.join(', ') + ' は結果がなかったため、送り直します）' : '。次へ進みます'), r.missing.length || (r.mismatch && r.mismatch.length) ? 'warn' : 'ok');
+      draw(); kick();
+    };
+    /* 写真に保存して ChatGPT 側で添付する方式の画面 */
+    function photoBox(run, st, cur) {
+      const unsent = st.open.filter(b => !b.sent);
+      const ready = unsent.filter(b => runFiles.get(b.id));
+      const files = [].concat(...ready.map(b => runFiles.get(b.id).files));
+      const bytes = ready.reduce((n, b) => n + runFiles.get(b.id).bytes, 0);
+      const labels = cur.items.map(x => x.label);
+      const box2 = h('div', { class: 'card stack', id: 'gpt-batch', 'data-batch': cur.id });
+      const saveAll = async () => { // 共有メニューの「画像を保存」で写真に保存（画像だけを渡すと「n枚の画像を保存」が出る）
+        const entry = { n: files.length, bytes, size: wantSize(), text: false, batch: ready.map(b => b.id).join(','), mode: 'save' };
+        try {
+          await navigator.share({ files });
+          addShareLog(Object.assign(entry, { result: 'ok' })); markSent(ready.map(b => b.id), 'photos');
+          toast('保存しました。「指示文をコピーしてChatGPTを開く」へ進んでください', 'ok'); draw(); kick();
+        } catch (e) {
+          addShareLog(Object.assign(entry, { result: e && e.name === 'AbortError' ? 'cancel' : 'error', msg: e && e.message }));
+          toast('共有メニューで「' + files.length + '枚の画像を保存」（または「画像を保存」）を選んでください。出ない場合は下の「ファイルに保存」をお使いください', 'warn');
+        }
+      };
+      const download = list => { list.forEach((fl, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(fl.f), download: fl.b + '_' + fl.f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)); };
+      if (unsent.length) {
+        box2.append(h('p', { id: 'gpt-batch-info', text: '① 番号付きの画像を写真に保存（' + unsent.reduce((n, b) => n + b.items.length, 0) + '枚・' + unsent.length + '回分' + (ready.length === unsent.length ? '・' + mb(bytes) : '') + '）' }));
+        if (ready.length < unsent.length) box2.append(h('p', { class: 'note', id: 'gpt-preparing', text: '画像を準備しています…（' + ready.length + '/' + unsent.length + '回分）' }));
+        else {
+          const canShare = typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files }); } catch (e) { return false; } })();
+          if (canShare) box2.append(btn('写真に保存（' + files.length + '枚）', { cls: 'primary big', id: 'gpt-save', icon: 'stack', onclick: saveAll }));
+          box2.append(h('details', { id: 'gpt-fallback', open: !canShare }, h('summary', { text: canShare ? '写真に保存できないとき' : 'この端末では写真に保存できません。ファイルに保存して ChatGPT で添付してください' }),
+            btn('ファイルに保存（' + files.length + '枚）', { cls: 'sm', id: 'gpt-download', onclick: () => { download([].concat(...ready.map(b => runFiles.get(b.id).files.map(f => ({ f, b: b.id }))))); markSent(ready.map(b => b.id), 'files'); setTimeout(() => { draw(); kick(); }, 50); } })));
+        }
+        if (!cur.sent) { box2.append(h('p', { class: 'note', text: '保存すると、ChatGPT で添付する手順が表示されます。' })); return box2; }
+      }
+      const f = runFiles.get(cur.id);
+      const prompt = f ? f.prompt : AiPrompt.chatgptPrompt(Object.assign({ batchId: cur.id, labels }, ctx()));
+      box2.append(
+        h('p', { id: 'gpt-cur-info', text: '今回: バッチ ' + cur.id + '（' + labels[0] + (labels.length > 1 ? '〜' + labels[labels.length - 1] : '') + '・' + labels.length + '枚）' }),
+        btn('指示文をコピーしてChatGPTを開く', { cls: 'primary big', id: 'gpt-open', icon: 'spark', onclick: () => {
+          if (navigator.clipboard) navigator.clipboard.writeText(prompt).catch(() => {});
+          window.open('https://chatgpt.com/', '_blank', 'noopener');
+        } }),
+        h('ol', { class: 'steps' },
+          h('li', { text: 'ChatGPT で「＋」→「写真」→ 帯に「' + cur.id + '」と書かれた ' + labels[0] + (labels.length > 1 ? '〜' + labels[labels.length - 1] : '') + ' の' + labels.length + '枚を選ぶ（保存した順に並んでいます）' }),
+          h('li', { text: '入力欄に貼り付けて（指示文はコピー済み）送信 → 回答の「コピー」を押してこのアプリに戻る' }),
+          h('li', { text: '「コピーした回答を取り込む」→ 次の回へ' })),
+        h('p', { class: 'note', text: 'ChatGPT アプリが開かないときは、ホーム画面から ChatGPT を開いてください。別のバッチの画像を添付しても、帯の番号で見分けて取り込みません。' }),
+        h('div', { class: 'btn-row' },
+          btn('コピーした回答を取り込む', { cls: 'primary big', id: 'gpt-paste-run', icon: 'spark', onclick: pasteImport }),
+          btn('貼り付けて取り込む', { cls: 'sm', id: 'gpt-goto-import', onclick: () => { s.close(); openImport(); } }),
+          f ? btn('今回の画像をもう一度保存', { cls: 'sm', id: 'gpt-resave', onclick: async () => { try { await navigator.share({ files: f.files }); } catch (e) { download(f.files.map(x => ({ f: x, b: cur.id }))); } } })
+            : btn('今回の画像をもう一度用意', { cls: 'sm', id: 'gpt-reprep', onclick: () => prepare(run, cur.id).then(draw) })),
+        h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'gpt-prompt', text: prompt })));
+      return box2;
+    }
     draw(); kick();
   }
   /* 共有をキャンセルしたとき: ChatGPT が共有先に出なかったのかを尋ね、記録して、分け直し・画像の縮小を選べるようにする */
@@ -610,7 +697,8 @@ const AI = (() => {
     const choose = (reason, fn) => () => { markLastShare(reason); if (fn) fn(); s.close(); redraw(); kick(); };
     const body = h('div', { class: 'stack', id: 'gpt-trouble' },
       h('p', { text: '共有先に ChatGPT が表示されませんでしたか？（記録して、原因が枚数か画像の容量かを調べます）' }),
-      cur.items.length > 1 ? btn('はい → 枚数を減らして分け直す', { cls: 'primary', id: 'gpt-trouble-fewer', onclick: choose('not-listed', () => resplit(run, true)) }) : null,
+      cur.items.length > 1 ? btn('はい → 枚数を減らして分け直す', { id: 'gpt-trouble-fewer', onclick: choose('not-listed', () => resplit(run, true)) }) : null,
+      btn('はい → 写真に保存して ChatGPT で添付する方法に切り替える（おすすめ・大量向け）', { cls: 'primary', id: 'gpt-trouble-photos', onclick: choose('not-listed', () => { setCfg({ gptVia: 'photos' }); discardUnsent(run); }) }),
       btn('はい → 同じ枚数で画像を小さくする', { id: 'gpt-trouble-small', onclick: choose('not-listed', () => { setCfg({ gptSize: 'small' }); runFiles.delete(cur.id); }) }),
       btn('はい → 画像だけ共有する（指示文は貼り付け）', { id: 'gpt-trouble-notext', onclick: choose('not-listed', () => setCfg({ gptShareText: false })) }),
       btn('いいえ（自分で閉じた）', { cls: 'sm', id: 'gpt-trouble-no', onclick: choose('user-cancel') }));
@@ -698,8 +786,14 @@ const AI = (() => {
     const labels = b.items.map(x => x.label);
     const r = AiPrompt.parseResult(pre || text, Object.assign({ labels }, ctx()));
     if (!r.ok) return { ok: false, error: r.error };
-    const rcIds = [];
+    const rcIds = [], mismatch = [];
+    // ChatGPT 側で画像を添付する方式では別のバッチの画像を添付する恐れがあるため、画像の帯に印字されたバッチIDも確かめる
+    const normB = v => String(v || '').trim().toUpperCase();
+    const onImage = new Map();
+    if (pre && Array.isArray(pre.receipts)) for (const x of pre.receipts) if (x && x.label && /^K\d{6}-[0-9A-Z]{4}$/.test(normB(x.image_batch))) onImage.set(normB(x.label).replace(/\s+/g, ''), normB(x.image_batch));
     for (const it of r.items) {
+      const ib = onImage.get(normB(it.label));
+      if (ib && ib !== normB(b.id)) { mismatch.push(it.label); continue; }
       const m = b.items.find(x => x.label === it.label);
       const rc = m && Store.st.rc.get(m.rcId);
       const tx = rc && rc.txId && Store.st.tx.get(rc.txId);
@@ -708,7 +802,7 @@ const AI = (() => {
     }
     saveBatches(list.map(x => x.id === b.id ? Object.assign(x, { imported: nowIso() }) : x));
     if (typeof drawBanner === 'function') drawBanner();
-    return { ok: rcIds.length > 0, applied: rcIds.length, rcIds, missing: r.missing, batch: b.id, run: b.run || null, error: rcIds.length ? null : '取り込める結果がありませんでした' };
+    return { ok: rcIds.length > 0, applied: rcIds.length, rcIds, missing: r.missing, mismatch, batch: b.id, run: b.run || null, error: rcIds.length ? null : mismatch.length ? '添付された画像が別のバッチ（帯の番号が ' + b.id + ' ではない）のものでした。帯に「' + b.id + '」と書かれた画像を添付して読み取り直してください。' : '取り込める結果がありませんでした' };
   }
 
   /* ---- 一括確認・一括登録 ---- */

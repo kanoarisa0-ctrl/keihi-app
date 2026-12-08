@@ -50,7 +50,8 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     : await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
   // 共有メニューの代役: 共有された枚数・指示文の有無を記録し、__shareMode='abort' のときは「キャンセル」と同じ AbortError を返す
   await ctx.addInitScript(() => {
-    window.__shared = [];
+    window.__shared = []; window.__opened = [];
+    window.open = u => { window.__opened.push(u); return null; }; // ChatGPT を開く操作の代役
     navigator.canShare = () => true;
     navigator.share = async d => { if (window.__shareMode === 'abort') throw new DOMException('Share canceled', 'AbortError'); window.__shared.push({ n: d.files.length, text: !!d.text, bytes: d.files.reduce((s, f) => s + f.size, 0) }); };
   });
@@ -219,7 +220,70 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     await page.evaluate(() => { localStorage.setItem('kh_ai_batches', '[]'); AI.startRun([Store.rcs()[0].id]); });
     await page.waitForSelector('#gpt-chunk');
     assert.deepStrictEqual(await page.$$eval('#gpt-chunk button', bs => bs.map(b => b.dataset.v)), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
-    await page.click('#gpt-run-end'); await page.evaluate(() => Sheet.closeAll());
+    await page.click('#gpt-run-end');
+    if (await page.locator('#dlg-ok').count()) await page.click('#dlg-ok');
+    await page.evaluate(() => Sheet.closeAll());
+    assert.strictEqual(await page.evaluate(() => AI.getRun()), null);
+  });
+
+  await step('G9. 共有の代わりに「写真に保存して添付」: 12枚を5枚ずつ3回分まとめて1回で保存 → 指示文をコピーして ChatGPT を開く → 回答を順不同で取り込み。別のバッチの画像の回答は取り込まず送り直す。最後に一括登録（重複・漏れなし）', async () => {
+    const more = [];
+    for (let i = 1; i <= 12; i++) more.push(await makePng(ctx, 'PHOTO MODE RECEIPT No.' + i + ' TOTAL ' + (i * 37) + ' JPY', 'gptrun_p' + i + '.png'));
+    await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-file');
+    const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-file')]);
+    await ch.setFiles(more);
+    await page.waitForFunction(() => AI.pending().length === 12, null, { timeout: 30000 });
+    const ids = await page.evaluate(() => AI.pending().map(r => r.id));
+    const tx0 = await page.evaluate(() => Store.txs().length);
+    await page.goto(BASE + '#home'); await page.goto(BASE + '#receipts');
+    await page.click('#ai-pick'); await page.waitForSelector('#ai-picker'); await page.click('#ai-pick-all');
+    await page.click('#ai-pick-gpt');
+    await page.waitForSelector('#gpt-via');
+    await page.click('#gpt-via [data-v="photos"]');
+    await page.click('#gpt-chunk [data-v="5"]');
+    await page.waitForSelector('#gpt-save', { timeout: 20000 });
+    assert.ok(/12枚・3回分/.test(await page.textContent('#gpt-batch-info')), await page.textContent('#gpt-batch-info'));
+    const n0 = await page.evaluate(() => window.__shared.length);
+    await page.click('#gpt-save');
+    await page.waitForFunction(n => window.__shared.length === n + 1, n0);
+    assert.deepStrictEqual(await page.evaluate(() => { const x = window.__shared[window.__shared.length - 1]; return [x.n, x.text]; }), [12, false], '12枚を画像だけで1回に保存していない');
+    await page.waitForSelector('#gpt-open');
+    assert.deepStrictEqual(await prog(page), { total: 12, queued: 0, waiting: 12, read: 0, registered: 0, remaining: 12 });
+    const open = await page.evaluate(() => AI.runState(AI.getRun()).open);
+    assert.deepStrictEqual(open.map(b => b.items.length), [5, 5, 2]);
+    assert.deepStrictEqual([].concat(...open.map(b => b.items.map(x => x.rcId))), ids, '撮影順・重複なしで分かれていない');
+    await page.screenshot({ path: path.join(OUT, 'gptrun-photos.png') });
+    await page.click('#gpt-open');
+    assert.ok((await page.evaluate(() => window.__opened)).some(u => /chatgpt\.com/.test(u)), 'ChatGPT を開いていない');
+    const clip = await page.evaluate(() => navigator.clipboard.readText());
+    assert.ok(clip.includes(open[0].id) && /image_batch/.test(clip), '今回のバッチの指示文がコピーされていない');
+    assert.ok((await page.textContent('#gpt-batch')).includes(open[0].id + '」と書かれた R1〜R5'), '添付する画像の案内がない');
+    const imp = async text => { await page.evaluate(t => navigator.clipboard.writeText(t), text); await page.click('#gpt-paste-run'); };
+    // 2回目の回答を先に取り込む（順不同でもバッチIDで正しく対応づける）
+    await imp(answerFor(open[1]));
+    await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=read] b').textContent === '5');
+    // 1回目に3回目の画像（R1）を誤って添付した回答 → R1 は取り込まず送信待ちに戻す
+    const wrong = JSON.parse(answerFor(open[0])); wrong.receipts[0].image_batch = open[2].id;
+    await imp(JSON.stringify(wrong));
+    await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=read] b').textContent === '9');
+    assert.strictEqual(await page.evaluate(id => !(Store.st.rc.get(id).ai && Store.st.rc.get(id).ai.at), open[0].items[0].rcId), true, '別のバッチの画像の結果が紐付いた');
+    await imp(answerFor(open[2]));
+    await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=read] b').textContent === '11');
+    // 送り直しの1枚が新しいバッチになり、保存 → 取り込み
+    await page.waitForSelector('#gpt-save', { timeout: 20000 });
+    const redo = await curBatch(page);
+    assert.deepStrictEqual(redo.items.map(x => x.rcId), [open[0].items[0].rcId]);
+    await page.click('#gpt-save'); await page.waitForSelector('#gpt-open');
+    await imp(answerFor(redo));
+    await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=read] b').textContent === '12');
+    assert.deepStrictEqual(await prog(page), { total: 12, queued: 0, waiting: 0, read: 12, registered: 0, remaining: 12 });
+    await page.click('#gpt-review'); await page.waitForSelector('#ai-review');
+    await page.click('#ai-register');
+    await page.waitForSelector('#gpt-run-done', { timeout: 15000 });
+    const r = await page.evaluate(ids => ({ n: Store.txs().length, linked: ids.map(id => Store.txs().filter(t => t.receiptIds.includes(id)).length) }), ids);
+    assert.strictEqual(r.n, tx0 + 12);
+    assert.deepStrictEqual(r.linked, Array(12).fill(1), '重複または漏れ: ' + JSON.stringify(r.linked));
+    await page.evaluate(() => Sheet.closeAll());
   });
 
   assert.deepStrictEqual(errors, [], '画面エラー: ' + errors.join(' / '));

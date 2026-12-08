@@ -1,7 +1,7 @@
 # 開発ガイド: MY FINANCE（旧称: アスリート収支ノート / リポジトリ名 keihi-app）
 
 > 新しいセッション（別アカウント・別のAIを含む）は、まずこのファイル → **HANDOFF.md**（現状・未完了・不具合・次の作業）→ MASTER_BRIEF.md（**L節＝確定仕様の総覧**、K節）→ TODO.md → CHANGELOG.md（過去の不具合。元に戻さない）→ DATA_SCHEMA.md の順に読むこと。
-> **本番は `main`（v2.6.1、2026-12-08 公開）。開発ブランチは `feature/update-management`**。公開後は HANDOFF.md 0章を更新する。公開前の v2.2.0 は `release/v2.2.0`
+> **本番は `main`（v2.7.0、2026-12-08 公開）。開発ブランチは `feature/update-management`**。公開後は HANDOFF.md 0章を更新する。公開前の v2.2.0 は `release/v2.2.0`
 
 ## アプリの目的
 
@@ -46,7 +46,7 @@
 
 ### AI読み取りの実装構成（v2.3.0〜、2026-12-02 実装）
 - `js/ai-prompt.js`：AIに依存しない共通部品（結果の JSON Schema・指示文・回答の検証/正規化・費用の目安）。**アプリと中継サーバーの両方が使う**。結果は既存OCRと同じ `rc.ocr.fields` 形式に変換するため、入力フォームと安全ルールはそのまま適用される
-- `js/ai.js`：アプリ側。読み取り方法の設定（`device` / `chatgpt` / `api`、localStorage `kh_ai_cfg`）、ChatGPT半自動（番号付き画像の写し・指示文自動生成・共有シート・回答の一括取り込み・番号で自動紐付け、バッチは `kh_ai_batches`。v2.6.0〜 枚数の上限なしの一括読み取り：1〜10枚（初期3枚）ずつに自動分割・進捗・1タップ取り込み・再開 `kh_ai_gpt_run`・共有の記録 `kh_ai_share_log`）、API呼び出し、一括確認・一括登録画面、オンライン復帰時の案内、設定画面
+- `js/ai.js`：アプリ側。読み取り方法の設定（`device` / `chatgpt` / `api`、localStorage `kh_ai_cfg`）、ChatGPT半自動（番号付き画像の写し・指示文自動生成・共有シート・回答の一括取り込み・番号で自動紐付け、バッチは `kh_ai_batches`。v2.6.0〜 枚数の上限なしの一括読み取り：1〜10枚（初期3枚）ずつに自動分割・進捗・1タップ取り込み・再開 `kh_ai_gpt_run`。v2.7.0〜 送り方「写真に保存して添付」（`gptVia:'photos'`、回答の `image_batch` で別の回の画像を拒否）・共有の記録 `kh_ai_share_log`）、API呼び出し、一括確認・一括登録画面、オンライン復帰時の案内、設定画面
 - `worker/`：Claude API の中継サーバー（Cloudflare Workers、公式SDK使用）。**APIキーは Cloudflare の暗号化シークレットにのみ保存**。手順は `worker/README.md`
   - 本人認証: パスキー（Face ID / Touch ID、`worker/src/webauthn.js` で ES256 署名を検証）。初回のみ登録コード（`SETUP_CODE` シークレット）で端末登録。予備として登録コードでのログイン（5回失敗で1時間ロック）。セッション30日。**アプリの通常利用・オフライン利用にログインは不要**（AI読み取り時のみ）
   - `worker/src/guard.js`（Durable Object・1インスタンス）: 認証情報・セッション・利用額を一か所で順番に処理。**呼ぶ前に最悪費用を予約→実費で確定**するので同時要求でも月上限を超えない。1分あたりの回数・1日の枚数上限
@@ -81,7 +81,7 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト（v2.6.1、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体45件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 6×2（`touch-e2e`、WebKit と Chromium）** ＋ 既存データの移行3（`migrate-e2e`、本物の v2.2.0 からの更新）＋ 読み取り方針・簡単登録6（`quick-e2e`）＋ ChatGPT 一括読み取り 8×2（`gptrun-e2e`、Chromium と WebKit）。中継サーバーは `npm run test:worker`（16件）
+- テスト（v2.7.0、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体45件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 6×2（`touch-e2e`、WebKit と Chromium）** ＋ 既存データの移行3（`migrate-e2e`、本物の v2.2.0 からの更新）＋ 読み取り方針・簡単登録6（`quick-e2e`）＋ ChatGPT 一括読み取り 9×2（`gptrun-e2e`、Chromium と WebKit）。中継サーバーは `npm run test:worker`（16件）
   - `ai-e2e.js` は `worker/node_modules`（`@anthropic-ai/sdk`）が必要: 初回は `npm run test:worker` か `cd worker && npm install`
   - 並行してテストする場合はポートを変える: `E2E_PORT=8866 AI_E2E_PORT=8868 UX_E2E_PORT=8870 PERF_E2E_PORT=8880 SYNC_E2E_PORT=8883 SYNC_E2E_SB_PORT=8884 npm test`
   - `npm test` は最初に失敗したテストファイルで止まる（後のファイルは実行されない）点に注意
@@ -201,4 +201,4 @@ keihi-app/
 - 合成画像には日付を埋め込む／重複確認ダイアログに応答が必要
 
 ---
-**最終更新**: 2026年12月8日（v2.6.1：ChatGPT 一括読み取り 1〜10枚・1タップ取り込み・確認待ち表示・画像の軽量化）
+**最終更新**: 2026年12月8日（v2.7.0：ChatGPT 一括読み取りに「写真に保存して添付」方式）
