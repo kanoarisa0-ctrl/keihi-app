@@ -8,7 +8,8 @@
    G6. 最後まで送って一括登録 → 12件がそれぞれ1件ずつ登録され（重複・漏れなし）、一括読み取りが終わる。同じ回答の二重取り込みは拒否
    G7. 取り込み前のバッチは件数に関係なく保存され続ける（古い取り込み済みだけを整理）
    実行: node test/gptrun-e2e.js */
-const { chromium } = require('playwright');
+const { chromium, webkit } = require('playwright');
+const WEBKIT = process.env.GPTRUN_BROWSER === 'webkit'; // GPTRUN_BROWSER=webkit で Safari と同じエンジンでも実行（npm test では両方）
 const { spawn } = require('child_process');
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const OUT = path.join(__dirname, 'out-real');
@@ -43,14 +44,19 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   await startServer();
-  const dir = path.join(OUT, 'profile-gptrun');
+  const dir = path.join(OUT, 'profile-gptrun' + (WEBKIT ? '-webkit' : ''));
   fs.rmSync(dir, { recursive: true, force: true });
-  const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  const ctx = WEBKIT ? await webkit.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    : await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
   // 共有メニューの代役: 共有された枚数・指示文の有無を記録し、__shareMode='abort' のときは「キャンセル」と同じ AbortError を返す
   await ctx.addInitScript(() => {
     window.__shared = [];
     navigator.canShare = () => true;
     navigator.share = async d => { if (window.__shareMode === 'abort') throw new DOMException('Share canceled', 'AbortError'); window.__shared.push({ n: d.files.length, text: !!d.text, bytes: d.files.reduce((s, f) => s + f.size, 0) }); };
+  });
+  if (!WEBKIT) await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://localhost:${PORT}` });
+  else await ctx.addInitScript(() => { // WebKit の自動テストではクリップボードの許可を与えられないため、同じ動きの代役にする
+    let clip = ''; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { clip = String(t); }, readText: async () => clip }, configurable: true });
   });
   const page = await ctx.newPage();
   const errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -165,8 +171,9 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
       const b = await curBatch(page);
       if (!b) break;
       await page.click('#gpt-share');
-      await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
-      await page.fill('#gpt-answer', answerFor(b)); await page.click('#gpt-import');
+      // ChatGPT の回答をコピーして戻った想定 → 進行画面の「コピーした回答を取り込む」1タップで取り込み、次のバッチへ
+      await page.evaluate(t => navigator.clipboard.writeText(t), answerFor(b));
+      await page.click('#gpt-paste-run');
       await page.waitForSelector('#gpt-run');
       await page.waitForFunction(id => { const r = AI.getRun(); const c = r && AI.runState(r).cur; return !c || c.id !== id; }, b.id);
       await page.waitForFunction(() => { const r = AI.getRun(); const st = AI.runState(r); return !st.queued.length || document.querySelector('#gpt-run #gpt-prompt'); });
@@ -199,9 +206,25 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     assert.strictEqual(kept.length, 51);
   });
 
+  await step('G8. 1回の枚数は1〜10枚のすべてから選べる。バッチ番号の無い回答は、回答待ちが複数あると取り込まない。件数がバッチより多い回答も取り込まない', async () => {
+    const r = await page.evaluate(() => {
+      const mk = (id, n) => ({ id, created: new Date().toISOString(), items: Array.from({ length: n }, (_, i) => ({ label: 'R' + (i + 1), rcId: 'none' + i })), imported: false });
+      localStorage.setItem('kh_ai_batches', JSON.stringify([mk('KTEST-A', 2), mk('KTEST-B', 2)]));
+      const rec = l => ({ label: l, is_receipt: true, date: '2026-12-01', date_certain: true, total: 100, currency: 'JPY', payee: 'X', payment_method: 'cash', category: '交通費' });
+      const noId = AI.importChatgpt(JSON.stringify({ receipts: [rec('R1')] }));
+      const tooMany = AI.importChatgpt(JSON.stringify({ batch: 'KTEST-A', receipts: [rec('R1'), rec('R2'), rec('R3')] }));
+      return [noId.ok, /判定できません/.test(noId.error), tooMany.ok, /より多い/.test(tooMany.error), JSON.parse(localStorage.getItem('kh_ai_batches')).filter(b => b.imported).length];
+    });
+    assert.deepStrictEqual(r, [false, true, false, true, 0]);
+    await page.evaluate(() => { localStorage.setItem('kh_ai_batches', '[]'); AI.startRun([Store.rcs()[0].id]); });
+    await page.waitForSelector('#gpt-chunk');
+    assert.deepStrictEqual(await page.$$eval('#gpt-chunk button', bs => bs.map(b => b.dataset.v)), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+    await page.click('#gpt-run-end'); await page.evaluate(() => Sheet.closeAll());
+  });
+
   assert.deepStrictEqual(errors, [], '画面エラー: ' + errors.join(' / '));
   await ctx.close(); serverProc.kill();
   const pass = results.filter(r => r[0] === 'PASS').length;
-  console.log('\n=== 結果（ChatGPT 一括読み取り） ===\n' + pass + '/' + results.length + ' PASS');
+  console.log('\n=== 結果（ChatGPT 一括読み取り・' + (WEBKIT ? 'WebKit' : 'Chromium') + '） ===\n' + pass + '/' + results.length + ' PASS');
   process.exit(pass === results.length ? 0 : 1);
 })().catch(e => { console.error('FATAL', e); if (serverProc) serverProc.kill(); process.exit(1); });
