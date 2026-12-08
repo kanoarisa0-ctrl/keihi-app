@@ -91,7 +91,9 @@ App.views.home = root => {
   const quick = h('div', { class: 'quick', id: 'home-quick' },
     h('button', { type: 'button', class: 'quick-main', id: 'q-camera', onclick: () => Receipts.capture(true) }, icon('camera', 26), h('span', { text: '領収書を撮影' })),
     h('button', { type: 'button', class: 'quick-sub', id: 'q-exp', onclick: () => openTxForm('exp') }, icon('exp', 20), h('span', { text: '支出' })),
-    h('button', { type: 'button', class: 'quick-sub', id: 'q-inc', onclick: () => openTxForm('inc') }, icon('inc', 20), h('span', { text: '収入' })));
+    h('button', { type: 'button', class: 'quick-sub', id: 'q-inc', onclick: () => openTxForm('inc') }, icon('inc', 20), h('span', { text: '収入' })),
+    // カード明細の取り込み（領収書とは別の機能。PDF・スクリーンショット・CSV・テキスト・ChatGPT の回答。v2.13.0）
+    h('button', { type: 'button', class: 'quick-card', id: 'q-card', onclick: () => openCardImport() }, icon('card', 20), h('span', { text: 'カード明細取り込み' })));
   root.append(quick, todoBox, periodSwitch(refresh), out);
   return refresh;
 };

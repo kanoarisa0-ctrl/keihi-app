@@ -567,7 +567,7 @@ App.views.trash = root => {
 
 /* ================= メニュー（スマホ用） ================= */
 const NAV = [
-  ['home', 'ホーム', 'home'], ['tx', '取引', 'list'], ['receipts', '領収書', 'receipt'], ['settle', '経費精算', 'building'], ['card', 'カード請求額', 'card'], ['trips', '遠征・大会', 'plane'],
+  ['home', 'ホーム', 'home'], ['tx', '取引', 'list'], ['receipts', '領収書', 'receipt'], ['settle', '経費精算', 'building'], ['card', 'カード明細', 'card'], ['trips', '遠征・大会', 'plane'],
   ['projects', 'プロジェクト', 'folder'], ['tickets', '応援チケット', 'ticket'], ['analysis', '分析', 'chart'], ['tax', '確定申告', 'doc'],
   ['import', 'インポート', 'up'], ['export', '出力・バックアップ', 'down'], ['assist', 'AI補助', 'spark'], ['config', '設定', 'gear'], ['trash', 'ごみ箱', 'trash'],
 ];

@@ -172,6 +172,7 @@ details.more>*+*{margin-top:12px}
 .period-label{font-weight:700;min-width:7.5em;text-align:center}
 .quick{display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:8px}
 .quick button{min-height:64px;border-radius:var(--r);display:flex;align-items:center;justify-content:center;gap:8px;font-weight:700;border:1px solid var(--line);background:var(--bg);touch-action:manipulation}
+.quick .quick-card{grid-column:1/-1;min-height:52px}
 .quick .quick-main{background:var(--btn-bg);color:var(--btn-fg);border-color:var(--btn-bg)}
 .hero{border:1px solid var(--line);border-radius:var(--r);padding:var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-3);background:var(--bg);box-shadow:var(--shadow-sm)}
 .hero-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
@@ -443,6 +444,12 @@ details.cm-filters>.field,details.cm-filters>.btn{margin:0 12px 12px}
 .cm-date{font-size:.8125rem;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .cm-match{grid-area:match;display:grid;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:"rc cstore camt" "rc cdate rate" "rc tags tags";gap:2px 8px;align-items:center;margin:8px -12px 0;padding:8px 12px;border-top:1px solid var(--line);background:var(--surface)}
 .cm-match.best{background:var(--ok-bg)} .cm-match.none{display:block;font-size:.875rem}
+.cm-fx small,.cm-jpy small{display:block;font-size:.6875rem;font-weight:400;color:var(--ink2)}
+.cm-st .cm-edit{min-height:32px;padding:2px 10px;margin-left:auto}
+.cm-combine{cursor:default} .cm-combine .btn{justify-self:start;white-space:normal;text-align:left}
+.cmb-list{border:1px solid var(--line);border-radius:var(--r);overflow:hidden} .cmb-list .cm-row:first-child{border-top:0}
+.cmb-sum.ok{color:var(--pos);font-weight:600}
+.tx-row.static.cc-row,.tx-row.static.cc-row:has(.tx-main:first-child){grid-template-columns:1fr} .cc-row .row-acts{justify-content:flex-start}
 .cm-row{display:grid;grid-template-columns:24px 44px minmax(0,1fr) auto;grid-template-areas:"in rc cstore camt" "in rc cdate rate" "in rc tags tags";gap:2px 8px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);min-height:52px;cursor:pointer}
 .cm-row>input{grid-area:in}
 .cm-row.best{background:var(--ok-bg)} .cm-row.taken{opacity:.45;cursor:not-allowed}

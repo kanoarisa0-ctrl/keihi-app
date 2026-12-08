@@ -297,6 +297,45 @@ const Fin = (() => {
         return { id: t.id, score: Math.round(ps * 50) + (full ? 30 : 0) + (fxSame ? 20 : 0) + (t.cardMatched ? 10 : 0), how: 'refund', full };
       }).filter(Boolean).sort((a, b) => b.score - a.score);
   }
+  /* 1件のカード決済に複数の支出（別々の領収書）が当たる組み合わせ（v2.13.0）。自動では確定しない（要確認で本人が選ぶ）
+     条件: 利用日が近い（円 ±1日・外貨 ±3日）・カードが矛盾しない・未照合の支出 2〜4件・同じ通貨・店名が明細と近い（各 0.5 以上）
+       円: 支払額の合計 ＝ 明細の円（±1円）／外貨: 現地通貨の合計 ＝ 明細の外貨の金額、明細に外貨が無ければ逆算レートが自然（good・near）
+     返り値: [{ id: 'multi:a,b', ids, score, how: 'multi', sum, cur, rate?, rc? }]（点数の高い順・最大3件） */
+  const MULTI_MAX = 4;
+  const multiIds = v => String(v || '').startsWith('multi:') ? String(v).slice(6).split(',').filter(Boolean) : null;
+  function multiCands(line, txs, opt, used) {
+    if (!(line.amount > 0)) return [];
+    const near = txs.filter(t => t && !t.del && t.kind === 'exp' && !t.cardMatched && !(t.billed > 0) && !(used && used.has(t.id)))
+      .map(t => ({ t, dd: Math.abs(dayNum(line.date) - dayNum(t.date)), ps: payeeSim(line.payee, t.payee) }))
+      .filter(x => x.dd <= (x.t.cur && x.t.cur !== 'JPY' ? 3 : 1) && (x.ps >= 0.5 || (opt.alias && opt.alias[normP(line.payee)] === normP(x.t.payee))))
+      .filter(x => { const tc = opt.cardOf ? opt.cardOf(x.t) : null; return !(tc && opt.card && tc.id !== opt.card.id) && !(tc && tc.last4 && line.card4 && tc.last4 !== line.card4); })
+      .sort((a, b) => a.dd - b.dd || b.ps - a.ps).slice(0, 14);
+    const out = [], fee = line.fee > 0 ? line.fee : 0;
+    const byCur = new Map(); near.forEach(x => { const c = x.t.cur || 'JPY'; if (!byCur.has(c)) byCur.set(c, []); byCur.get(c).push(x); });
+    for (const [cur, list] of byCur) {
+      if (list.length < 2) continue;
+      if (cur !== 'JPY' && line.cur && line.cur !== cur) continue;
+      const fx = cur !== 'JPY';
+      const pick = [];
+      const test = () => {
+        const sum = Math.round(pick.reduce((n, x) => n + (fx ? x.t.amount : C().eff(x.t)), 0) * 100) / 100;
+        let how = null, base = 0, rate = null, rc = null;
+        if (!fx) { if (Math.abs(sum - line.amount) <= 1) { how = 'jpy'; base = 55; } }
+        else if (line.foreign > 0) { if (Math.abs(sum - line.foreign) < 0.01) { how = 'foreign'; base = 55; } }
+        else if (sum > 0) {
+          rate = Math.round((line.amount - fee) / sum * 100) / 100;
+          rc = rateCheck((line.amount - fee) / sum, refRate(opt.pool, cur, line.date));
+          if (rc && (rc.cls === 'good' || rc.cls === 'near')) { how = 'rate'; base = rc.cls === 'good' ? 40 : 28; }
+        }
+        if (!how) return;
+        const ids = pick.map(x => x.t.id), ps = pick.reduce((n, x) => n + x.ps, 0) / pick.length, dd = Math.max(...pick.map(x => x.dd));
+        out.push(Object.assign({ id: 'multi:' + ids.join(','), ids, how: 'multi', by: how, sum, cur, score: base + Math.round(ps * 20) - dd * 3 - (ids.length - 2) * 5 }, rate ? { rate, rc } : {}));
+      };
+      const walk = start => { if (pick.length >= 2) test(); if (pick.length === MULTI_MAX || out.length > 50) return; for (let i = start; i < list.length; i++) { pick.push(list[i]); walk(i + 1); pick.pop(); } };
+      walk(0);
+    }
+    return out.sort((a, b) => b.score - a.score).slice(0, 3);
+  }
   /* 割り当て問題（点数の合計が最大）: rows[i] = 行 i の候補 [{id, score}]。返り値: 行ごとの id（割り当てなしは null）。
      候補を共有する行どうしのまとまりごとに解く（ハンガリー法）。大きすぎるまとまりは点数の高い組み合わせから順に決める */
   function assignMax(rows) {
@@ -378,6 +417,32 @@ const Fin = (() => {
       if (r.cands.length) r.status = 'cands';
       else if (!r.hidden.length) r.best = null;
     }
+    // 1件の決済に複数の支出（別々の領収書）。確実な一致に使った支出は使わない。組み合わせの点数が1件ずつの最有力より高い行は、組み合わせを最有力にする
+    // （点数の高い組み合わせから順に。使った支出をほかの行が最有力にしていたら、その行は次の候補へ）
+    const used = new Set(); for (const r of res) if (r.pick) used.add(r.pick);
+    const wins = [];
+    for (const r of open) {
+      if (r.status === 'matched' || r.status === 'refund' || !(r.line.amount > 0)) continue;
+      const m = multiCands(r.line, exp, opt, used);
+      if (!m.length) continue;
+      r.multi = m;
+      if (!r.best || m[0].score > (r.bestScore || 0)) wins.push(r);
+    }
+    wins.sort((a, b) => b.multi[0].score - a.multi[0].score);
+    const inMulti = new Set();
+    for (const r of wins) {
+      const m = r.multi.find(x => x.ids.every(id => !inMulti.has(id)));
+      if (!m) continue;
+      m.ids.forEach(id => inMulti.add(id)); r.best = m.id; r.bestScore = m.score; r.status = 'cands';
+    }
+    if (inMulti.size) {
+      const bests = new Set(open.map(r => r.best).filter(Boolean));
+      for (const r of open) {
+        if (!r.best || String(r.best).startsWith('multi:') || !inMulti.has(r.best)) continue;
+        const c = r.cands.find(x => !inMulti.has(x.id) && !bests.has(x.id));
+        r.best = c ? c.id : null; r.bestScore = c ? c.score : 0; if (c) bests.add(c.id);
+      }
+    }
     return res;
   }
   const KEEP = ['billed', 'rate', 'jpy', 'rateMissing', 'fxSource', 'cardMatched', 'fee', 'card', 'refunds', 'refundJpy'];
@@ -418,6 +483,29 @@ const Fin = (() => {
           rate: fx ? Math.round(l.amount / l.foreign * 10000) / 10000 : 1, jpy: l.amount, billed: fx ? l.amount : null, fxSource: fx ? { src: 'カード確定請求額', at } : undefined,
           cat: '', method: opt.method || 'クレジットカード', burden: 'self', tax: 'review', taxRatio: 100, memo: 'カード明細から登録', receiptIds: [], selfJpy: null, settle: null,
           src: 'card-import', importId: opt.impId, cardMatched: { at, imp: opt.impId, line: lineRef, diff: 0, fp: l.fp }, card: (opt.card && opt.card.id) || undefined, fee: l.fee || undefined, tripId: (opt.tripFor && opt.tripFor(l.date)) || null });
+        fps.push(l.fp); continue;
+      }
+      const mids = multiIds(s);
+      if (mids) { // 1件の決済に複数の支出（v2.13.0）: 円の請求額・手数料を現地通貨（円の支出は支払額）の割合で分ける。端数は最後の支出に
+        const ts = mids.map(id => txById(id)).filter(Boolean);
+        if (ts.length !== mids.length || ts.some(t => usedTx.has(t.id))) continue;
+        ts.forEach(t => usedTx.add(t.id));
+        const w = ts.map(t => (t.cur && t.cur !== 'JPY' ? t.amount : C().eff(t)) || 0), W = w.reduce((n, x) => n + x, 0) || 1;
+        let restAmt = l.amount, restFee = l.fee || 0;
+        ts.forEach((t, i) => {
+          const last = i === ts.length - 1;
+          const share = last ? restAmt : Math.round(l.amount * w[i] / W), feeShare = last ? restFee : Math.round((l.fee || 0) * w[i] / W);
+          restAmt -= share; restFee -= feeShare;
+          const before = {}; KEEP.forEach(k => { if (t[k] !== undefined) before[k] = t[k]; });
+          const fx = t.cur && t.cur !== 'JPY', lock = locked(t), setBilled = fx && !(t.billed > 0) && !lock;
+          let after = setBilled ? withBilled(t, share, at) : Object.assign({}, t);
+          const diff = setBilled ? 0 : share - C().eff(t);
+          after.cardMatched = Object.assign({ at, imp: opt.impId, line: lineRef, diff, fp: l.fp, before, group: mids, share }, lock && fx && !(t.billed > 0) ? { pendingBilled: share } : {});
+          if (feeShare && setBilled) after.fee = feeShare;
+          if (opt.card && opt.card.id && !t.card) after.card = opt.card.id;
+          const u = Object.assign({ id: t.id, before, after }, lock && (diff || (fx && !(t.billed > 0))) ? { review: 'locked' } : diff ? { review: 'diff' } : {});
+          updates.push(u); byId.set(t.id, u);
+        });
         fps.push(l.fp); continue;
       }
       const t = txById(s); if (!t || usedTx.has(t.id)) continue; usedTx.add(t.id);
@@ -663,6 +751,6 @@ const Fin = (() => {
   return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, ratePool, refRate, rateCheck, RATE_HINT, buildApply, revert, mergeTwin, hash, normP,
     last4, cards, cardForMethod, cardLabel, parseAiStatement, parseTextStatement, pdfTextLines, textLast4, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
     FIELDS, FIELD_LABEL, BUILTIN_TEMPLATES, GROUP_BY, DATE_FORMATS, templates, activeColumns, renderRows, fmtDateBy, buildSettlement, eligibility,
-    DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE, assignMax };
+    DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE, assignMax, multiCands, multiIds };
 })();
 if (typeof module !== 'undefined') module.exports = Fin;

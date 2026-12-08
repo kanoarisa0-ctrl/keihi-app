@@ -919,4 +919,25 @@ t('照合の全体最適（v2.12.0）: 同じ店・同じ日の複数の利用�
   const amb = Fin.matchStatement([L(0, '2026-11-20', 'コンビニ', 1000)], [T('c1', '2026-11-20', 'コンビニA', 1000), T('c2', '2026-11-21', 'コンビニB', 1000)], {});
   assert.strictEqual(amb[0].status, 'cands');
 });
+t('1件のカード決済に複数の支出（v2.13.0）: 組み合わせの候補（外貨の合計・円の合計）、1件ずつの弱い候補より優先、請求額・手数料を金額の割合で分ける', () => {
+  const E = o => Object.assign({ kind: 'exp', method: 'クレジットカード', receiptIds: [], cur: 'JPY', rate: 1 }, o);
+  const txs = [E({ id: 'm1', date: '2026-11-03', payee: 'Restaurant Lumière', cur: 'EUR', amount: 30, rate: 0, jpy: 0, rateMissing: true }), E({ id: 'm2', date: '2026-11-03', payee: 'Restaurant Lumière', cur: 'EUR', amount: 20, rate: 0, jpy: 0, rateMissing: true }),
+    E({ id: 'k1', date: '2026-11-04', payee: 'ラーメン一番', amount: 1200, jpy: 1200 }), E({ id: 'k2', date: '2026-11-04', payee: 'ラーメン一番', amount: 800, jpy: 800 }), E({ id: 'x', date: '2026-11-03', payee: 'Other', cur: 'EUR', amount: 50, rate: 0, jpy: 0, rateMissing: true, cardMatched: { at: 'x' } })];
+  const L = [{ idx: 0, fp: 'a', date: '2026-11-03', payee: 'RESTAURANT LUMIERE PARIS', amount: 8650, fee: 250, foreign: 50, cur: 'EUR' }, { idx: 1, fp: 'b', date: '2026-11-04', payee: 'ﾗｰﾒﾝ一番', amount: 2000 }, { idx: 2, fp: 'c', date: '2026-11-09', payee: 'AMAZON', amount: 5000 }];
+  const r = Fin.matchStatement(L, txs, {}, { rateHints: { EUR: 165 } });
+  assert.strictEqual(r[0].best, 'multi:m1,m2'); assert.strictEqual(r[0].status, 'cands', '組み合わせを自動で確定した');
+  assert.strictEqual(r[1].best, 'multi:k1,k2');
+  assert.ok(!(r[2].multi || []).length && r[2].best == null, '関係のない行に組み合わせを出した');
+  assert.deepStrictEqual(Fin.multiIds('multi:a,b'), ['a', 'b']); assert.strictEqual(Fin.multiIds('a'), null);
+  const p = Fin.buildApply(r, new Map([[0, r[0].best], [1, r[1].best], [2, 'skip']]), id => txs.find(t => t.id === id), { at: 'now', impId: 'm', newId: i => 'n' + i });
+  const u = Object.fromEntries(p.updates.map(x => [x.id, x.after]));
+  assert.strictEqual(u.m1.billed + u.m2.billed, 8650, '請求額の合計が明細と違う');
+  assert.deepStrictEqual([u.m1.billed, u.m2.billed, u.m1.fee, u.m2.fee], [5190, 3460, 150, 100]);
+  assert.deepStrictEqual(u.m1.cardMatched.group, ['m1', 'm2']); assert.strictEqual(u.m1.cardMatched.fp, 'a');
+  assert.deepStrictEqual([u.k1.cardMatched.share, u.k2.cardMatched.share, u.k1.cardMatched.diff, u.k2.cardMatched.diff], [1200, 800, 0, 0]);
+  assert.strictEqual(p.creates.length, 0); assert.deepStrictEqual(p.fps.sort(), ['a', 'b', 'c']);
+  // 同じ支出を2つの決済に使わない
+  const p2 = Fin.buildApply(r, new Map([[0, 'multi:m1,m2'], [1, 'multi:m1,k1']]), id => txs.find(t => t.id === id), { at: 'now', impId: 'm', newId: i => 'n' + i });
+  assert.deepStrictEqual(p2.updates.map(x => x.id).sort(), ['m1', 'm2']);
+});
 console.log('\n' + n + ' unit tests passed');

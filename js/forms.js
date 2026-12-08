@@ -681,6 +681,7 @@ function openAddMenu() {
     h('button', { type: 'button', class: 'add-item primary', id: 'add-camera', onclick: () => { s.close(); Receipts.capture(true); } }, icon('camera', 28), h('span', {}, h('b', { text: '領収書を撮影' }), h('small', { text: '画像を保存。AIで自動入力、または手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-file', onclick: () => { s.close(); Receipts.capture(false); } }, icon('image', 28), h('span', {}, h('b', { text: '写真・PDFから追加' }), h('small', { text: '複数選択できます' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-paste', onclick: () => { s.close(); Receipts.paste(); } }, icon('copy', 28), h('span', {}, h('b', { text: 'コピーした画像を貼り付け' }), h('small', { text: 'スクリーンショット・Web の領収書など（Mac は ' + Clip.keyHint() + ' でも可）' }))),
+    h('button', { type: 'button', class: 'add-item', id: 'add-card', onclick: () => { s.close(); openCardImport(); } }, icon('card', 28), h('span', {}, h('b', { text: 'カード明細を取り込む' }), h('small', { text: 'PDF・スクリーンショット・CSV・コピーした明細・ChatGPT の回答（領収書とは別）' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-exp', onclick: () => { s.close(); openTxForm('exp'); } }, icon('exp', 28), h('span', {}, h('b', { text: '支出を手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-inc', onclick: () => { s.close(); openTxForm('inc'); } }, icon('inc', 28), h('span', {}, h('b', { text: '収入を登録' })))) });
 }

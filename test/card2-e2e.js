@@ -128,7 +128,7 @@ const STATEMENT = {
     await page.waitForSelector('#ci-sum');
     assert.match(await page.textContent('#ci-sum'), /明細 5行/);
     const c = await counts(page);
-    assert.deepStrictEqual([c['確定候補'], c['要確認'], c['領収書なし'], c['カード明細未確定'], c['照合済み'], c['対象外'], c['保留']], [1, 3, 1, 5, 0, 0, 0], JSON.stringify(c));
+    assert.deepStrictEqual([c['確定候補'], c['要確認'], c['領収書なし'], c['カード明細未確定'], c['照合済み'], c['私的利用・対象外'], c['保留']], [1, 3, 1, 5, 0, 0, 0], JSON.stringify(c));
     // 件数をタップすると、その一覧に切り替わる
     await tab(page, 'norc');
     assert.ok(await page.isVisible('.cm-line[data-cat="norc"]'), '領収書なしの明細が一覧に出ない');
