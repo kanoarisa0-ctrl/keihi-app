@@ -35,8 +35,8 @@ const STATEMENT = {
   batch: 'S261201-TEST', kind: 'card_statement', card_last4: '4321', lines: [
     // u1: パリのホテル（外貨の金額が一致・利用日が同じ）→ 確実な一致。手数料は別の列
     { date: '2026-11-05', post_date: '2026-11-09', payee: 'HTL PARIS OPERA 0042', amount_jpy: 24512, fee_jpy: 400, foreign_amount: 150, currency: 'EUR', refund: false },
-    // u2: レート未確定のカフェ。明細に外貨の金額が無い（店名と日付だけ）→ 候補あり
-    { date: '2026-11-06', payee: 'LE PETIT CAFE', amount_jpy: 2010, refund: false },
+    // u2: レート未確定のカフェ。明細に外貨の金額が無く、店名の表記も違う → 逆算レートで u2 が最有力の候補（u2b・u2c はレートが不自然で隠す）
+    { date: '2026-11-06', payee: 'CB*SQ PARIS 75011', amount_jpy: 2010, refund: false },
     // L1: 申請済みのタクシー（外貨の金額が一致）→ 書き換えず要確認
     { date: '2026-11-07', payee: 'TAXI G7', amount_jpy: 4950, foreign_amount: 30, currency: 'EUR', refund: false },
     // 明細だけにある利用 → 新規登録の候補
@@ -67,10 +67,12 @@ const STATEMENT = {
     const E = o => Store.put('tx', Object.assign({ kind: 'exp', tax: 'target', taxRatio: 100, receiptIds: [], selfJpy: null, memo: '', burden: 'self', method: 'クレジットカード', tripId: 'T1' }, o));
     E({ id: 'u1', date: '2026-11-05', payee: 'Hotel Paris Opéra', cat: '宿泊費', cur: 'EUR', amount: 150, rate: 160, jpy: 24000, fxSource: { src: 'frankfurter.app (ECB)' }, receiptIds: ['rcU1'], burden: 'adv_company', settle: { status: 'unfiled' } });
     E({ id: 'u2', date: '2026-11-06', payee: 'Le Petit Café', cat: '食費', cur: 'EUR', amount: 12, rate: 0, jpy: 0, rateMissing: true });
+    E({ id: 'u2b', date: '2026-11-06', payee: 'Le Petit Café', cat: '食費', cur: 'EUR', amount: 30, rate: 0, jpy: 0, rateMissing: true });
+    E({ id: 'u2c', date: '2026-11-06', payee: 'Le Petit Café', cat: '食費', cur: 'EUR', amount: 4, rate: 0, jpy: 0, rateMissing: true });
     E({ id: 'L1', date: '2026-11-07', payee: 'Taxi G7', cat: '交通費', cur: 'EUR', amount: 30, rate: 160, jpy: 4800, burden: 'adv_company', settle: { status: 'filed', batchId: 'B0' } });
     Store.put('misc', { id: 'B0', _t: 'batch', title: '大会の立替', target: 'adv_company', txIds: ['L1'], status: 'filed', filedDate: '2026-11-20' });
     App.period = '2026-11'; App.mode = 'month';
-    await Promise.all(['u1', 'u2', 'L1', 'B0', 'T1', 'rcU1', 'rcN1'].map(id => Store.written(id)));
+    await Promise.all(['u1', 'u2', 'u2b', 'u2c', 'L1', 'B0', 'T1', 'rcU1', 'rcN1'].map(id => Store.written(id)));
   });
 
   await step('K1. カードの登録は名前と下4桁だけ（番号全体は拒否）。支払い方法にも加わる', async () => {
@@ -90,7 +92,7 @@ const STATEMENT = {
     assert.ok(!JSON.stringify(S).includes('4111111111114321'), 'カード番号全体が保存されている');
     assert.ok(S.methods.includes('楽天テストカード'), '支払い方法に追加されていない');
     // 既存の外貨カード払いをこのカードの利用にしておく
-    await page.evaluate(() => { const id = Store.st.settings.cards[0].id; for (const x of ['u1', 'u2', 'L1']) Store.put('tx', Object.assign({}, Store.st.tx.get(x), { card: id })); });
+    await page.evaluate(() => { const id = Store.st.settings.cards[0].id; for (const x of ['u1', 'u2', 'u2b', 'u2c', 'L1']) Store.put('tx', Object.assign({}, Store.st.tx.get(x), { card: id })); });
   });
 
   await step('K2. 外貨のカード払いは為替レートなしで保存でき、「カード請求額未確定」と表示される', async () => {
@@ -124,7 +126,7 @@ const STATEMENT = {
     const stats = await page.$$eval('#ci-stats .stat-v', els => els.map(e => e.textContent));
     assert.deepStrictEqual(stats.slice(0, 3), ['2件', '1件', '1件'], '一致・候補あり・該当なしの件数: ' + stats);
     const c = await counts(page);
-    assert.deepStrictEqual([c['照合済み'], c['照合候補あり'], c['領収書なし'], c['カード明細未確定']], [0, 2, 1, 3], JSON.stringify(c));
+    assert.deepStrictEqual([c['照合済み'], c['照合候補あり'], c['領収書なし'], c['カード明細未確定']], [0, 2, 1, 5], JSON.stringify(c));
     assert.strictEqual(c['要確認'], 2, '返金と申請済みの照合が要確認に入らない: ' + JSON.stringify(c));
     await page.screenshot({ path: path.join(OUT, 'card2-over.png'), fullPage: true });
   });
@@ -150,6 +152,19 @@ const STATEMENT = {
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForSelector('#ci-results');
     assert.ok(await page.$('#ci-c-0-u2, [id^="ci-c-"][id$="-u2"]'), 'u2 の候補が表示されない');
+    // 逆算レート（2010円 ÷ 12 EUR = 167.50円）を表示し、最有力として強調・初期選択。レートが不自然な u2b（67円）・u2c（502円）は隠す
+    const row = page.locator('.cm-row.best[data-cand="u2"]');
+    assert.ok(await row.isVisible(), '最有力が強調されていない');
+    assert.match(await row.textContent(), /167\.50円/);
+    assert.match(await row.textContent(), /最有力/);
+    assert.ok(await page.isChecked('[id^="ci-c-"][id$="-u2"]'), '最有力が選ばれていない');
+    assert.ok(!(await page.isVisible('[data-cand="u2b"]')), 'レートが不自然な候補が通常表示に出ている');
+    assert.strictEqual(await page.locator('.cm-line:has([data-cand="u2"]) .cm-row[data-cand]:visible').count(), 1, '現実的な候補だけを表示');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(200);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, 'iPhone幅で横スクロール');
+    await page.locator('.cm-line:has([data-cand="u2"])').screenshot({ path: path.join(OUT, 'card2-cands-iphone.png') });
+    await page.setViewportSize({ width: 1280, height: 800 });
   });
 
   await step('K6. 候補を選び、返金を元の支出に、明細だけの利用を新規の支出として反映（返金は実際の支払額から差し引く）', async () => {
@@ -182,7 +197,7 @@ const STATEMENT = {
   });
 
   await step('K8. 同じ明細を CSV でもう一度取り込んでも、二重に登録・照合しない', async () => {
-    const csv = '利用日,利用店名,利用金額,現地通貨額,通貨\n2026/11/05,HOTEL PARIS OPERA,24912,150.00,EUR\n2026/11/06,LE PETIT CAFE,2010,12.00,EUR\n2026/11/08,MONOPRIX,3300,20.00,EUR\n2026/11/20,NEW SHOP,1000,,\n';
+    const csv = '利用日,利用店名,利用金額,現地通貨額,通貨\n2026/11/05,HOTEL PARIS OPERA,24912,150.00,EUR\n2026/11/06,CB*SQ PARIS 75011,2010,12.00,EUR\n2026/11/08,MONOPRIX,3300,20.00,EUR\n2026/11/20,NEW SHOP,1000,,\n';
     const p = path.join(OUT, 'stmt.csv'); fs.writeFileSync(p, csv);
     const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#ci-pick')]);
     await fc.setFiles(p);
@@ -234,7 +249,7 @@ const STATEMENT = {
     await page.keyboard.press('Escape');
     await page.evaluate(() => { document.querySelectorAll('.sheet-close, [aria-label="閉じる"]').forEach(b => b.click()); });
     const r = await page.evaluate(() => Calc.tripSummary(Store.all('trip')[0], Store.txs()));
-    assert.strictEqual(r.nMissing, 1, 'レート未確定の件数（u2 を解除した分）');
+    assert.strictEqual(r.nMissing, 3, 'レート未確定の件数（u2 を解除した分と u2b・u2c）');
   });
 
   await step('K12. PDF・スクリーンショットの明細は、ページを画像にして ChatGPT 用の指示文（依頼ID付き）を用意する', async () => {

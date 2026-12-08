@@ -134,8 +134,49 @@ const Fin = (() => {
     return na + nb ? 2 * inter / (na + nb) : 0;
   }
   const DAY_WINDOW = 5, DAY_WINDOW_MAX = 10, AUTO_SCORE = 70, AUTO_GAP = 15;
-  /* 1行と1取引の照合スコア。条件を満たさなければ null */
-  /* opt: { card: 取り込むカード {id,last4}, cardOf: 取引→カード, alias: {明細の店名(正規化) → 取引の支払先(正規化)} } */
+  /* ---------- 為替レートによる照合（v2.8.1） ----------
+     カードの請求額（円）÷ 現地通貨の金額 ＝ 逆算レート。利用日ごろの参考レートと比べ、現実的でない候補は通常の表示から外す。
+     カード会社の換算は市場レートに海外事務手数料（おおむね1.6〜3%）を上乗せするため、参考レートの約1.02倍を最も自然とみなす。
+     参考レートの出どころ（信頼できる順）: この明細の外貨の金額がある行・カード確定済みの取引（実際の換算）／取引に保存された利用日のレート（ECB）
+     → 端末に記録した直近のレート → 下の目安表（概算。これだけのときは判定を緩くする） */
+  const FEE_MID = 1.02, FEE_MAX = 1.04;
+  const RATE_HINT = { USD: 150, EUR: 170, GBP: 200, CHF: 185, AUD: 98, NZD: 88, CAD: 108, HKD: 19.5, MOP: 18.8, CNY: 21, TWD: 4.8, KRW: 0.108, SGD: 115, THB: 4.5, MYR: 35, PHP: 2.6, IDR: 0.0093, VND: 0.0058, INR: 1.75, AED: 41, SEK: 15, NOK: 14, DKK: 23, PLN: 40, CZK: 6.8, HUF: 0.42, TRY: 3.6, MXN: 8, BRL: 27, ZAR: 8.3 };
+  /* 参考レートの材料を集める。extra: { 通貨: レート }（端末の直近の取得値など） */
+  function ratePool(txs, lines, extra) {
+    const pool = {}, add = (cur, date, rate, kind) => { if (cur && cur !== 'JPY' && rate > 0 && isFinite(rate)) (pool[cur] = pool[cur] || []).push({ d: dayNum(date), rate, kind }); };
+    for (const t of txs || []) {
+      if (!t || t.del || !t.cur || t.cur === 'JPY' || !(t.amount > 0)) continue;
+      if (t.billed > 0) add(t.cur, t.date, (t.billed - (t.fee > 0 ? t.fee : 0)) / t.amount / FEE_MID, 'card');
+      else if (t.rate > 0 && !(t.fxSource && /前回/.test(t.fxSource.src || ''))) add(t.cur, (t.fxSource && t.fxSource.asOf) || t.date, t.rate, 'market');
+    }
+    for (const l of lines || []) if (l.foreign > 0 && l.cur && l.amount > 0) add(l.cur, l.date, (l.amount - (l.fee > 0 ? l.fee : 0)) / l.foreign / FEE_MID, 'card');
+    for (const [cur, r] of Object.entries(extra || {})) if (r > 0) add(cur, '', r, 'hint');
+    return pool;
+  }
+  const median = a => { const s = a.slice().sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  /* 利用日ごろの参考レート（市場レート相当）: { rate, src: 'data'|'hint'|'builtin' } | null */
+  function refRate(pool, cur, date) {
+    const list = (pool && pool[cur]) || [], d = dayNum(date);
+    const near = list.filter(x => x.kind !== 'hint' && isFinite(x.d) && Math.abs(x.d - d) <= 45);
+    if (near.length) return { rate: median(near.map(x => x.rate)), src: 'data' };
+    const far = list.filter(x => x.kind !== 'hint');
+    if (far.length) return { rate: median(far.map(x => x.rate)), src: 'hint' };
+    const hint = list.filter(x => x.kind === 'hint');
+    if (hint.length) return { rate: median(hint.map(x => x.rate)), src: 'hint' };
+    return RATE_HINT[cur] ? { rate: RATE_HINT[cur], src: 'builtin' } : null;
+  }
+  /* 逆算レートの判定: good（手数料込みで自然）/ near / weak / off（現実的でない → 通常は表示しない） */
+  function rateCheck(implied, ref) {
+    if (!(implied > 0) || !ref || !(ref.rate > 0)) return null;
+    const ratio = implied / ref.rate, dev = Math.abs(Math.log(ratio / FEE_MID));
+    const lim = ref.src === 'data' ? [0.045, 0.10, 0.18] : ref.src === 'hint' ? [0.07, 0.13, 0.22] : [0, 0.15, 0.28];
+    const cls = dev <= lim[0] ? 'good' : dev <= lim[1] ? 'near' : dev <= lim[2] ? 'weak' : 'off';
+    return { cls, ratio: Math.round(ratio * 1000) / 1000, pct: Math.round((ratio - 1) * 1000) / 10, ref: Math.round(ref.rate * 10000) / 10000, src: ref.src };
+  }
+  const RATE_SCORE = { good: 45, near: 30, weak: 10 };
+  /* 1行と1取引の照合スコア。条件を満たさなければ null。
+     opt: { card: 取り込むカード, cardOf: 取引→カード, alias: 覚えた表記ゆれ, pool: ratePool の結果 }
+     返り値: { id, score, how, dd, ps, diff, rate?（逆算レート）, rc?（rateCheck の結果）, off?（現実的でないレート → 通常は表示しない） } */
   function scoreCandidate(line, t, opt) {
     opt = opt || {};
     if (!t || t.del || t.kind !== 'exp' || t.cardMatched) return null;
@@ -143,22 +184,37 @@ const Fin = (() => {
     const dd = Math.min(Math.abs(dayNum(line.date) - dayNum(t.date)), line.post ? Math.abs(dayNum(line.post) - dayNum(t.date)) : Infinity);
     const fxT = t.cur && t.cur !== 'JPY';
     if (!(dd <= (fxT || line.foreign ? DAY_WINDOW_MAX : DAY_WINDOW))) return null;
-    // 利用したカード: 両方わかっていて違えば対象外
+    // 利用したカード・通貨: 両方わかっていて違えば対象外
     const tc = opt.cardOf ? opt.cardOf(t) : null;
     if (tc && opt.card && tc.id !== opt.card.id) return null;
     if (tc && tc.last4 && line.card4 && tc.last4 !== line.card4) return null;
+    if (fxT && line.cur && line.cur !== 'JPY' && line.cur !== t.cur && !(t.billed > 0)) return null;
     const eff = C().eff(t);
     let ps = payeeSim(line.payee, t.payee);
     if (opt.alias && opt.alias[normP(line.payee)] === normP(t.payee)) ps = 1; // 以前に本人が確定した表記ゆれ
-    let how = null;
-    if (line.foreign > 0 && fxT && Math.abs((t.amount || 0) - line.foreign) < 0.01 && (!line.cur || line.cur === t.cur)) how = 'foreign';
-    else if (Math.abs(eff - line.amount) <= 1 && (!fxT || !line.cur || line.cur === t.cur || t.billed > 0)) how = 'jpy';
-    else if (fxT && !(t.billed > 0) && t.jpy > 0 && Math.abs(t.jpy - line.amount) / line.amount <= 0.07 && (!line.cur || line.cur === t.cur)) how = 'approx';
-    else if (fxT && !(t.billed > 0) && !(t.jpy > 0) && !line.foreign && ps >= 0.75 && dd <= DAY_WINDOW) how = 'payee'; // レート未確定で金額を比べられない: 店名と日付だけ（必ず確認）
+    // 逆算レート（手数料が別の列なら除いて比べる）と、利用日ごろの参考レートとの比較
+    let rate = null, rc = null;
+    if (fxT && t.amount > 0 && line.amount > 0 && !(t.billed > 0)) {
+      rate = Math.round((line.amount - (line.fee > 0 ? line.fee : 0)) / t.amount * 100) / 100;
+      // 取引に利用日のレートが保存されていれば、それが最も正確な参考（ほかは明細・他の取引・目安から）
+      const own = t.rate > 0 && t.jpy > 0 && !(t.fxSource && /前回/.test(t.fxSource.src || '')) ? { rate: t.rate, src: 'data' } : null;
+      rc = rateCheck((line.amount - (line.fee > 0 ? line.fee : 0)) / t.amount, own || refRate(opt.pool, t.cur, t.date));
+    }
+    let how = null, base = 0;
+    if (line.foreign > 0 && fxT && Math.abs((t.amount || 0) - line.foreign) < 0.01 && (!line.cur || line.cur === t.cur)) { how = 'foreign'; base = 60; }
+    else if (Math.abs(eff - line.amount) <= 1 && (!fxT || !line.cur || line.cur === t.cur || t.billed > 0)) { how = 'jpy'; base = 60; }
+    else if (fxT && line.foreign > 0 && (!line.cur || line.cur === t.cur)) return null; // 明細の外貨の金額と違う
+    else if (fxT && !(t.billed > 0) && t.jpy > 0 && Math.abs(t.jpy - line.amount) / line.amount <= 0.07) { how = 'approx'; base = 35 + (rc && rc.ratio >= 0.995 && rc.ratio <= FEE_MAX ? 10 : 0); }
+    else if (fxT && !(t.billed > 0) && t.jpy > 0) return null; // 利用日のレートで換算した額から7%超ずれる
+    else if (fxT && !(t.billed > 0) && rc && rc.cls !== 'off') { how = 'rate'; base = RATE_SCORE[rc.cls] - (rc.src === 'builtin' ? 10 : 0); }
+    else if (fxT && !(t.billed > 0) && !rc && !line.foreign && ps >= 0.75 && dd <= DAY_WINDOW) { how = 'payee'; base = 25; } // 参考レートが全く無い: 店名と日付だけ（必ず確認）
+    else if (fxT && rc && rc.cls === 'off' && ps >= 0.5) { how = 'rate'; base = 0; } // 店名は近いがレートが現実的でない → 通常は表示しない
     if (!how) return null;
-    const base = how === 'foreign' || how === 'jpy' ? 60 : how === 'approx' ? 35 : 25;
-    const score = base + (DAY_WINDOW - dd) * 3 + Math.round(ps * 25) + (tc && opt.card && tc.id === opt.card.id ? 5 : 0);
-    return { id: t.id, score, how, dd, ps, diff: line.amount - eff };
+    const off = !!(rc && rc.cls === 'off');
+    // 外貨の金額が一致しても、逆算レートが現実的でなければ（通貨の読み違い等）確実とはしない
+    const penalty = how === 'foreign' && off ? 30 : 0;
+    const score = off && how === 'rate' ? 0 : base - penalty + (DAY_WINDOW - dd) * 3 + Math.round(ps * 25) + (tc && opt.card && tc.id === opt.card.id ? 5 : 0);
+    return Object.assign({ id: t.id, score, how, dd, ps: Math.round(ps * 100) / 100, diff: line.amount - eff }, rate ? { rate, rc } : {}, off ? { off: true } : {});
   }
   /* 返金・取消（マイナスの行）の元になった支出の候補: 同じカード・店名が近い・返金額が支払額以下・180日以内 */
   function refundCands(line, txs, opt) {
@@ -171,28 +227,51 @@ const Fin = (() => {
         return { id: t.id, score: Math.round(ps * 50) + (Math.abs(left - amt) <= 1 ? 30 : 0) + (t.cardMatched ? 10 : 0), how: 'refund', full: Math.abs(left - amt) <= 1 };
       }).filter(Boolean).sort((a, b) => b.score - a.score);
   }
-  /* 明細全体を照合。1つの取引は1行にしか割り当てない。
-     status: matched（自動で反映）/ cands（候補あり）/ none（該当なし）/ done（取り込み済み）/ refund（返金・マイナス） */
+  /* 明細全体を照合する。全明細×全取引の組み合わせを点数の高い順に割り当て（1つの取引は1行だけ・1行は1つの取引だけ）、
+     次の条件をすべて満たすものだけ「確実な一致」（status matched）にする:
+       点数が AUTO_SCORE 以上／その行の次点との差が AUTO_GAP 以上／その取引を狙う別の行の点数とも AUTO_GAP 以上の差
+     それ以外は候補（cands）として点数順に並べ、全体の割り当てで最も有力な取引を r.best に入れる（画面で強調・初期選択）。
+     現実的でないレートの候補（off）は r.hidden に分けて、通常は表示しない。
+     status: matched / cands / none / done（取り込み済み）/ refund（返金・マイナス） */
   function matchStatement(lines, txs, doneFps, opt) {
-    opt = opt || {};
-    const done = doneFps || {}, prior = opt.prior || [], res = lines.map(l => ({ line: l, cands: [], status: 'none', pick: null }));
+    opt = Object.assign({}, opt || {});
+    const done = doneFps || {}, prior = opt.prior || [], res = lines.map(l => ({ line: l, cands: [], hidden: [], status: 'none', pick: null, best: null }));
     const exp = txs.filter(t => t && !t.del && t.kind === 'exp');
+    if (!opt.pool) opt.pool = ratePool(txs, lines, opt.rateHints);
     for (const r of res) {
       if (done[r.line.fp]) { r.status = 'done'; continue; }
       // 別の形式（CSV と ChatGPT の読み取り等）で取り込み済みの同じ利用
       const dup = prior.find(p => sameUse(p, r.line));
       if (dup) { r.status = 'done'; r.dupOf = dup; continue; }
       if (r.line.amount < 0) { r.status = 'refund'; r.cands = refundCands(r.line, exp, opt); continue; }
-      r.cands = exp.map(t => scoreCandidate(r.line, t, opt)).filter(Boolean).sort((a, b) => b.score - a.score);
+      const all = exp.map(t => scoreCandidate(r.line, t, opt)).filter(Boolean).sort((a, b) => b.score - a.score);
+      r.cands = all.filter(c => !c.off); r.hidden = all.filter(c => c.off);
     }
+    const open = res.filter(r => r.status === 'none');
+    // 全体の割り当て（点数の高い組み合わせから順に）
+    const pairs = [];
+    for (const r of open) for (const c of r.cands) pairs.push({ r, c });
+    pairs.sort((a, b) => b.c.score - a.c.score);
+    const lineUsed = new Set(), txUsed = new Set();
+    for (const p of pairs) { if (lineUsed.has(p.r) || txUsed.has(p.c.id)) continue; lineUsed.add(p.r); txUsed.add(p.c.id); p.r.best = p.c.id; p.r.bestScore = p.c.score; }
+    // 確実な一致
+    // 同じ日・同じ店・同じ金額の行どうし（どちらに割り当てても同じ）は競合とみなさない
+    const twinLine = (a, b) => a.amount === b.amount && a.date === b.date && normP(a.payee) === normP(b.payee) && (a.foreign || 0) === (b.foreign || 0);
+    const rival = (r, id) => Math.max(0, ...open.filter(o => o !== r && !(o.status === 'matched' && o.pick === id) && !twinLine(o.line, r.line)).map(o => (o.cands.find(c => c.id === id) || { score: 0 }).score));
     const taken = new Set();
-    const auto = res.filter(r => r.status === 'none' && r.cands.length && r.cands[0].score >= AUTO_SCORE && (r.cands.length < 2 || r.cands[0].score - r.cands[1].score >= AUTO_GAP))
-      .sort((a, b) => b.cands[0].score - a.cands[0].score);
-    for (const r of auto) { const c = r.cands[0]; if (taken.has(c.id)) continue; taken.add(c.id); r.status = 'matched'; r.pick = c.id; }
-    for (const r of res) {
+    for (const r of open) {
+      if (!r.best) continue;
+      const c = r.cands.find(x => x.id === r.best), second = r.cands.find(x => x.id !== r.best);
+      const sure = c.score >= AUTO_SCORE && (!second || c.score - second.score >= AUTO_GAP) && c.score - rival(r, c.id) >= AUTO_GAP && c === r.cands[0];
+      if (sure && !taken.has(c.id)) { r.status = 'matched'; r.pick = c.id; taken.add(c.id); }
+    }
+    for (const r of open) {
       if (r.status !== 'none') continue;
       r.cands = r.cands.filter(c => !taken.has(c.id));
+      r.hidden = r.hidden.filter(c => !taken.has(c.id));
+      if (r.best && taken.has(r.best)) r.best = null;
       if (r.cands.length) r.status = 'cands';
+      else if (!r.hidden.length) r.best = null;
     }
     return res;
   }
@@ -466,7 +545,7 @@ const Fin = (() => {
     return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   }
 
-  return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, buildApply, revert, mergeTwin, hash, normP,
+  return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, ratePool, refRate, rateCheck, RATE_HINT, buildApply, revert, mergeTwin, hash, normP,
     last4, cards, cardLabel, parseAiStatement, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
     FIELDS, FIELD_LABEL, BUILTIN_TEMPLATES, GROUP_BY, DATE_FORMATS, templates, activeColumns, renderRows, fmtDateBy, buildSettlement, eligibility,
     DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE };

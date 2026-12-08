@@ -278,7 +278,7 @@ erDiagram
 - **tx ↔ rc**: 双方向。取引保存時に `receiptIds` の各 rc に `txId` を付け、外した rc は `txId:null`（`js/forms.js` `save`）。1取引に複数の領収書可。rc をごみ箱に移しても取引の `receiptIds` からは外れない（推定：参照が残る）。
 - **プロジェクト → 管理区分**: `tx.scope` が無ければ `proj.scope` を使う。
 - **精算**: 立替（`burden` が `adv_company`/`adv_other`）の支出だけが精算対象。`batch` で申請・精算済みにすると、各取引の `settle` が `{status, batchId, date, amount（按分）}` に上書きされる（`applyBatch`）。
-- **カード**: `billed` 入力で `jpy`・`rate` を確定値に置き換え、`fxSource.prev` に暫定値を残す。明細照合の取り消しは `cardimp.changes[].before` で元の値に戻す（`Fin.revert`、対象キー: `billed, rate, jpy, rateMissing, fxSource, cardMatched, fee, card, refunds, refundJpy`）。v2.8.0〜 照合済み1件ごとの解除は `cardMatched.before` で戻し、その行の指紋を `cardFps` から外す。localStorage `kh_card_session`（取り込み途中の明細行と選択。反映・やめるで消える）、`kh_card_ai_req`（ChatGPT への明細読み取り依頼の記録、直近10件）。どちらも消えても取引データには影響しない。
+- **カード**: `billed` 入力で `jpy`・`rate` を確定値に置き換え、`fxSource.prev` に暫定値を残す。明細照合の取り消しは `cardimp.changes[].before` で元の値に戻す（`Fin.revert`、対象キー: `billed, rate, jpy, rateMissing, fxSource, cardMatched, fee, card, refunds, refundJpy`）。v2.8.0〜 照合済み1件ごとの解除は `cardMatched.before` で戻し、その行の指紋を `cardFps` から外す。localStorage `kh_card_session`（取り込み途中の明細行と選択。反映・やめるで消える）、`kh_card_ai_req`（ChatGPT への明細読み取り依頼の記録、直近10件）。どちらも消えても取引データには影響しない。v2.8.1 の為替レートによる照合は保存データの形を変えない（参考レートはその場で計算。`kh_fx_cache_v1`・`settings.rates` を読むだけ）。
 - **conflict**: 同期で採用されなかった側の内容を丸ごと保存。設定画面で採用（`adoptConflict`）か破棄（`discardConflict` = 完全削除）。
 
 ---

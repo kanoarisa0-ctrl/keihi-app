@@ -651,7 +651,9 @@ t('外貨の照合: 記載日のずれ（最大10日）・カード違いは対�
   assert.notStrictEqual(Fin.matchStatement([line], [tx], {}, { card: c1, cardOf })[0].status, 'matched', '8日離れていれば確認を求める');
   const noRate = { id: 'b', kind: 'exp', date: '2026-11-02', payee: 'Le Petit Cafe', amount: 12, cur: 'EUR', rate: 0, jpy: 0, rateMissing: true, method: 'クレジットカード' };
   const l2 = { idx: 1, date: '2026-11-03', payee: 'LE PETIT CAFE', amount: 2010, fp: 'g' };
-  const s2 = Fin.scoreCandidate(l2, noRate, {}); assert.ok(s2 && s2.how === 'payee', 'レート未確定でも店名と日付で候補');
+  const s2 = Fin.scoreCandidate(l2, noRate, {}); assert.ok(s2 && s2.how === 'rate' && s2.rate === 167.5, 'レート未確定でも逆算レート（目安と比べて現実的）で候補');
+  assert.strictEqual(Fin.scoreCandidate(l2, noRate, { pool: { EUR: [] } }).how, 'rate');
+  const noHint = Object.assign({}, noRate, { cur: 'XAU' }); assert.strictEqual(Fin.scoreCandidate(Object.assign({}, l2, {}), noHint, {}).how, 'payee', '参考レートが全く無い通貨は店名と日付で候補');
   assert.notStrictEqual(Fin.matchStatement([l2], [noRate], {}, {})[0].status, 'matched', '店名と日付だけでは自動確定しない');
   const al = Fin.scoreCandidate(Object.assign({}, l2, { payee: 'LPC PARIS 0042' }), noRate, { alias: { [Fin.normP('LPC PARIS 0042')]: Fin.normP('Le Petit Cafe') } });
   assert.ok(al && al.ps === 1, '本人が確定した表記ゆれは一致扱い');
@@ -708,5 +710,38 @@ t('精算書: 「円換算の状態」列とサマリーの暫定件数', () => 
   assert.ok(r.sheets['サマリー'].some(x => /暫定/.test(x['項目']) && x['内容'] === 1));
   const s = Calc.tripSummary({ id: 'T' }, txs.map(t => Object.assign({ kind: 'exp', tripId: 'T', burden: 'self' }, t)).concat([{ kind: 'exp', tripId: 'T', cur: 'USD', amount: 5, jpy: 0, rateMissing: true, burden: 'self' }]));
   assert.strictEqual(s.confirmed, 1650); assert.strictEqual(s.provisional, 1600); assert.strictEqual(s.nProvisional, 1); assert.strictEqual(s.nMissing, 1);
+});
+t('為替レートで照合: 逆算レートを参考レート（手数料込み）と比べ、現実的でない候補は隠し、最有力を全体の組み合わせで決める', () => {
+  const R = (id, amount, o) => Object.assign({ id, kind: 'exp', date: '2026-11-20', payee: 'Tim Ho Wan', cur: 'HKD', amount, rate: 0, jpy: 0, rateMissing: true, method: 'クレジットカード' }, o);
+  const ref = { id: 'ref', kind: 'exp', date: '2026-11-19', payee: 'MTR', cur: 'HKD', amount: 100, rate: 19.8, jpy: 1980, fxSource: { src: 'frankfurter.app (ECB)' }, method: '現金' };
+  const txs = [R('a', 55.5), R('b', 42), R('c', 12.5), ref];
+  const line = { idx: 0, date: '2026-11-20', payee: 'TIM HO WAN HONG KONG', amount: 1182, fp: 'x0' };
+  const pool = Fin.ratePool(txs, [line]);
+  assert.strictEqual(Fin.refRate(pool, 'HKD', '2026-11-20').rate, 19.8);
+  const sa = Fin.scoreCandidate(line, txs[0], { pool }), sb = Fin.scoreCandidate(line, txs[1], { pool }), sc = Fin.scoreCandidate(line, txs[2], { pool });
+  assert.strictEqual(sa.rate, 21.3); assert.strictEqual(sb.rate, 28.14); assert.strictEqual(sc.rate, 94.56);
+  assert.ok(!sa.off && sb.off && sc.off, '28円・94円は現実的でない');
+  const r = Fin.matchStatement([line], txs, {}, {});
+  assert.strictEqual(r[0].status, 'matched', '同じ店・同じ日でレートが現実的な候補が1つだけなら確実');
+  assert.strictEqual(r[0].pick, 'a'); assert.deepStrictEqual(r[0].hidden.map(c => c.id).sort(), ['b', 'c']);
+  // 店名が違えば、レートだけでは確定しない
+  const r2 = Fin.matchStatement([Object.assign({}, line, { payee: 'OCTOPUS CARD' })], txs, {}, {});
+  assert.strictEqual(r2[0].status, 'cands'); assert.strictEqual(r2[0].best, 'a');
+  // 2つの明細と2枚の領収書: 全体の組み合わせで正しく割り当てる（1枚を2つの明細に使わない）
+  const two = Fin.matchStatement([line, Object.assign({}, line, { idx: 1, amount: 900, fp: 'x1' })], txs, {}, {});
+  assert.deepStrictEqual(two.map(x => x.pick), ['a', 'b']);
+  // 1枚の領収書を2つの明細が同じくらい狙う → どちらも確実とはせず本人に確認
+  const clash = Fin.matchStatement([line, Object.assign({}, line, { idx: 1, amount: 1185, fp: 'x2' })], txs, {}, {});
+  assert.deepStrictEqual(clash.map(x => x.status), ['cands', 'cands']);
+  assert.strictEqual([clash[0].best, clash[1].best].filter(x => x === 'a').length, 1, '最有力の表示も1つの明細だけ');
+  // 海外事務手数料が別の列なら除いて比べる・明細に外貨の金額があればそれが参考レートになる
+  const fee = Fin.scoreCandidate(Object.assign({}, line, { amount: 1212, fee: 30 }), txs[0], { pool });
+  assert.strictEqual(fee.rate, 21.30);
+  const p2 = Fin.ratePool([], [{ date: '2026-11-20', amount: 2040, foreign: 100, cur: 'HKD' }]);
+  assert.strictEqual(Math.round(Fin.refRate(p2, 'HKD', '2026-11-21').rate * 100) / 100, 20);
+  // 外貨の金額が一致しても、通貨が違えば対象外
+  assert.strictEqual(Fin.scoreCandidate(Object.assign({}, line, { foreign: 55.5, cur: 'USD' }), txs[0], { pool }), null);
+  // 参考レートが目安表だけでも、大きく外れる候補は隠す
+  assert.ok(Fin.scoreCandidate(line, txs[1], {}).off);
 });
 console.log('\n' + n + ' unit tests passed');

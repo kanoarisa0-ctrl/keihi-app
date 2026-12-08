@@ -17,7 +17,10 @@ const cardById = id => Fin.cards(Store.st.settings).find(c => c.id === id) || nu
 function cardMatchOpts(cardId) {
   const prior = [];
   for (const m of Store.all('cardimp')) if (!m.undone && Array.isArray(m.lines)) prior.push(...m.lines);
-  return { card: cardById(cardId), cardOf: t => (t.card ? cardById(t.card) : null), alias: Store.st.settings.cardAlias || {}, prior };
+  // 参考レートの補助: 端末に記録した直近の取得レートと、通貨ごとの直近の入力レート
+  const S = Store.st.settings, hints = {};
+  for (const cur of S.currencies || []) { const r = (typeof FX !== 'undefined' && FX.cachedRate(cur)) || (S.rates && S.rates[cur]); if (cur !== 'JPY' && r > 0) hints[cur] = r; }
+  return { card: cardById(cardId), cardOf: t => (t.card ? cardById(t.card) : null), alias: S.cardAlias || {}, prior, rateHints: hints };
 }
 
 App.views.card = root => {
@@ -250,38 +253,83 @@ App.views.card = root => {
     impBox.append(res);
     res.append(h('div', { class: 'stats', id: 'ci-stats' }, stat('一致', matched.length + '件', { tone: 'ok' }), stat('候補あり', cands.length + '件', { tone: cands.length ? 'warn' : '' }), stat('該当なし', none.length + '件'), stat('取り込み済み', done.length + '件', { sub: '前回までに反映済み（重複しません）' })));
     const tx = id => Store.st.tx.get(id);
-    const txLabel = t => fmtDate(t.date) + ' ' + (t.payee || '（支払先未入力）') + ' ' + (t.cur !== 'JPY' ? money(t.amount, t.cur) + '（' + (t.billed > 0 ? '確定 ' + yen(t.billed) : t.jpy > 0 ? '暫定 ' + yen(t.jpy) : 'レート未確定') + '）' : yen(Calc.eff(t))) + ((t.receiptIds || []).length ? ' · 領収書あり' : '');
-    const lineHead = l => h('div', { class: 'ci-line' }, h('b', { text: fmtDate(l.date) + ' ' + (l.payee || '（店名なし）') }), h('span', { class: 'ci-amt', text: yen(l.amount) + (l.foreign ? '（' + money(l.foreign, l.cur || '外貨') + '）' : '') + (l.fee ? ' 手数料' + yen(l.fee) + '込み' : '') + (l.post ? ' · 記載日 ' + fmtDate(l.post) : '') }));
-    const diffNote = (r, c) => {
-      const t = tx(c.id); if (!t) return null;
-      if (Fin.locked(t)) return pill('申請済み・精算済みのため金額は変えません（要確認に記録）', 'warn');
-      const fx = t.cur !== 'JPY' && !(t.billed > 0); if (fx) return h('small', { class: 'muted', text: '確定請求額 ' + yen(r.line.amount) + ' を反映（' + (t.jpy > 0 ? '暫定 ' + yen(t.jpy) : 'レート未確定') + '）' + (c.how === 'payee' ? ' · 店名と日付だけで推定' : '') });
-      return c.diff ? pill('金額差 ' + (c.diff > 0 ? '+' : '−') + yen(Math.abs(c.diff)) + '（取引の金額は変更しません）', 'warn') : null;
-    };
     const save = () => CardSession.save(st);
-    if (matched.length) res.append(section('確実な一致（まとめて確定できます）', null, h('div', { class: 'tx-list' }, matched.map(r => {
-      const c = r.cands[0], t = tx(r.pick); if (!t) return null;
+    /* 比較しやすい1行: 利用日 | 店名 | 金額 | 逆算レート。外貨の候補は「カード請求額 ÷ 現地金額」の逆算レートと、利用日ごろの参考レートとの差を表示 */
+    const rateCell = c => {
+      if (!c || !c.rate) return h('span', { class: 'cm-rate' }, '—');
+      const rc = c.rc;
+      return h('span', { class: 'cm-rate ' + (rc ? rc.cls : ''), title: rc ? '参考 ' + rc.ref + '円（' + (rc.src === 'data' ? '利用日ごろのレート' : rc.src === 'hint' ? '端末の直近のレート' : '目安') + '）' : '' },
+        c.rate.toFixed(2) + '円', rc ? h('small', { text: '参考' + (rc.src === 'builtin' ? '≈' : ' ') + fmtRate(rc.ref) + ' ' + (rc.pct > 0 ? '+' : '') + rc.pct + '%' }) : null);
+    };
+    const fmtRate = v => v >= 10 ? v.toFixed(2) : v >= 1 ? v.toFixed(3) : String(v);
+    const tags = (r, c, t) => {
+      const out = [];
+      if (c && r.best === c.id && r.status !== 'matched') out.push(pill('最有力', 'ok'));
+      if (t && Fin.locked(t)) out.push(pill('申請済み: 金額は変えず要確認へ', 'warn'));
+      if (c && c.how === 'payee') out.push(pill('店名と日付だけで推定', 'warn'));
+      if (c && c.off) out.push(pill('レートが不自然', 'warn'));
+      if (t && t.cur === 'JPY' && c && c.diff) out.push(pill('差 ' + (c.diff > 0 ? '+' : '−') + yen(Math.abs(c.diff)), 'warn'));
+      return out.length ? h('span', { class: 'cm-tags' }, out) : null;
+    };
+    const txRowCells = (t, c, r) => [
+      h('span', { class: 'cm-date', text: shortDate(t.date) }),
+      h('span', { class: 'cm-store', text: t.payee || '（支払先未入力）', title: t.payee || '' }),
+      h('span', { class: 'cm-amt' }, t.cur !== 'JPY' ? money(t.amount, t.cur) : yen(Calc.eff(t)), t.cur !== 'JPY' ? h('small', { text: t.billed > 0 ? '確定 ' + yen(t.billed) : t.jpy > 0 ? '暫定 ' + yen(t.jpy) : 'レート未確定' }) : null),
+      rateCell(c), tags(r, c, t)];
+    const lineHead = l => h('div', { class: 'ci-line cm-head' },
+      h('span', { class: 'cm-date', text: shortDate(l.date) }), h('b', { class: 'cm-store', text: l.payee || '（店名なし）', title: l.payee || '' }),
+      h('span', { class: 'ci-amt cm-amt', text: yen(l.amount) }),
+      l.foreign || l.fee || l.post ? h('span', { class: 'cm-sub', text: [l.foreign ? money(l.foreign, l.cur || '外貨') : '', l.fee ? '手数料 ' + yen(l.fee) + ' 込み' : '', l.post ? '記載日 ' + shortDate(l.post) : ''].filter(Boolean).join(' · ') }) : null);
+    const colHead = () => h('div', { class: 'cm-colh', 'aria-hidden': 'true' }, h('span'), h('span', { text: '利用日' }), h('span', { text: '店名（領収書）' }), h('span', { text: '金額' }), h('span', { text: '逆算レート' }));
+    // 選んだ支出は、ほかの明細では選べないようにする（同じ領収書を複数の明細に紐付けない）
+    const syncTaken = () => {
+      const owner = new Map();
+      for (const [k, v] of st.sel) if (v && v !== 'new' && !String(v).startsWith('refund:')) owner.set(v, k);
+      for (const el of res.querySelectorAll('input[data-tx]')) {
+        const o = owner.get(el.dataset.tx), taken = o != null && String(o) !== el.dataset.line;
+        el.disabled = taken; el.closest('.cm-row').classList.toggle('taken', taken);
+        el.closest('.cm-row').title = taken ? 'ほかの明細で選択中' : '';
+      }
+    };
+    const choose = (idx, v) => { st.sel.set(idx, v); save(); syncTaken(); };
+    const radioRow = (r, c, name, value, idPrefix) => {
+      const t = tx(c.id); if (!t) return null;
+      return h('label', { class: 'cm-row' + (r.best === c.id ? ' best' : '') + (c.off ? ' off' : ''), 'data-cand': c.id },
+        h('input', { type: 'radio', name, id: idPrefix + r.line.idx + '-' + c.id, 'data-tx': c.id, 'data-line': r.line.idx, checked: st.sel.get(r.line.idx) === value, onchange: () => choose(r.line.idx, value) }), ...txRowCells(t, c, r));
+    };
+    const optRow = (r, name, value, text, id) => h('label', { class: 'cm-row opt' }, h('input', Object.assign({ type: 'radio', name, checked: (st.sel.get(r.line.idx) || null) === value, onchange: () => choose(r.line.idx, value) }, id ? { id } : {})), h('span', { text }));
+
+    if (matched.length) res.append(section('確実な一致 ' + matched.length + '件', null, colHead(), h('div', { class: 'stack cm-list' }, matched.map(r => {
+      const c = r.cands.find(x => x.id === r.pick) || r.cands[0], t = tx(r.pick); if (!t) return null;
       if (!st.sel.has(r.line.idx)) st.sel.set(r.line.idx, r.pick);
-      return h('label', { class: 'ci-row', 'data-line': r.line.idx }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-ok-' + r.line.idx, checked: st.sel.get(r.line.idx) === r.pick, onchange: e => { st.sel.set(r.line.idx, e.target.checked ? r.pick : null); save(); } }),
-        h('span', { class: 'ci-body' }, lineHead(r.line), h('small', { class: 'muted', text: '→ ' + txLabel(t) }), diffNote(r, c)));
+      return h('div', { class: 'cm-line', 'data-line': r.line.idx }, lineHead(r.line),
+        h('label', { class: 'cm-row' }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-ok-' + r.line.idx, 'data-tx': r.pick, 'data-line': r.line.idx, checked: st.sel.get(r.line.idx) === r.pick, onchange: e => choose(r.line.idx, e.target.checked ? r.pick : null) }), ...txRowCells(t, c, r)));
     })), h('div', { class: 'btn-row' }, btn('確実な一致だけをまとめて確定（' + matched.filter(r => !Fin.locked(tx(r.pick))).length + '件）', { cls: 'sm', id: 'ci-apply-sure', onclick: () => applyImport('sure') }))));
-    if (cands.length) res.append(section('候補あり（選んで反映）', null, h('div', { class: 'stack' }, cands.map(r => h('div', { class: 'card ci-card', 'data-line': r.line.idx }, lineHead(r.line),
-      h('div', { class: 'ci-cands', role: 'radiogroup' }, [...r.cands.slice(0, 4).map(c => { const t = tx(c.id); return t ? h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, id: 'ci-c-' + r.line.idx + '-' + c.id, checked: st.sel.get(r.line.idx) === c.id, onchange: () => { st.sel.set(r.line.idx, c.id); save(); } }), h('span', {}, txLabel(t), ' ', diffNote(r, c))) : null; }),
-        h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, checked: !st.sel.get(r.line.idx), onchange: () => { st.sel.set(r.line.idx, null); save(); } }), h('span', { text: '反映しない（あとで決める）' })),
-        h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-c-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: () => { st.sel.set(r.line.idx, 'new'); save(); } }), h('span', { text: '別の支出として登録' }))]))))));
+    if (cands.length) res.append(section('確認が必要 ' + cands.length + '件', null,
+      h('p', { class: 'note', text: '一致する可能性が高い順。「最有力」を選んだ状態にしてあります。レートが不自然な候補は隠しています。' }), colHead(),
+      h('div', { class: 'stack cm-list' }, cands.map(r => {
+        // 最有力の候補を初期選択（ほかの明細で選ばれていなければ）
+        if (!st.sel.has(r.line.idx) && r.best && ![...st.sel.values()].includes(r.best)) st.sel.set(r.line.idx, r.best);
+        const name = 'ci-c-' + r.line.idx;
+        return h('div', { class: 'cm-line ci-card', 'data-line': r.line.idx }, lineHead(r.line),
+          ...r.cands.slice(0, 5).map(c => radioRow(r, c, name, c.id, 'ci-c-')),
+          r.hidden.length ? h('details', { class: 'cm-hidden' }, h('summary', { text: 'レートが合わない候補 ' + r.hidden.length + '件' }), ...r.hidden.slice(0, 5).map(c => radioRow(r, c, name, c.id, 'ci-c-'))) : null,
+          optRow(r, name, null, 'あとで決める'), optRow(r, name, 'new', '別の支出として登録'));
+      }))));
     if (none.length) {
       const all = h('input', { type: 'checkbox', id: 'ci-new-all', checked: none.every(r => st.sel.get(r.line.idx) === 'new'), onchange: e => { none.forEach(r => st.sel.set(r.line.idx, e.target.checked ? 'new' : null)); save(); drawImport(); } });
-      res.append(section('明細だけにある利用（新規の支出として登録できます）', h('label', { class: 'check sm' }, all, h('span', { text: 'すべて登録' })),
-        h('p', { class: 'note', text: '登録すると、支払い方法「' + st.method + '」・カテゴリー未設定・確定申告「要確認」の支出として追加されます（あとで領収書を撮影すると、この支出に自動で紐付けます）。' }),
-        h('div', { class: 'tx-list' }, none.map(r => h('label', { class: 'ci-row', 'data-line': r.line.idx }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-new-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: e => { st.sel.set(r.line.idx, e.target.checked ? 'new' : null); save(); } }),
-          h('span', { class: 'ci-body' }, lineHead(r.line), h('small', { class: 'muted', text: '支出として登録' })))))));
+      res.append(section('明細だけにある利用 ' + none.length + '件', h('label', { class: 'check sm' }, all, h('span', { text: 'すべて登録' })),
+        h('p', { class: 'note', text: 'チェックすると「' + st.method + '」の支出として登録します（あとで撮影した領収書は自動で紐付けます）。' }),
+        h('div', { class: 'stack cm-list' }, none.map(r => h('div', { class: 'cm-line', 'data-line': r.line.idx }, h('label', { class: 'cm-row opt' }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-new-' + r.line.idx, checked: st.sel.get(r.line.idx) === 'new', onchange: e => { st.sel.set(r.line.idx, e.target.checked ? 'new' : null); save(); } }),
+          lineHead(r.line)), r.hidden.length ? h('details', { class: 'cm-hidden' }, h('summary', { text: 'レートが合わない候補 ' + r.hidden.length + '件' }), colHead(), ...r.hidden.slice(0, 5).map(c => radioRow(r, c, 'ci-h-' + r.line.idx, c.id, 'ci-c-'))) : null)))));
     }
-    if (refund.length) res.append(section('返金・取消（要確認）', null, h('p', { class: 'note', text: '元の支出を選ぶと、返金額を記録して実際の支払額から差し引きます（元の金額・外貨金額は変えません）。申請済み・精算済みの支出は自動では変えず「要確認」に残します。' }),
-      h('div', { class: 'stack' }, refund.map(r => h('div', { class: 'card ci-card', 'data-line': r.line.idx }, lineHead(r.line),
-        h('div', { class: 'ci-cands', role: 'radiogroup' }, [...r.cands.slice(0, 4).map(c => { const t = tx(c.id); return t ? h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-r-' + r.line.idx, id: 'ci-r-' + r.line.idx + '-' + c.id, checked: st.sel.get(r.line.idx) === 'refund:' + c.id, onchange: () => { st.sel.set(r.line.idx, 'refund:' + c.id); save(); } }), h('span', {}, '返金の元: ' + txLabel(t) + (c.full ? '（全額の取消）' : ''))) : null; }),
-          h('label', { class: 'check ci-cand' }, h('input', { type: 'radio', name: 'ci-r-' + r.line.idx, checked: !st.sel.get(r.line.idx), onchange: () => { st.sel.set(r.line.idx, null); save(); } }), h('span', { text: r.cands.length ? '反映しない' : '元の支出が見つかりません（反映しない）' }))]))))));
+    if (refund.length) res.append(section('返金・取消 ' + refund.length + '件', null, h('p', { class: 'note', text: '元の支出を選ぶと、返金額を実際の支払額から差し引きます（元の金額は変えません）。' }),
+      h('div', { class: 'stack cm-list' }, refund.map(r => h('div', { class: 'cm-line ci-card', 'data-line': r.line.idx }, lineHead(r.line),
+        ...r.cands.slice(0, 4).map(c => { const t = tx(c.id); return t ? h('label', { class: 'cm-row' }, h('input', { type: 'radio', name: 'ci-r-' + r.line.idx, id: 'ci-r-' + r.line.idx + '-' + c.id, checked: st.sel.get(r.line.idx) === 'refund:' + c.id, onchange: () => choose(r.line.idx, 'refund:' + c.id) }), ...txRowCells(t, null, r).slice(0, 3), h('span', { class: 'cm-rate', text: c.full ? '全額' : '一部' })) : null; }),
+        optRow(r, 'ci-r-' + r.line.idx, null, r.cands.length ? '反映しない' : '元の支出が見つかりません（反映しない）'))))));
     const dups = done.filter(r => r.dupOf);
-    if (dups.length) res.append(h('p', { class: 'note', id: 'ci-dups', text: '別の形式（CSV・ChatGPT の読み取りなど）で取り込み済みの同じ利用 ' + dups.length + '件は、重複しないよう対象外にしました。' }));
+    if (dups.length) res.append(h('p', { class: 'note', id: 'ci-dups', text: '別の形式（CSV・ChatGPT など）で取り込み済みの同じ利用 ' + dups.length + '件は対象外にしました。' }));
+    syncTaken();
     res.append(h('div', { class: 'btn-row' }, btn('選んだ内容を反映する', { cls: 'primary big', id: 'ci-apply', onclick: () => applyImport() })));
   }
   function loadSheet() {

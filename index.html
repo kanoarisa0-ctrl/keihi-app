@@ -356,6 +356,26 @@ button.stat:hover{border-color:var(--line-2)}
 .ci-card{display:flex;flex-direction:column;gap:var(--sp-2)}
 .ci-cands{display:flex;flex-direction:column;gap:4px}
 .ci-cand{align-items:flex-start;overflow-wrap:anywhere}
+/* カード明細の照合（v2.8.1）: 利用日・店名・金額・逆算レートを列でそろえて比べる */
+.cm-list{gap:var(--sp-2)}
+.cm-line{border:1px solid var(--line);border-radius:var(--r);background:var(--bg);overflow:hidden}
+.cm-head{display:grid;grid-template-columns:38px minmax(0,1fr) auto;gap:4px 8px;align-items:baseline;padding:10px 12px;background:var(--surface);flex:1;min-width:0}
+.cm-head .cm-sub{grid-column:2/-1;font-size:.75rem;color:var(--ink2)}
+.cm-colh,.cm-row{display:grid;grid-template-columns:22px 38px minmax(0,1fr) 76px 92px;gap:2px 8px;align-items:center}
+.cm-colh{padding:0 13px;font-size:.6875rem;color:var(--ink3)} .cm-colh span:nth-child(4),.cm-colh span:nth-child(5){text-align:right}
+.cm-row{padding:10px 12px;border-top:1px solid var(--line);min-height:52px;cursor:pointer}
+.cm-row.best{background:var(--ok-bg)}
+.cm-row.taken{opacity:.45;cursor:not-allowed}
+.cm-row.opt{grid-template-columns:24px minmax(0,1fr);min-height:44px;font-size:.875rem;color:var(--ink2)}
+.cm-row.opt .cm-head{padding:0;background:none}
+.cm-date{font-size:.8125rem;color:var(--ink2);font-variant-numeric:tabular-nums}
+.cm-store{min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;line-height:1.3}
+.cm-amt{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap} .cm-amt small{display:block;font-size:.6875rem;color:var(--ink2)}
+.cm-rate{text-align:right;font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap}
+.cm-rate small{display:block;font-weight:400;font-size:.6875rem;color:var(--ink2)}
+.cm-rate.good{color:var(--pos)} .cm-rate.weak,.cm-rate.off{color:var(--neg)}
+.cm-tags{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:4px}
+details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{padding:10px 12px;font-size:.8125rem;color:var(--ink2);cursor:pointer}
 .tpl-ed .list-ed-row .inp{flex:1}
 .tpl-key{flex:none;width:7.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .acc-name{flex:none;width:9em;font-size:.875rem;overflow-wrap:anywhere}
