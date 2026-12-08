@@ -57,6 +57,9 @@ const AI = (() => {
       if (emptyV(tx[k])) { if (k === 'amount' && f.cur && f.cur !== tx.cur) continue; props[k] = v; }
       else if (k === 'amount' && Math.abs(Number(tx.amount) - Number(v)) > 0.009 && (!f.cur || f.cur === tx.cur)) conflicts.push('金額（入力 ' + money(tx.amount, tx.cur) + ' / AI ' + money(v, f.cur || tx.cur) + '）');
       else if (k === 'date' && tx.date !== v) conflicts.push('利用日（入力 ' + fmtDate(tx.date) + ' / AI ' + fmtDate(v) + '）');
+      // 修正候補として見せるだけ（手入力の値は変えない）。店名は表記ゆれ（大文字小文字・記号・支店名の有無）を違いとしない
+      else if (k === 'payee' && (() => { const n = x => String(x).toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''); const a = n(tx.payee), b = n(v); return a && b && !a.includes(b) && !b.includes(a); })()) conflicts.push('支払先（入力 ' + tx.payee + ' / AI ' + v + '）');
+      else if ((k === 'cat' || k === 'method') && tx[k] !== v) conflicts.push((k === 'cat' ? 'カテゴリー' : '支払い方法') + '（入力 ' + tx[k] + ' / AI ' + v + '）');
     }
     if (f.cur && tx.cur && f.cur !== tx.cur) conflicts.push('通貨（入力 ' + tx.cur + ' / AI ' + f.cur + '）');
     return { props, conflicts };
@@ -623,7 +626,7 @@ const AI = (() => {
         box.append(batchBox);
       }
       if (cur && st.open.length > 1) box.append(h('p', { class: 'note', id: 'gpt-open-list', text: '回答待ち・準備済みのバッチ: ' + st.open.map(b => b.id + '（' + b.items.length + '枚' + (b.sent ? '・保存済み' : '') + '）').join('、') }));
-      if (st.read.length) box.append(btn('読み取り結果を確認して登録（' + st.read.length + '件）', { cls: cur ? '' : 'primary big', id: 'gpt-review', onclick: () => { s.close(); openReview(st.read, { onClose: () => { if (getRun()) openGptRun(); } }); } }));
+      if (st.read.length) box.append(btn('読み取り結果を確認して登録（' + st.read.length + '件）', { cls: cur ? '' : 'primary big', id: 'gpt-review', onclick: () => { s.close(); const r = getRun(); openReview(r ? runState(r).read : st.read, { onClose: () => { if (getRun()) openGptRun(); } }); } }));
       box.append(opts);
       const d = shareDiag();
       if (d.ok || d.ng) box.append(h('details', { id: 'gpt-share-log' }, h('summary', { text: '共有の記録（枚数・容量の調査）' }), d.lines.map(t => h('p', { class: 'note', text: t }))));

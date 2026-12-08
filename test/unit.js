@@ -744,4 +744,64 @@ t('為替レートで照合: 逆算レートを参考レート（手数料込み
   // 参考レートが目安表だけでも、大きく外れる候補は隠す
   assert.ok(Fin.scoreCandidate(line, txs[1], {}).off);
 });
+t('一括操作（v2.9.0）: カテゴリー・負担区分・支払い方法・遠征の一括変更、元に戻す、為替レートの対象、領収書、集計', () => {
+  global.Fin = Fin; global.Calc = Calc;
+  const B = require('../js/bulk.js');
+  const T = o => Object.assign({ kind: 'exp', cur: 'JPY', amount: 1000, jpy: 1000, rate: 1, receiptIds: [], burden: 'self', method: '現金', cat: '食費' }, o);
+  const txs = [
+    T({ id: 'a' }), T({ id: 'b', cat: '交通費' }), T({ id: 'i', kind: 'inc', cat: '賞金', jpy: 5000 }),
+    T({ id: 'L', burden: 'adv_company', settle: { status: 'filed' } }),
+    T({ id: 'f', cur: 'EUR', amount: 10, jpy: 0, rate: 0, rateMissing: true, method: 'クレジットカード', card: 'cd1', receiptIds: ['r1', 'r2'] }),
+  ];
+  // カテゴリー: 支出と収入を別々に。「変更しない」なら触れない。同じ値は変更に数えない
+  let p = B.plan('cat', txs, { exp: '交通費', inc: B.KEEP });
+  assert.deepStrictEqual(p.updates.map(u => u.id), ['a', 'L', 'f']);
+  assert.deepStrictEqual(p.updates[0].before, { cat: '食費' });
+  assert.deepStrictEqual(p.skipped.map(x => x.id), ['i']);
+  // 負担区分: 申請済み・精算済みと収入は変えない。立替にすると未申請になる。立替でなくすと精算状況を外す
+  p = B.plan('burden', txs, 'adv_company');
+  assert.deepStrictEqual(p.updates.map(u => u.id), ['a', 'b', 'f']);
+  assert.deepStrictEqual(p.updates[0].after.settle, { status: 'unfiled' });
+  assert.deepStrictEqual(p.skipped.map(x => x.reason).sort(), ['収入', '申請済み・精算済み'].sort());
+  const back = B.plan('burden', [p.updates[0].after], 'self').updates[0];
+  assert.strictEqual(back.after.settle, null);
+  // 元に戻す: 変えた項目だけを戻す
+  const after = Object.assign({}, p.updates[0].after, { memo: '後で書いたメモ' });
+  const u = B.undo(after, p.updates[0].before);
+  assert.strictEqual(u.burden, 'self'); assert.strictEqual(u.settle, undefined); assert.ok(!('settle' in u)); assert.strictEqual(u.memo, '後で書いたメモ');
+  // 支払い方法: カード以外にするとカードの指定を外す。カード払いだけにカードを付ける
+  p = B.plan('method', txs, { method: '現金', card: B.KEEP }, { cards: [] });
+  const f = p.updates.find(x => x.id === 'f');
+  assert.strictEqual(f.after.method, '現金'); assert.ok(!('card' in f.after)); assert.strictEqual(f.before.card, 'cd1');
+  p = B.plan('method', txs, { method: '楽天カード', card: 'cd2' }, { cards: [{ id: 'cd2', name: '楽天カード' }] });
+  assert.strictEqual(p.updates.find(x => x.id === 'a').after.card, 'cd2');
+  assert.ok(!p.updates.some(x => x.id === 'i'));
+  // 遠征・プロジェクト: 「なし」で外せる
+  p = B.plan('assign', [T({ id: 'x', tripId: 'T1' })], { tripId: '', projId: 'P1' });
+  assert.strictEqual(p.updates[0].after.tripId, null); assert.strictEqual(p.updates[0].after.projId, 'P1');
+  // 為替レートの一括取得の対象: カード請求額で確定済み・申請済み・手入力・取得済みは除く
+  const fx = B.fxTargets([
+    T({ id: 'm', cur: 'EUR', amount: 10, rate: 0, rateMissing: true }),
+    T({ id: 'p', cur: 'EUR', amount: 10, rate: 160, fxSource: { provisional: true } }),
+    T({ id: 'bl', cur: 'EUR', amount: 10, rate: 160, billed: 1700 }),
+    T({ id: 'man', cur: 'EUR', amount: 10, rate: 150, fxSource: { src: '手入力' } }),
+    T({ id: 'ok', cur: 'EUR', amount: 10, rate: 160, fxSource: { src: 'frankfurter.app (ECB)' } }),
+    T({ id: 'lk', cur: 'EUR', amount: 10, rate: 0, rateMissing: true, burden: 'adv_company', settle: { status: 'settled' } }),
+    T({ id: 'jp' }),
+  ]);
+  assert.deepStrictEqual(fx.targets.map(x => x.id), ['m', 'p']);
+  assert.deepStrictEqual(fx.skipped.map(x => x.id), ['bl', 'man', 'ok', 'lk']);
+  // 取得したレート: 利用日のレートは反映。端末の直近のレート（暫定）はレート未確定のものだけに
+  const m = T({ id: 'm', cur: 'EUR', amount: 10, rate: 0, jpy: 0, rateMissing: true });
+  const w = B.withRate(m, { rate: 161.5, asOf: '2026-11-05' }, 'now');
+  assert.strictEqual(w.jpy, 1615); assert.ok(!w.rateMissing); assert.ok(!w.fxSource.provisional);
+  assert.ok(B.withRate(m, { rate: 160, provisional: true }, 'now').fxSource.provisional);
+  assert.strictEqual(B.withRate(T({ cur: 'EUR', amount: 10, rate: 150, fxSource: { provisional: true } }), { rate: 160, provisional: true }, 'now'), null);
+  assert.strictEqual(B.withRate(m, null), null);
+  // 領収書: 付いている領収書を重ねずに集める（ごみ箱の領収書は除く）
+  const rcs = { r1: { id: 'r1' }, r2: { id: 'r2', del: 'x' } };
+  assert.deepStrictEqual(B.receiptsOf(txs, id => rcs[id]), { ids: ['r1'], none: ['a', 'b', 'i', 'L'] });
+  // 集計: 円換算未確定は合計に含めず件数を別に（0円の支出と混同しない）
+  assert.deepStrictEqual(B.summary(txs), { n: 5, exp: 3000, inc: 5000, miss: 1 });
+});
 console.log('\n' + n + ' unit tests passed');

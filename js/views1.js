@@ -28,21 +28,29 @@ function periodSwitch(onChange) {
   return el;
 }
 
-function txRow(t) {
+function txRow(t, opts) {
   const isExp = t.kind === 'exp', trip = misc(t.tripId), proj = misc(t.projId);
   const sub = [t.cat || '未分類', isExp && t.burden !== 'self' ? BURDEN_LABEL[t.burden] : '', trip ? trip.name : '', proj ? proj.name : ''].filter(Boolean).join(' · ');
   const pills = [];
   if (isExp && Calc.isAdv(t)) { const s = (t.settle && t.settle.status) || 'unfiled'; pills.push(pill(SETTLE_LABEL[s], s === 'settled' ? 'ok' : 'warn')); }
   if (!isExp && t.incType === 'inkind') pills.push(pill('現物'));
   if (!isExp && t.payStatus !== 'paid' && t.incType !== 'inkind') pills.push(pill('未入金', 'warn'));
-  if (t.cur !== 'JPY') pills.push(pill(money(t.amount, t.cur)));
   if (isExp && t.cur !== 'JPY' && Fin.isCard(t) && !(t.billed > 0)) pills.push(pill(t.rateMissing ? 'カード請求額未確定・レート未確定' : 'カード請求額未確定', 'warn'));
   else if (t.rateMissing) pills.push(pill('レート未確定', 'warn'));
   if (isExp && t.refundJpy > 0) pills.push(pill('返金 ' + yen(t.refundJpy)));
-  return h('button', { type: 'button', class: 'tx-row', 'data-id': t.id, onclick: () => openTxForm(t.kind, t) },
+  return h('button', { type: 'button', class: 'tx-row', 'data-id': t.id, onclick: () => (opts && opts.onTap ? opts.onTap(t) : openTxForm(t.kind, t)) },
     h('span', { class: 'tx-date', text: shortDate(t.date) }),
-    h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: t.payee || t.desc || (isExp ? '（支払先未入力）' : '（支払元未入力）') }), h('span', { class: 'tx-sub', text: sub })),
-    h('span', { class: 'tx-right' }, h('span', { class: 'tx-amt ' + (isExp ? '' : 'pos'), text: (isExp ? '' : '+') + yen(isExp ? Calc.eff(t) : t.jpy) }), h('span', { class: 'tx-pills' }, (t.receiptIds || []).length ? h('span', { class: 'clip', title: '領収書あり' }, icon('receipt', 14)) : null, pills)));
+    // 店名は2行まで表示し、状態の表示は店名の下にまとめる（右側の金額欄で店名を圧迫しない）
+    h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: t.payee || t.desc || (isExp ? '（支払先未入力）' : '（支払元未入力）') }), sub ? h('span', { class: 'tx-sub', text: sub }) : null,
+      pills.length || (t.receiptIds || []).length ? h('span', { class: 'tx-pills' }, (t.receiptIds || []).length ? h('span', { class: 'clip', title: '領収書あり' }, icon('receipt', 14)) : null, pills) : null),
+    h('span', { class: 'tx-right' }, txAmount(t)));
+}
+/* 金額の表示: 外貨は外貨の金額も併記。円換算が未確定（レートもカード請求額も無い）なら ¥0 ではなく「円換算未確定」と表示する */
+function txAmount(t) {
+  const isExp = t.kind === 'exp', fx = t.cur && t.cur !== 'JPY', st = Fin.jpyStatus(t);
+  const main = st === 'missing' ? h('span', { class: 'tx-amt unk', text: '円換算未確定' })
+    : h('span', { class: 'tx-amt ' + (isExp ? '' : 'pos'), text: (isExp ? '' : '+') + yen(isExp ? Calc.eff(t) : t.jpy) + (st === 'provisional' ? '*' : ''), title: st === 'provisional' ? '暫定の円換算（為替レート）' : '' });
+  return [main, fx ? h('span', { class: 'tx-fx', text: !(t.amount > 0) ? t.cur + ' 金額未入力' : money(t.amount, t.cur) + (st === 'provisional' ? ' · 暫定' : st === 'confirmed' ? ' · 確定' : '') }) : null];
 }
 const byDateDesc = (a, b) => (b.date || '').localeCompare(a.date || '') || (b.created || '').localeCompare(a.created || '');
 
@@ -89,7 +97,7 @@ App.views.home = root => {
 /* ================= 取引一覧 ================= */
 /* ホームの「やること」から開く絞り込み（#tx?f=...）。判定は Calc.txFlag（ホームの件数と同じ定義） */
 const TX_SPECIAL = { review: '要確認（カテゴリー・支払先が未入力／未来の日付）', ratemissing: '為替レート未確定', cardbill: 'カード請求額未確定', unpaid: '未入金', unfiled: '未申請の立替', unsettled: '精算待ちの立替（申請済み・確認中）' };
-const V = { tx: { special: '', q: '', kind: 'all', range: 'period', cat: '', trip: '', proj: '', burden: '', status: '', from: '', to: '', sort: 'date-desc' }, rc: { tab: 'all', q: '' }, settle: { tab: 'unfiled', target: 'adv_company', picked: new Set() } };
+const V = { tx: { picked: new Set(), selecting: false, special: '', q: '', kind: 'all', range: 'period', cat: '', trip: '', proj: '', burden: '', status: '', from: '', to: '', sort: 'date-desc' }, rc: { tab: 'all', q: '' }, settle: { tab: 'unfiled', target: 'adv_company', picked: new Set() } };
 /* 検索用の文字列（取引ごとに作ってとっておく。取引が保存し直されると別のオブジェクトになるので自動的に作り直される） */
 const hayCache = new WeakMap();
 function txHay(t) {
@@ -150,6 +158,18 @@ App.views.tx = (root, params) => {
   const chip = f.special ? h('div', { class: 'filter-chip', id: 'tx-chip' }, h('span', { text: '絞り込み: ' + TX_SPECIAL[f.special] }),
     h('button', { type: 'button', class: 'filter-chip-x', id: 'tx-chip-clear', 'aria-label': '絞り込みを解除', onclick: () => { location.hash = 'tx'; } }, icon('x', 16))) : null;
   const kind = seg('tx-kind', [['all', 'すべて'], ['exp', '支出'], ['inc', '収入']], f.kind, v => { f.kind = v; re(); });
+  // 複数選択: 「選択」で切り替え。選んだ取引は絞り込みを変えても残る（表示外の件数も表示）
+  const selBtn = h('button', { type: 'button', class: 'btn sm' + (f.selecting ? ' on' : ''), id: 'tx-select', 'aria-pressed': String(f.selecting), text: f.selecting ? '選択をやめる' : '選択', onclick: () => {
+    f.selecting = !f.selecting; if (!f.selecting) f.picked.clear();
+    selBtn.textContent = f.selecting ? '選択をやめる' : '選択'; selBtn.classList.toggle('on', f.selecting); selBtn.setAttribute('aria-pressed', String(f.selecting)); re();
+  } });
+  const barBox = h('div');
+  let curList = [];
+  const toggle = t => { if (f.picked.has(t.id)) f.picked.delete(t.id); else f.picked.add(t.id); const c = document.getElementById('pk-' + t.id); if (c) c.checked = f.picked.has(t.id); const r = c && c.closest('.pick-row, tr'); if (r) r.classList.toggle('picked', f.picked.has(t.id)); drawBar(); };
+  let bar = null;
+  const drawBar = () => { if (bar) bar.redraw(); };
+  const pickRow = t => h('div', { class: 'pick-row' + (f.picked.has(t.id) ? ' picked' : '') },
+    h('input', { type: 'checkbox', class: 'chk', id: 'pk-' + t.id, 'aria-label': (t.payee || '取引') + 'を選択', checked: f.picked.has(t.id), onchange: () => toggle(t) }), txRow(t, { onTap: toggle }));
   const cats = [...new Set([...S.expCats, ...S.incCats].map(c => c.name))];
   const filters = h('details', { class: 'filters', open: !!(f.cat || f.trip || f.proj || f.burden || f.status || f.from || f.to) },
     h('summary', { text: '絞り込み・並べ替え' }),
@@ -164,35 +184,41 @@ App.views.tx = (root, params) => {
       field('並べ替え', bind(sel('tx-sort', [['date-desc', '日付が新しい順'], ['date-asc', '日付が古い順'], ['amt-desc', '金額が大きい順'], ['amt-asc', '金額が小さい順'], ['payee', '支払先順']], f.sort), 'sort'))),
     h('button', { type: 'button', class: 'btn sm', id: 'tx-clear', text: '条件をクリア', onclick: () => { Object.assign(f, { q: '', kind: 'all', range: 'period', cat: '', trip: '', proj: '', burden: '', status: '', from: '', to: '', sort: 'date-desc' }); if (f.special) location.hash = 'tx'; else route(true); } }));
   const refresh = () => {
-    const list = filterTx(Store.txs(), f);
+    const list = filterTx(Store.txs(), f); curList = list;
+    [...f.picked].forEach(id => { const t = Store.st.tx.get(id); if (!t || t.del) f.picked.delete(id); });
+    clear(barBox); bar = null;
+    if (f.selecting) { bar = Bulk.bar({ picked: f.picked, visible: () => curList, all: () => Store.txs(), onChange: () => re(), id: 'tx-bulk' }); barBox.append(bar); }
     const inc = sum(list.filter(t => t.kind === 'inc'), t => t.jpy), exp = sum(list.filter(t => t.kind === 'exp'), Calc.eff);
-    clear(sumEl).append(h('span', { text: list.length + '件' }), h('span', { text: '収入 ' + yen(inc) }), h('span', { text: '支払額 ' + yen(exp) }));
+    const nMiss = list.filter(t => Fin.jpyStatus(t) === 'missing').length;
+    clear(sumEl).append(h('span', { text: list.length + '件' }), h('span', { text: '収入 ' + yen(inc) }), h('span', { text: '支払額 ' + yen(exp) }), nMiss ? h('span', { class: 'warn', id: 'tx-sum-miss', text: '円換算未確定 ' + nMiss + '件（金額に含まない）' }) : null);
     clear(out);
     if (!list.length) { out.append(empty(f.special ? '該当する取引はありません' : '該当する取引がありません', f.special ? 'この項目はすべて対応済みです。' : Store.txs().length ? '検索条件や期間を変えてみてください。' : '右下の「＋」から最初の取引を登録できます。')); return; }
     // PC: 表、スマホ: リスト（CSSで切替。見えない方は作らない。どちらも先頭から少しずつ描画する）
     lastWide = isWide();
     if (!lastWide) {
       const box = h('div', { class: 'tx-list only-narrow' });
-      out.append(box); const more = lazyList(box, list, txRow, { first: 100, step: 100, max: 400, id: 'tx-more' }); if (more) out.append(more);
+      out.append(box); const more = lazyList(box, list, f.selecting ? pickRow : t => txRow(t), { first: 100, step: 100, max: 400, id: 'tx-more' }); if (more) out.append(more);
       if (list.length > 400) out.append(h('p', { class: 'note only-narrow', text: '先頭400件を表示しています。条件を絞り込んでください。' }));
       return;
     }
     const tbody = h('tbody');
     out.append(h('div', { class: 'table-wrap only-wide' }, h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, ['日付', '種別', '支払先/支払元', '内容', 'カテゴリー', '遠征/プロジェクト', '負担区分', '状態', '金額', '円換算', '自己負担'].map((x, i) => h('th', { class: i >= 8 ? 'num' : '', text: x })))),
+      h('thead', {}, h('tr', {}, (f.selecting ? [''] : []).concat(['日付', '種別', '支払先/支払元', '内容', 'カテゴリー', '遠征/プロジェクト', '負担区分', '状態', '金額', '円換算', '自己負担']).map((x, i) => h('th', { class: i >= 8 + (f.selecting ? 1 : 0) ? 'num' : '', text: x })))),
       tbody)));
     const more = lazyList(tbody, list, t => {
         const isExp = t.kind === 'exp', trip = misc(t.tripId), proj = misc(t.projId);
         const state = isExp ? (Calc.isAdv(t) ? SETTLE_LABEL[(t.settle && t.settle.status) || 'unfiled'] : '') : (t.incType === 'inkind' ? '現物' : t.payStatus === 'paid' ? '入金済み' : '未入金');
-        return h('tr', { tabindex: 0, 'data-id': t.id, onclick: () => openTxForm(t.kind, t), onkeydown: e => { if (e.key === 'Enter') openTxForm(t.kind, t); } },
+        const open = () => (f.selecting ? toggle(t) : openTxForm(t.kind, t));
+        return h('tr', { tabindex: 0, 'data-id': t.id, class: f.selecting && f.picked.has(t.id) ? 'picked' : '', onclick: e => { if (e.target.tagName !== 'INPUT') open(); }, onkeydown: e => { if (e.key === 'Enter') open(); } },
+          f.selecting ? h('td', {}, h('input', { type: 'checkbox', class: 'chk', id: 'pk-' + t.id, 'aria-label': '選択', checked: f.picked.has(t.id), onchange: () => toggle(t) })) : null,
           h('td', { text: fmtDate(t.date) }), h('td', {}, pill(isExp ? '支出' : '収入', isExp ? '' : 'ok')), h('td', { text: t.payee || '' }), h('td', { text: t.desc || '' }), h('td', { text: t.cat || '' }),
           h('td', { text: [trip && trip.name, proj && proj.name].filter(Boolean).join(' / ') }), h('td', { text: isExp ? BURDEN_LABEL[t.burden] || '' : '' }), h('td', { text: state }),
-          h('td', { class: 'num', text: money(t.amount, t.cur) }), h('td', { class: 'num', text: yen(isExp ? Calc.eff(t) : t.jpy) }), h('td', { class: 'num', text: isExp ? yen(Calc.selfOf(t)) : '' }));
+          h('td', { class: 'num', text: money(t.amount, t.cur) }), Fin.jpyStatus(t) === 'missing' ? h('td', { class: 'num warn', text: '円換算未確定' }) : h('td', { class: 'num', text: yen(isExp ? Calc.eff(t) : t.jpy) + (Fin.jpyStatus(t) === 'provisional' ? '*' : '') }), h('td', { class: 'num', text: isExp ? yen(Calc.selfOf(t)) : '' }));
     }, { first: 100, step: 150, max: 1000, id: 'tx-more' });
     if (more) out.append(more);
     if (list.length > 1000) out.append(h('p', { class: 'note', text: '先頭1000件を表示しています。条件を絞り込んでください。' }));
   };
-  root.append(...[h('div', { class: 'toolbar' }, q, kind), chip, f.special ? null : periodSwitch(re), filters, sumEl, out].filter(Boolean));
+  root.append(...[h('div', { class: 'toolbar' }, q, kind, selBtn), chip, f.special ? null : periodSwitch(re), filters, sumEl, out, barBox].filter(Boolean));
   return refresh;
 };
 
@@ -303,7 +329,8 @@ App.views.settle = root => {
                 applyBatch({ id: uid('b'), _t: 'batch', title: title.value || '経費精算', target: f.target, txIds: picked.map(t => t.id), filedDate: d.value || today() }, { status: 'filed' });
                 f.picked.clear(); s.close(); f.tab = 'filed'; toast('申請済みにしました', 'ok');
               } }) });
-          } }));
+          } }),
+          h('button', { type: 'button', class: 'btn sm', id: 'settle-bulk', disabled: !picked.length, text: 'まとめて操作', onclick: () => Bulk.openActions(picked.map(t => t.id), { onDone: refresh }) }));
       };
       drawBar();
       out.append(list.length ? h('div', { class: 'tx-list' }, list.map(t => h('div', { class: 'pick-row' },

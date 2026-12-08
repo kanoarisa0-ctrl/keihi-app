@@ -236,7 +236,8 @@ const Fin = (() => {
   function matchStatement(lines, txs, doneFps, opt) {
     opt = Object.assign({}, opt || {});
     const done = doneFps || {}, prior = opt.prior || [], res = lines.map(l => ({ line: l, cands: [], hidden: [], status: 'none', pick: null, best: null }));
-    const exp = txs.filter(t => t && !t.del && t.kind === 'exp');
+    // opt.only: 選んだ取引だけを候補にする（一覧で複数選択して照合するとき。参考レートは全取引から）
+    const exp = txs.filter(t => t && !t.del && t.kind === 'exp' && (!opt.only || opt.only.has(t.id)));
     if (!opt.pool) opt.pool = ratePool(txs, lines, opt.rateHints);
     for (const r of res) {
       if (done[r.line.fp]) { r.status = 'done'; continue; }

@@ -11,3 +11,4 @@ dist/
 *.log
 .claude/worktrees/
 test/out-perf/
+test/out-bulk/

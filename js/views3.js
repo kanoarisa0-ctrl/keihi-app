@@ -217,7 +217,13 @@ App.views.card = root => {
       else { CardUI.card = v; if (c && methods.includes(c.name)) { CardUI.method = c.name; methodPick.set(c.name); } }
     } }) : null;
     const meta = () => ({ method: methodPick.value || methods[0], card: (cardPick && cardPick.value) || '' });
-    impBox.append(section('カード明細の取り込みと照合', null,
+    const focus = CardUI.focus ? [...CardUI.focus].map(id => Store.st.tx.get(id)).filter(t => t && !t.del) : null;
+    const focusNote = focus ? h('div', { class: 'banner', id: 'ci-focus' },
+      h('b', { text: '一覧で選んだ ' + focus.length + '件の取引だけと照合しています' }),
+      h('p', { class: 'note', text: (st ? 'ほかの取引に当たる明細の行は「対象外」として扱い、新規登録しません。' : '下からカード明細を取り込んでください。') + '円の確定請求額はカード明細の金額だけを使い、AI の推測では確定しません。' +
+        (focus.filter(t => Fin.jpyStatus(t) === 'missing').length ? '（円換算未確定 ' + focus.filter(t => Fin.jpyStatus(t) === 'missing').length + '件を含む）' : '') }),
+      btn('すべての取引と照合する', { cls: 'sm', id: 'ci-focus-clear', onclick: () => { CardUI.focus = null; runMatch(); refresh(); } })) : null;
+    impBox.append(section('カード明細の取り込みと照合', null, focusNote,
       h('p', { class: 'note', text: 'CSV・Excel はこの端末の中で直接読み込みます（外部に送りません）。PDF・スクリーンショットは ChatGPT で読み取り、回答をそのまま取り込みます。取り込んだ明細は登録済みの支出・領収書と自動で照合し、外貨の支出には実際の円の請求額（手数料込み）を反映します。同じ支出を二重に登録することはありません。' }),
       cardPick ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'どのカードの明細ですか' }), cardPick) : null,
       h('div', { class: 'field' }, h('span', { class: 'field-label', text: cardPick ? '支払い方法（新規登録するときの区分）' : 'どのカードの明細ですか' }), methodPick),
@@ -251,7 +257,7 @@ App.views.card = root => {
     const matched = by('matched'), cands = by('cands'), none = by('none'), done = by('done'), refund = by('refund');
     const res = h('div', { class: 'stack', id: 'ci-results' });
     impBox.append(res);
-    res.append(h('div', { class: 'stats', id: 'ci-stats' }, stat('一致', matched.length + '件', { tone: 'ok' }), stat('候補あり', cands.length + '件', { tone: cands.length ? 'warn' : '' }), stat('該当なし', none.length + '件'), stat('取り込み済み', done.length + '件', { sub: '前回までに反映済み（重複しません）' })));
+    res.append(h('div', { class: 'stats', id: 'ci-stats' }, stat('一致', matched.length + '件', { tone: 'ok' }), stat('候補あり', cands.length + '件', { tone: cands.length ? 'warn' : '' }), stat('該当なし', none.length + '件'), CardUI.focus ? stat('対象外', by('outside').length + '件') : null, stat('取り込み済み', done.length + '件', { sub: '前回までに反映済み（重複しません）' })));
     const tx = id => Store.st.tx.get(id);
     const save = () => CardSession.save(st);
     /* 比較しやすい1行: 利用日 | 店名 | 金額 | 逆算レート。外貨の候補は「カード請求額 ÷ 現地金額」の逆算レートと、利用日ごろの参考レートとの差を表示 */
@@ -344,7 +350,13 @@ App.views.card = root => {
   }
   function runMatch() {
     const st = CardUI.imp; if (!st) return;
-    st.results = Fin.matchStatement(st.lines || [], Store.txs(), Store.st.settings.cardFps || {}, cardMatchOpts(st.card));
+    const opts = cardMatchOpts(st.card);
+    st.results = Fin.matchStatement(st.lines || [], Store.txs(), Store.st.settings.cardFps || {}, CardUI.focus ? Object.assign({}, opts, { only: CardUI.focus }) : opts);
+    if (CardUI.focus) {
+      // 選んだ取引に候補が無い行のうち、選んでいない取引に当たりそうな行は「対象外」にする（明細だけの利用として新規登録し、二重計上しないため）
+      const full = Fin.matchStatement(st.lines || [], Store.txs(), Store.st.settings.cardFps || {}, opts);
+      st.results.forEach((r, i) => { const f = full[i]; if (r.status === 'none' && f && (f.status !== 'none' || f.cands.length)) r.status = 'outside'; });
+    }
     // 保存してあった選択のうち、もう使えないもの（照合済みになった取引など）は外す
     for (const [k, v] of [...st.sel]) { const r = st.results.find(x => x.line.idx === k); if (!r || r.status === 'done' || (v && v !== 'new' && !String(v).startsWith('refund:') && !r.cands.some(c => c.id === v))) st.sel.delete(k); }
   }

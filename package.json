@@ -1,13 +1,13 @@
 {
   "name": "keihi-app-v2",
-  "version": "2.8.1",
+  "version": "2.9.0",
   "description": "オフライン対応・個人財務管理アプリ（ブラウザのIndexedDBのみで動作。外部サービス不要）",
   "engines": {
     "node": ">=18"
   },
   "scripts": {
     "dev": "node test/real-server.js 8766 /keihi-app",
-    "test": "node test/unit.js && node test/real-e2e.js && node test/backup-e2e.js && node test/ai-e2e.js && node test/card-e2e.js && node test/card2-e2e.js && node test/perf-e2e.js && node test/sync-e2e.js && node test/ux-e2e.js && node test/preview-e2e.js && node test/touch-e2e.js && node test/migrate-e2e.js && node test/quick-e2e.js && node test/gptrun-e2e.js && GPTRUN_BROWSER=webkit node test/gptrun-e2e.js",
+    "test": "node test/unit.js && node test/real-e2e.js && node test/backup-e2e.js && node test/ai-e2e.js && node test/card-e2e.js && node test/card2-e2e.js && node test/perf-e2e.js && node test/sync-e2e.js && node test/ux-e2e.js && node test/preview-e2e.js && node test/touch-e2e.js && node test/migrate-e2e.js && node test/quick-e2e.js && node test/gptrun-e2e.js && GPTRUN_BROWSER=webkit node test/gptrun-e2e.js && node test/bulk-e2e.js && BULK_BROWSER=webkit node test/bulk-e2e.js",
     "package": "node scripts/make-dist-zip.js",
     "test:worker": "cd worker && npm install --no-audit --no-fund && npm test"
   },
