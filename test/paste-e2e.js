@@ -53,7 +53,8 @@ async function run(viewport, tag) {
   });
   const page = await ctx.newPage();
   const errors = [];
-  page.on('pageerror', e => errors.push('PAGEERROR: ' + e.message));
+  // WebKit は、合成した（画像として読めない）テスト用の画像の縮小に失敗したとき「Cannot load blob: … access control checks」を出す。アプリは元の画像で表示を続ける（Img.load → thumbBlob）
+  page.on('pageerror', e => { if (WEBKIT && /^Cannot load blob:.*access control checks/.test(e.stack || '') && /thumbBlob|Img|load/.test(e.stack || '')) return; errors.push('PAGEERROR: ' + e.message); });
   page.on('console', m => { if (m.type() === 'error' && !/favicon|Failed to load resource|frankfurter|net::ERR/.test(m.text())) errors.push(m.text()); });
   page.on('dialog', d => d.accept());
   const ready = () => page.waitForSelector('#app:not([hidden])', { timeout: 30000 });

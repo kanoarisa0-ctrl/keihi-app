@@ -434,7 +434,7 @@ App.views.card = root => {
       x.kind === 'image' ? h('img', { src: x.url, alt: x.name }) : h('div', { class: 'ci-tray-text' }, h('b', { text: x.kind === 'pdf' ? 'PDF ' + x.pages + 'ページ' : 'テキスト' }),
         h('small', { text: x.kind === 'pdf' ? (x.text ? '文字のデータあり（' + x.text.length + '文字）' : '文字のデータなし → 画像にして送ります') + (x.inkOk === false ? '・画像では文字が欠けるため元のPDFの共有をおすすめします' : '') : x.text.split('\n').length + '行' }),
         h('span', { class: 'ci-tray-snip', text: (x.kind === 'pdf' ? x.name + '\n' : '') + (x.text || '').slice(0, 120) })),
-      h('button', { type: 'button', class: 'ci-tray-del', id: 'ci-tray-del-' + i, 'aria-label': '削除', text: '×', onclick: () => { const r = CardUI.tray.splice(i, 1)[0]; if (r && r.url) URL.revokeObjectURL(r.url); drawTray(); } })))));
+      h('button', { type: 'button', class: 'ci-tray-del', id: 'ci-tray-del-' + i, 'aria-label': '削除', text: '×', onclick: () => { const r = CardUI.tray.splice(i, 1)[0]; if (r && r.url) revokeLater(r.url); drawTray(); } })))));
     const local = trayLocalLines();
     el.append(h('div', { class: 'btn-row' },
       btn('ChatGPTで読み取る', { cls: 'primary', id: 'ci-tray-send', icon: 'spark', onclick: () => openStatementAi(CardUI.tray.slice(), CardUI.meta()) }),
@@ -452,7 +452,9 @@ App.views.card = root => {
       btn('すべて削除', { cls: 'sm', id: 'ci-tray-clear', onclick: () => { clearTray(); drawTray(); } })));
     return el;
   }
-  function clearTray() { for (const x of CardUI.tray) if (x.url) URL.revokeObjectURL(x.url); CardUI.tray = []; }
+  // 画面から外れた後に解放する（表示中・読み込み中に解放すると Safari が読み込みの失敗を出す）
+  const revokeLater = u => setTimeout(() => URL.revokeObjectURL(u), 5000);
+  function clearTray() { for (const x of CardUI.tray) if (x.url) revokeLater(x.url); CardUI.tray = []; }
   const trayText = () => CardUI.tray.filter(x => x.text).map(x => x.text).join('\n');
   // この端末での読み取り（テキストがあるときだけ。読めた行は反映前に一覧で確認する）
   function trayLocalLines() { const t = CardUI.tray.filter(x => x.kind !== 'image' && x.text); return t.length && t.length === CardUI.tray.filter(x => x.kind !== 'image').length ? Fin.parseTextStatement(trayText()) : []; }

@@ -355,7 +355,7 @@ const Store = (() => {
 const Img = {
   async load(blob) {
     if (window.createImageBitmap) { try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) { /* fallthrough */ } }
-    return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('画像を読み込めません')); i.src = URL.createObjectURL(blob); });
+    return new Promise((res, rej) => { const i = new Image(), u = URL.createObjectURL(blob); i.onload = () => { res(i); setTimeout(() => URL.revokeObjectURL(u), 0); }; i.onerror = () => { URL.revokeObjectURL(u); rej(new Error('画像を読み込めません')); }; i.src = u; });
   },
   async toCanvas(blob, maxDim) {
     const im = await Img.load(blob);
