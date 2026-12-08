@@ -164,6 +164,48 @@ function webkitAvailable() { try { return fs.existsSync(pw.webkit.executablePath
       await page.evaluate(() => Sheet.closeAll(true));
       assert.deepStrictEqual(errors.filter(e => !/frankfurter|access control|Load failed|Failed to fetch|NetworkError/i.test(e)), []);
     });
+    await step(E + 'T7. カード明細の照合（v2.12.0）: 件数のタップで一覧切替・行の選択・まとめて操作（保留）・候補の行をタップで選択・領収書の画像はタップで表示（行の選択に回されない）', async () => {
+      await page.evaluate(async () => {
+        const jpg = await new Promise(res => { const c = document.createElement('canvas'); c.width = 40; c.height = 40; c.getContext('2d').fillRect(0, 0, 40, 40); c.toBlob(res, 'image/jpeg'); });
+        // Playwright の WebKit の一時的な環境では IndexedDB に画像を保存できない。そのときは画像なしの領収書（表示画面は開く）でタップの振り分けだけを確かめる
+        let ref = {}; try { ref = await Store.saveImage('tt-rc1', jpg); } catch (e) { ref = {}; }
+        Store.put('rc', Object.assign({ id: 'tt-rc1', status: 'done', name: 'r', size: jpg.size, txId: 'tt-c1' }, ref));
+        const E = o => Store.put('tx', Object.assign({ kind: 'exp', cur: 'JPY', method: 'クレジットカード', burden: 'self', tax: 'target', taxRatio: 100, receiptIds: [] }, o));
+        E({ id: 'tt-c1', date: '2026-03-02', payee: 'コンビニA 渋谷店', amount: 1000, jpy: 1000, receiptIds: ['tt-rc1'] });
+        E({ id: 'tt-c2', date: '2026-03-03', payee: 'コンビニB 新宿店', amount: 1000, jpy: 1000 });
+        await Promise.all(['tt-c1', 'tt-c2', 'tt-rc1'].map(id => Store.written(id).catch(() => null)));
+        CardUI.imp = null; CardSession.clear();
+      });
+      await page.evaluate(() => { location.hash = 'card'; }); await page.waitForSelector('#ci-json');
+      await page.locator('#ci-json').tap();
+      await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+      await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; }));
+      await page.fill('#ci-ai-answer', JSON.stringify({ batch: 'S260301-TTTT', kind: 'card_statement', lines: [{ date: '2026-03-02', payee: 'コンビニ', amount_jpy: 1000 }, { date: '2026-03-05', payee: 'ドラッグストア', amount_jpy: 2200 }] }));
+      await page.locator('#ci-ai-import').tap();
+      await page.waitForSelector('#cm-session');
+      await page.locator('#cm-tab [data-v="review"]').tap();
+      await page.waitForSelector('#cm-body[data-tab="review"]');
+      const ln = page.locator('.cm-line[data-cat="review"]').first();
+      // 候補の行をタップで選び直す（2件の候補のうち最有力でない方）
+      await ln.locator('details.cm-more > summary').tap();
+      const other = await page.evaluate(() => { const r = CardUI.imp.results[0]; return r.cands.find(c => c.id !== r.best).id; });
+      await ln.locator('.cm-row[data-cand="' + other + '"] .cm-cstore').tap();
+      assert.strictEqual(await page.evaluate(() => CardUI.imp.sel.get(CardUI.imp.results[0].line.idx)), other, '候補の行をタップしても選べない');
+      // 領収書の画像をタップ → 画像が開き、選択は変わらない
+      const rcBtn = page.locator('.cm-line[data-cat="review"] .cm-rcbtn[data-rc="tt-rc1"]').first();
+      await rcBtn.tap();
+      await page.waitForSelector('.sheet .viewer');
+      await page.evaluate(() => Sheet.closeAll());
+      assert.strictEqual(await page.evaluate(() => CardUI.imp.sel.get(CardUI.imp.results[0].line.idx)), other, '領収書の画像のタップが行の選択に回された');
+      // 行を選んで保留
+      await page.locator('.cm-line[data-cat="review"] .cm-pk').first().tap();
+      await page.locator('#bulk-actions').tap();
+      await page.locator('#cm-do-hold').tap();
+      assert.strictEqual(await page.evaluate(() => CardUI.imp.hold.size), 1, '保留にならない');
+      assert.strictEqual(await page.textContent('#cm-tab [data-v="hold"] .cm-cat-n'), '1');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, '横にはみ出す');
+      await page.evaluate(() => { CardUI.imp = null; CardSession.clear(); });
+    });
     await browser.close();
   }
   srv.kill();

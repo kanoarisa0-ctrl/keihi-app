@@ -21,6 +21,17 @@ function startServer() {
     setTimeout(resolve, 1500);
   });
 }
+/* 照合状況のまとめて確定（v2.12.0）: 確定候補 → 要確認（選ばれている候補）→ 必要なら領収書なしを新規登録 */
+const applyAll = async (page, withNew) => {
+  for (const [tab, b] of [['sure', '#cm-sure'], ['review', '#ci-all-best']].concat(withNew ? [['norc', '#cm-new-all']] : [])) {
+    if (!(await page.$('#cm-tab [data-v="' + tab + '"]:not(.zero)'))) continue;
+    await page.click('#cm-tab [data-v="' + tab + '"]');
+    if (!(await page.$(b))) continue;
+    await page.click(b); await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok'); await page.waitForTimeout(500);
+  }
+};
+const lineTab = async (page, idx) => { for (const tab of ['sure', 'review', 'norc', 'hold']) { if (!(await page.$('#cm-tab [data-v="' + tab + '"]:not(.zero)'))) continue; await page.click('#cm-tab [data-v="' + tab + '"]'); if (await page.$('#ci-pick-' + idx)) return true; } return false; };
+
 async function step(name, f) {
   try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
   catch (e) { results.push(['FAIL', name, e.message]); console.log('FAIL', name, '\n    ', String(e.stack).split('\n').slice(0, 12).join('\n     ')); }
@@ -80,7 +91,7 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
     await page.waitForSelector('#gpt-answer', { state: 'attached' });
     await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#gpt-answer', stmtText);
     await page.click('#gpt-import');
-    await page.waitForSelector('#ci-results', { timeout: 10000 });
+    await page.waitForSelector('#ci-sum', { timeout: 10000 });
     assert.strictEqual(await page.evaluate(() => location.hash), '#card');
     assert.ok(!await page.$('#gpt-import-err:not([hidden])'), 'エラーが出た');
     const r = await page.evaluate(() => ({ n: CardUI.imp.lines.length, card: CardUI.imp.card, file: CardUI.imp.file }));
@@ -92,10 +103,7 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
   });
 
   await step('RT2. 明細を反映 → 既存の取引が明細と照合済みになる（新しい取引は作らない）', async () => {
-    if (await page.$('#ci-all-best')) await page.click('#ci-all-best');
-    await page.click('#ci-apply');
-    await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok');
-    await page.waitForTimeout(800);
+    await applyAll(page, false);
     const r = await page.evaluate(() => ({ n: Store.txs().length, b1: !!Store.st.tx.get('txC1').cardMatched, b2: !!Store.st.tx.get('txC2').cardMatched }));
     assert.deepStrictEqual(r, { n: before.nTx, b1: true, b2: true }, '明細と照合済みにならない');
   });
@@ -128,7 +136,7 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
     await page.goto(BASE + '#card'); await ready();
     await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
     await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', stmtText);
-    await page.click('#ci-ai-import'); await page.waitForSelector('#ci-results');
+    await page.click('#ci-ai-import'); await page.waitForSelector('#ci-sum');
     const r = await page.evaluate(() => ({ open: CardUI.imp.results.filter(x => x.status !== 'done').length, n: Store.txs().length }));
     assert.deepStrictEqual(r, { open: 0, n: before.nTx });
     // 番号のない領収書の回答は、回答待ちが1つ（KA）だけなので KA に紐付く
@@ -151,7 +159,7 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
     assert.ok(r);
     await page.goto(BASE + '#home'); await ready();
     await page.goto(BASE + '#card'); await ready();
-    await page.waitForSelector('#ci-results');
+    await page.waitForSelector('#ci-sum');
     const left = await page.evaluate(() => JSON.parse(localStorage.getItem('kh_card_ai_req')));
     assert.strictEqual(left.filter(x => !x.imported).length, 14, '回答待ちの依頼が消えた');
     assert.strictEqual(left.filter(x => x.imported).length, 20);

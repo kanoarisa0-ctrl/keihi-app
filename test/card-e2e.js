@@ -55,6 +55,17 @@ async function collectDownloads(page, n, action) {
 }
 const shot = async (page, o) => { await page.evaluate(() => { const t = document.getElementById('toasts'); if (t) t.innerHTML = ''; document.querySelectorAll('.sheet-body').forEach(b => { b.scrollTop = 0; }); }); await page.screenshot(o); };
 const okDlg = async page => { await page.waitForSelector('#dlg-ok', { timeout: 5000 }); await page.click('#dlg-ok'); await page.waitForTimeout(250); };
+
+/* 照合状況のまとめて確定（v2.12.0）: 確定候補 → 要確認（選ばれている候補）→ 必要なら領収書なしを新規登録 */
+const applyAll = async (page, withNew) => {
+  for (const [tab, b] of [['sure', '#cm-sure'], ['review', '#ci-all-best']].concat(withNew ? [['norc', '#cm-new-all']] : [])) {
+    if (!(await page.$('#cm-tab [data-v="' + tab + '"]:not(.zero)'))) continue;
+    await page.click('#cm-tab [data-v="' + tab + '"]');
+    if (!(await page.$(b))) continue;
+    await page.click(b); await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok'); await page.waitForTimeout(500);
+  }
+};
+const lineTab = async (page, idx) => { for (const tab of ['sure', 'review', 'norc', 'hold']) { if (!(await page.$('#cm-tab [data-v="' + tab + '"]:not(.zero)'))) continue; await page.click('#cm-tab [data-v="' + tab + '"]'); if (await page.$('#ci-pick-' + idx)) return true; } return false; };
 const readCsv = p => { let s = fs.readFileSync(p, 'utf8').replace(/^﻿/, ''); const wb = XLSX.read(s, { type: 'string', raw: true }); return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { raw: true, defval: '' }); };
 
 (async () => {
@@ -134,8 +145,8 @@ const readCsv = p => { let s = fs.readFileSync(p, 'utf8').replace(/^﻿/, ''); c
     await page.click('#ci-method .pick-btn:has-text("テストカード")');
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#ci-pick')]);
     await chooser.setFiles(csvPath);
-    await page.waitForSelector('#ci-stats');
-    return page.$$eval('#ci-stats .stat-v', els => els.map(e => parseInt(e.textContent, 10)));
+    await page.waitForSelector('#ci-sum');
+    return page.evaluate(() => ['matched', 'cands', 'none', 'done'].map(k => CardUI.imp.results.filter(r => r.status === k).length));
   };
 
   await step('C2. カード明細（Shift_JIS のCSV）を取り込み、一致・候補あり・該当なしに分けて反映できる（円の取引の金額は変えない）', async () => {
@@ -144,14 +155,14 @@ const readCsv = p => { let s = fs.readFileSync(p, 'utf8').replace(/^﻿/, ''); c
     assert.deepStrictEqual(st, [2, 1, 1, 0], '一致/候補あり/該当なし/取り込み済み の件数が違う: ' + st);
     const map = await page.evaluate(() => ({ date: $('#ci-map-date').value, payee: $('#ci-map-payee').value, amount: $('#ci-map-amount').value, foreign: $('#ci-map-foreign').value, cur: $('#ci-map-cur').value }));
     assert.deepStrictEqual(map, { date: '0', payee: '1', amount: '4', foreign: '5', cur: '6' }, '列の自動推定が違う');
-    assert.ok(await page.isVisible('.ci-line b:has-text("スターバックス 新宿店")'), 'Shift_JIS の店名が文字化けしている');
+    await page.click('#cm-tab [data-v="sure"]');
+    assert.ok(await page.isVisible('.cm-line .cm-store:has-text("スターバックス 新宿店")'), 'Shift_JIS の店名が文字化けしている');
     await shot(page, { path: path.join(SHOTS, 'card-import-mac-1280.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(200);
     await shot(page, { path: path.join(SHOTS, 'card-import-iphone-390.png'), fullPage: true });
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.check('#ci-c-2-u2');
-    await page.check('#ci-new-3');
-    await page.click('#ci-apply'); await okDlg(page);
+    assert.strictEqual(await page.evaluate(() => CardUI.imp.results[2].best), 'u2', 'UBER の最有力が u2 でない');
+    await applyAll(page, true);
     const r = await page.evaluate(() => { const g = id => Store.st.tx.get(id); return { u1: g('u1'), u2: g('u2'), j1: g('j1'), n: Store.txs().length, created: Store.txs().filter(t => t.src === 'card-import') }; });
     assert.deepStrictEqual([r.u1.billed, r.u1.jpy, r.u1.amount, r.u1.rate], [24512, 24512, 150, 163.4133], '外貨の取引に確定請求額が反映されていない');
     assert.deepStrictEqual([r.u2.billed, r.u2.jpy], [3150, 3150]);
@@ -164,19 +175,18 @@ const readCsv = p => { let s = fs.readFileSync(p, 'utf8').replace(/^﻿/, ''); c
     const before = await page.evaluate(() => Store.txs().length);
     const st = await importCsv();
     assert.deepStrictEqual(st, [0, 0, 0, 4], '再取り込みで取り込み済みにならない: ' + st);
-    assert.strictEqual(await page.$('#ci-new-3'), null);
-    await page.click('#ci-apply');
-    await page.waitForTimeout(300);
+    assert.strictEqual(await page.$('.cm-line'), null, '取り込み済みの行が照合の一覧に出ている');
     assert.strictEqual(await page.evaluate(() => Store.txs().length), before, '再取り込みで取引が増えた');
     await page.click('button:has-text("やめる")');
-    await page.click('[data-imp] >> nth=0'); await okDlg(page);
+    // まとめて確定は操作ごとに取り込みの記録が残る（確定候補・要確認・新規登録）。すべて取り消す
+    while (await page.$('[data-imp]')) { await page.click('[data-imp] >> nth=0'); await okDlg(page); }
     const r = await page.evaluate(() => ({ u1: Store.st.tx.get('u1'), j1: Store.st.tx.get('j1'), created: Store.txs().filter(t => t.src === 'card-import').length, fps: Object.keys(Store.st.settings.cardFps || {}).length }));
     assert.deepStrictEqual([r.u1.billed, r.u1.jpy, r.u1.rate, r.u1.cardMatched], [undefined, 24000, 160, undefined], '取り消しで外貨の取引が元に戻らない');
     assert.strictEqual(r.j1.cardMatched, undefined); assert.strictEqual(r.created, 0); assert.strictEqual(r.fps, 0);
     // もう一度取り込める（以降の精算書のテストのため反映しておく）
     const st2 = await importCsv();
     assert.deepStrictEqual(st2, [2, 1, 1, 0]);
-    await page.click('#ci-apply'); await okDlg(page);
+    await applyAll(page, false);
     assert.strictEqual(await page.evaluate(() => Store.st.tx.get('u1').billed), 24512);
   });
 

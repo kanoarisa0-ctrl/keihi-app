@@ -207,7 +207,7 @@ const closeSheets = page => page.evaluate(() => Sheet.closeAll());
     ] };
     await tap('#ci-json'); await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
     await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', JSON.stringify(ST)); await tap('#ci-ai-import');
-    await page.waitForSelector('#ci-results');
+    await page.waitForSelector('#ci-sum');
     const res = await page.evaluate(() => CardUI.imp.results.map(r => ({ status: r.status, best: r.best, cands: r.cands.map(c => c.id) })));
     assert.strictEqual(res[0].best, 'h1', '逆算レートで h1（55.50 HKD）が最有力にならない: ' + JSON.stringify(res));
     assert.ok(res[0].cands.every(id => ['h1', 'h2'].includes(id)), '選んでいない取引が候補に入った');

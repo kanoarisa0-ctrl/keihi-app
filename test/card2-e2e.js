@@ -29,7 +29,10 @@ async function step(name, f) {
 const okDlg = async page => { await page.waitForSelector('#dlg-ok', { timeout: 5000 }); await page.click('#dlg-ok'); await page.waitForTimeout(250); };
 const tx = (page, id) => page.evaluate(id => Store.st.tx.get(id), id);
 const tab = async (page, v) => { await page.click('#cm-tab [data-v="' + v + '"]'); await page.waitForSelector('#cm-body[data-tab="' + v + '"]'); };
-const counts = page => page.$$eval('#cm-tab button', els => Object.fromEntries(els.map(e => { const m = /^(.*?)\s*(\d+)$/.exec(e.textContent.trim()); return m ? [m[1], +m[2]] : [e.textContent, -1]; })));
+const counts = page => page.$$eval('#cm-tab button', els => Object.fromEntries(els.map(e => [e.querySelector('.cm-cat-l').textContent, +e.querySelector('.cm-cat-n').textContent])));
+const lineOf = (page, payee) => page.evaluate(p => CardUI.imp.lines.find(l => l.payee === p).idx, payee);
+const pick = async (page, idx) => { await page.check('#ci-pick-' + idx); };
+const bulk = async (page, act) => { await page.click('#bulk-actions'); await page.waitForSelector('#' + act); await page.click('#' + act); };
 
 const STATEMENT = {
   batch: 'S261201-TEST', kind: 'card_statement', card_last4: '4321', lines: [
@@ -115,24 +118,34 @@ const STATEMENT = {
     await page.evaluate(id => Store.put('tx', Object.assign({}, Store.st.tx.get(id), { del: nowIso() })), t.id); // 以降の照合に影響させない
   });
 
-  await step('K3. ChatGPT のカード明細 JSON を取り込むと、照合状況が5つに分かれて表示される', async () => {
+  await step('K3. ChatGPT のカード明細 JSON を取り込むと、照合状況（確定候補・要確認・領収書なし・カード明細未確定・照合済み・対象外・保留）に分かれる。件数をタップすると一覧へ', async () => {
     await page.goto(BASE + '#card');
     await page.waitForSelector('#ci-json');
     await page.click('#ci-json');
     await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
     await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', 'こちらが読み取り結果です。\n```json\n' + JSON.stringify(STATEMENT) + '\n```');
     await page.click('#ci-ai-import');
-    await page.waitForSelector('#ci-results');
-    const stats = await page.$$eval('#ci-stats .stat-v', els => els.map(e => e.textContent));
-    assert.deepStrictEqual(stats.slice(0, 3), ['2件', '1件', '1件'], '一致・候補あり・該当なしの件数: ' + stats);
+    await page.waitForSelector('#ci-sum');
+    assert.match(await page.textContent('#ci-sum'), /明細 5行/);
     const c = await counts(page);
-    assert.deepStrictEqual([c['照合済み'], c['照合候補あり'], c['領収書なし'], c['カード明細未確定']], [0, 2, 1, 5], JSON.stringify(c));
-    assert.strictEqual(c['要確認'], 2, '返金と申請済みの照合が要確認に入らない: ' + JSON.stringify(c));
+    assert.deepStrictEqual([c['確定候補'], c['要確認'], c['領収書なし'], c['カード明細未確定'], c['照合済み'], c['対象外'], c['保留']], [1, 3, 1, 5, 0, 0, 0], JSON.stringify(c));
+    // 件数をタップすると、その一覧に切り替わる
+    await tab(page, 'norc');
+    assert.ok(await page.isVisible('.cm-line[data-cat="norc"]'), '領収書なしの明細が一覧に出ない');
+    await tab(page, 'sure');
+    assert.strictEqual(await page.locator('.cm-line[data-cat="sure"]').count(), 1);
+    // 絞り込み（遠征なし → パリ大会の期間外の返金の行だけ）・解除
+    await page.click('#cm-filters > summary');
+    await page.click('#cm-f-trip [data-v="-"]');
+    const cf = await counts(page);
+    assert.deepStrictEqual([cf['確定候補'], cf['要確認'], cf['領収書なし']], [0, 1, 0], '遠征の絞り込み: ' + JSON.stringify(cf));
+    await page.click('#cm-f-clear');
+    assert.strictEqual((await counts(page))['要確認'], 3);
     await page.screenshot({ path: path.join(OUT, 'card2-over.png'), fullPage: true });
   });
 
   await step('K4. 確実な一致をまとめて確定: 手数料込みの確定請求額・実質レート、外貨の金額はそのまま、暫定額と変更履歴を記録', async () => {
-    await tab(page, 'cands');
+    await tab(page, 'sure');
     await page.click('#cm-sure');
     await okDlg(page);
     const u1 = await tx(page, 'u1');
@@ -143,35 +156,59 @@ const STATEMENT = {
     const L1 = await tx(page, 'L1');
     assert.ok(!(L1.billed > 0), '確実な一致の一括確定で申請済みを書き換えた');
     // 決めなかった行は取り込み途中として残る
-    assert.ok(await page.isVisible('#ci-results'), '残りの行が消えた');
+    assert.ok(await page.isVisible('.cm-line'), '残りの行が消えた');
     const c = await counts(page);
     assert.strictEqual(c['照合済み'], 1, '申請済みまで一括確定した');
   });
 
   await step('K5. 取り込み途中は端末に保存され、再読み込みしても続きから照合できる', async () => {
+    // 店名は近いが逆算レートが現実的でない支出（2010円 ÷ 100 EUR = 20円）→ 通常は表示しない候補
+    await page.evaluate(async () => { Store.put('tx', { id: 'u2x', kind: 'exp', date: '2026-11-06', payee: 'SQ Paris', cur: 'EUR', amount: 100, rate: 0, jpy: 0, rateMissing: true, method: 'クレジットカード', card: Store.st.settings.cards[0].id, receiptIds: [], burden: 'self', tax: 'target', taxRatio: 100 }); await Store.written('u2x'); });
     await page.reload({ waitUntil: 'networkidle' });
-    await page.waitForSelector('#ci-results');
-    assert.ok(await page.$('#ci-c-0-u2, [id^="ci-c-"][id$="-u2"]'), 'u2 の候補が表示されない');
-    // 逆算レート（2010円 ÷ 12 EUR = 167.50円）を表示し、最有力として強調・初期選択。レートが不自然な u2b（67円）・u2c（502円）は隠す
-    const row = page.locator('.cm-row.best[data-cand="u2"]');
+    await page.waitForSelector('#cm-session');
+    assert.strictEqual(await page.getAttribute('#cm-body', 'data-tab'), 'review', '要確認が最初に開かない');
+    // 逆算レート（2010円 ÷ 12 EUR = 167.50円）を表示し、最有力として強調・選択済み。レートが不自然な u2b（67円）・u2c（502円）は通常表示しない
+    const row = page.locator('.cm-match.best[data-cand="u2"]');
     assert.ok(await row.isVisible(), '最有力が強調されていない');
     assert.match(await row.textContent(), /167\.50円/);
     assert.match(await row.textContent(), /最有力/);
     assert.ok(await page.isChecked('[id^="ci-c-"][id$="-u2"]'), '最有力が選ばれていない');
     assert.ok(!(await page.isVisible('[data-cand="u2b"]')), 'レートが不自然な候補が通常表示に出ている');
-    assert.strictEqual(await page.locator('.cm-line:has([data-cand="u2"]) .cm-row[data-cand]:visible').count(), 1, '現実的な候補だけを表示');
+    // 除外した候補も必要なら確認できる
+    const ln = page.locator('.cm-line:has(.cm-match[data-cand="u2"])');
+    assert.ok(!(await page.isVisible('[data-cand="u2x"]')), 'レートが合わない候補が通常表示に出ている');
+    await ln.locator('details.cm-more > summary').click();
+    assert.ok(await page.isVisible('.cm-row.best[data-cand="u2"]') && await page.isVisible('[id^="ci-new-"]'), '候補・ほかの選択肢が開かない');
+    await ln.locator('details.cm-hidden > summary').click();
+    assert.ok(await page.isVisible('.cm-row[data-cand="u2x"]'), 'レートが合わない候補を開いて確認できない');
+    await ln.locator('details.cm-more > summary').click();
+    await page.evaluate(async () => { Store.put('tx', Object.assign({}, Store.st.tx.get('u2x'), { del: nowIso() })); await Store.written('u2x'); });
+    // 領収書画像をその場で確認（返金の行の元の支出 u1 には領収書がある）
+    await page.click('.cm-line .cm-rcbtn[data-rc="rcU1"]');
+    await page.waitForSelector('.viewer-img');
+    await page.evaluate(() => Sheet.closeAll());
+    // iPhone の幅: 店名・金額が見切れない（折り返す）・横にはみ出さない
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(200);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, 'iPhone幅で横スクロール');
-    await page.locator('.cm-line:has([data-cand="u2"])').screenshot({ path: path.join(OUT, 'card2-cands-iphone.png') });
+    const clip = await page.$$eval('.cm-line .cm-store, .cm-line .cm-jpy, .cm-line .cm-cstore, .cm-line .cm-camt, .cm-cat-l', els => els.filter(e => e.offsetParent && (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1)).map(e => e.className + ':' + e.textContent));
+    assert.deepStrictEqual(clip, [], '見切れている');
+    await page.locator('.cm-line:has(.cm-match[data-cand="u2"])').screenshot({ path: path.join(OUT, 'card2-cands-iphone.png') });
+    await page.screenshot({ path: path.join(OUT, 'card2-review-iphone.png'), fullPage: true });
     await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(OUT, 'card2-review-mac.png'), fullPage: true });
   });
 
-  await step('K6. 候補を選び、返金を元の支出に、明細だけの利用を新規の支出として反映（返金は実際の支払額から差し引く）', async () => {
-    await page.check('[id^="ci-c-"][id$="-u2"]');
-    await page.check('[id^="ci-r-"][id$="-u1"]');
-    await page.check('[id^="ci-new-"]');
-    await page.click('#ci-apply');
+  await step('K6. 要確認の行をまとめて選んで最有力・返金の元の支出で確定、領収書がない明細をまとめて登録（返金は実際の支払額から差し引く）', async () => {
+    for (const p of ['CB*SQ PARIS 75011', 'TAXI G7']) await pick(page, await lineOf(page, p));
+    const rf = await page.evaluate(() => CardUI.imp.lines.find(l => l.amount < 0).idx);
+    await pick(page, rf);
+    assert.match(await page.textContent('#bulk-sum'), /3件選択/);
+    await bulk(page, 'cm-do-apply');
+    await okDlg(page);
+    await tab(page, 'norc');
+    await page.click('#cm-new-all');
     await okDlg(page);
     const u2 = await tx(page, 'u2'), u1 = await tx(page, 'u1');
     assert.deepStrictEqual([u2.billed, u2.amount, u2.rateMissing], [2010, 12, undefined], 'レート未確定の支出に確定額が入らない');
@@ -185,7 +222,7 @@ const STATEMENT = {
   });
 
   await step('K7. 申請済みの支出は書き換えず「要確認」に。本人が押したときだけ確定額を反映', async () => {
-    // K6 の「選んだ内容を反映する」で、確実な一致（初期状態でチェック済み）の L1 も反映された
+    // K6 のまとめて確定で、申請済みの L1 は金額を変えずに照合の印だけ
     let L1 = await tx(page, 'L1');
     assert.ok(L1.cardMatched && !(L1.billed > 0) && L1.cardMatched.pendingBilled === 4950, '申請済みに確定額を書いた／照合の印が無い');
     await tab(page, 'review');
@@ -201,12 +238,24 @@ const STATEMENT = {
     const p = path.join(OUT, 'stmt.csv'); fs.writeFileSync(p, csv);
     const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#ci-pick')]);
     await fc.setFiles(p);
-    await page.waitForSelector('#ci-stats');
-    const stats = await page.$$eval('#ci-stats .stat-v', els => els.map(e => e.textContent));
-    assert.strictEqual(stats[3], '3件', '別の形式で取り込み済みの行が重複扱いにならない: ' + stats);
+    await page.waitForSelector('#ci-sum');
+    assert.match(await page.textContent('#ci-sum'), /取り込み済み 3行/, '別の形式で取り込み済みの行が重複扱いにならない');
     assert.ok(await page.isVisible('#ci-dups'));
-    await page.check('[id^="ci-new-"]');
-    await page.click('#ci-apply');
+    // 保留 → 再読み込みしても保留のまま（途中保存）→ 解除 → 対象外 → 「対象外」から戻す → 新規登録
+    const idx = await lineOf(page, 'NEW SHOP');
+    await tab(page, 'norc'); await pick(page, idx); await bulk(page, 'cm-do-hold');
+    assert.strictEqual((await counts(page))['保留'], 1);
+    await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#cm-session');
+    assert.strictEqual((await counts(page))['保留'], 1, '保留が途中保存されていない');
+    await tab(page, 'hold'); await pick(page, idx); await bulk(page, 'cm-do-unhold');
+    await tab(page, 'norc'); await pick(page, idx); await bulk(page, 'cm-do-skip'); await okDlg(page);
+    assert.strictEqual(await page.evaluate(() => CardUI.imp), null, '対象外にした後に取り込み途中が残る');
+    await tab(page, 'skip');
+    assert.ok(await page.isVisible('[data-unskip]'), '対象外の一覧に出ない');
+    await page.click('[data-unskip]');
+    await page.waitForSelector('#cm-session');
+    await tab(page, 'norc');
+    await page.click('#cm-new-all');
     await okDlg(page);
     const n = await page.evaluate(() => Store.txs().filter(t => t.src === 'card-import').length);
     assert.strictEqual(n, 2, '新規登録の件数: ' + n);

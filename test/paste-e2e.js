@@ -200,15 +200,15 @@ async function run(viewport, tag) {
     await page.waitForSelector('#ci-tray-local');
     await shot('4-card-text');
     await page.click('#ci-tray-local');
-    await page.waitForSelector('#ci-results');
+    await page.waitForSelector('#ci-sum');
     const r = await page.evaluate(() => ({ n: CardUI.imp.lines.length, card: CardUI.imp.card, st: CardUI.imp.results.map(x => x.status) }));
     assert.deepStrictEqual(r, { n: 2, card: 'cdT', st: ['matched', 'matched'] });
-    await page.click('#ci-apply'); await page.click('#dlg-ok'); await page.waitForTimeout(600);
+    await page.click('#cm-sure'); await page.click('#dlg-ok'); await page.waitForTimeout(600);
     assert.deepStrictEqual(await page.evaluate(() => [Store.txs().length, !!Store.st.tx.get('txK1').cardMatched, !!Store.st.tx.get('txK2').cardMatched]), [3, true, true]);
     await page.evaluate(() => { CardUI.imp = null; CardSession.clear(); route(true); });
     await page.waitForSelector('#ci-paste');
     await page.click('#ci-paste'); await page.waitForSelector('#ci-tray-local'); await page.click('#ci-tray-local');
-    await page.waitForSelector('#ci-results');
+    await page.waitForSelector('#ci-sum');
     assert.deepStrictEqual(await page.evaluate(() => CardUI.imp.results.map(x => x.status)), ['done', 'done']);
     assert.strictEqual(await page.evaluate(() => Store.txs().length), 3);
     await page.evaluate(() => { CardUI.imp = null; CardSession.clear(); window.__clip = null; });
@@ -246,7 +246,7 @@ async function run(viewport, tag) {
     await page.goto(BASE + '#card'); await ready();
     const id = await page.evaluate(() => GptQueue.waitingReqs().pop().id);
     await pasteKey(null, [], '```json\n' + JSON.stringify({ batch: id, kind: 'card_statement', lines: [{ date: '2026-12-04', payee: 'ファミリーマート 渋谷店', amount_jpy: 498 }] }) + '\n```');
-    await page.waitForSelector('#ci-results');
+    await page.waitForSelector('#ci-sum');
     assert.strictEqual(await page.evaluate(() => CardUI.imp.lines.length), 1);
     assert.ok(!await page.evaluate(i => GptQueue.waitingReqs().some(r => r.id === i), id), '取り込んだ依頼が回答待ちに残っている');
     await page.evaluate(() => { CardUI.imp = null; CardSession.clear(); });

@@ -895,4 +895,28 @@ t('明細テキストの読み取り（v2.11.0）: コピーした明細・PDF �
   assert.ok(/PDF 1 件/.test(AiPrompt.statementPrompt({ batchId: 'S1', pdf: 1 })));
   assert.ok(/画像 2 枚/.test(AiPrompt.statementPrompt({ batchId: 'S1', pages: 2 })));
 });
+t('照合の全体最適（v2.12.0）: 同じ店・同じ日の複数の利用を、明細全体と支出全体の組み合わせで割り当てる。1つの支出を複数の行に紐付けない', () => {
+  // 1行ずつ高い順に取ると 80+50=130、全体では 78+79=157（正解）
+  assert.deepStrictEqual(Fin.assignMax([[{ id: 'a', score: 80 }, { id: 'b', score: 78 }], [{ id: 'a', score: 79 }, { id: 'b', score: 50 }]]), ['b', 'a']);
+  assert.deepStrictEqual(Fin.assignMax([[{ id: 'a', score: 80 }], [{ id: 'a', score: 70 }], []]), ['a', null, null]);
+  const T = (id, date, payee, amount, cur, jpy) => ({ id, kind: 'exp', date, payee, amount, cur: cur || 'JPY', jpy: jpy == null ? (cur && cur !== 'JPY' ? 0 : amount) : jpy, rate: cur && cur !== 'JPY' ? 0 : 1, rateMissing: cur && cur !== 'JPY' && !jpy ? true : undefined, method: 'クレジットカード', receiptIds: [] });
+  const txs = [T('s1', '2026-11-03', 'スターバックス 新宿', 580), T('s2', '2026-11-03', 'スターバックス 新宿', 580), T('s3', '2026-11-03', 'スターバックス 新宿', 720),
+    T('e1', '2026-11-05', 'CAFE DE FLORE', 12, 'EUR'), T('e2', '2026-11-05', 'CAFE DE FLORE', 20, 'EUR')];
+  const L = (idx, date, payee, amount) => ({ idx, fp: 'fp' + idx, date, payee, amount });
+  const lines = [L(0, '2026-11-03', 'STARBUCKS COFFEE SHINJUKU', 720), L(1, '2026-11-03', 'スターバックス新宿', 580), L(2, '2026-11-03', 'スターバックス新宿', 580),
+    L(3, '2026-11-06', 'CAFE DE FLORE PARIS', 3350), L(4, '2026-11-06', 'CAFE DE FLORE PARIS', 2010)];
+  const r = Fin.matchStatement(lines, txs, {}, { rateHints: { EUR: 165 } });
+  const pick = r.map(x => x.pick || x.best);
+  assert.strictEqual(pick[0], 's3');
+  assert.deepStrictEqual(pick.slice(1, 3).sort(), ['s1', 's2'], '同じ金額の2回の利用が同じ支出に割り当てられた: ' + pick);
+  assert.deepStrictEqual(pick.slice(3), ['e2', 'e1'], '外貨の同じ店・同じ日の利用の割り当て: ' + pick);
+  assert.strictEqual(new Set(pick).size, pick.length, '1つの支出を複数の行に割り当てた');
+  // 外貨: 現実的なレートになる組み合わせが1つだけなら確実な一致。もう一方（レートが不自然）は隠した候補
+  assert.deepStrictEqual(r.slice(3).map(x => [x.status, x.hidden.map(c => c.id)]), [['matched', ['e1']], ['matched', ['e2']]]);
+  // 円の金額・店名・日付が同じ2行と2つの支出: どちらに割り当てても同じなので確実な一致（別々の支出に）
+  assert.deepStrictEqual(r.slice(1, 3).map(x => x.status), ['matched', 'matched']);
+  // 曖昧（同じ金額の支出が別の店で2つ）なものは自動確定しない
+  const amb = Fin.matchStatement([L(0, '2026-11-20', 'コンビニ', 1000)], [T('c1', '2026-11-20', 'コンビニA', 1000), T('c2', '2026-11-21', 'コンビニB', 1000)], {});
+  assert.strictEqual(amb[0].status, 'cands');
+});
 console.log('\n' + n + ' unit tests passed');

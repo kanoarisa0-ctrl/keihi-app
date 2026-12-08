@@ -297,7 +297,40 @@ const Fin = (() => {
         return { id: t.id, score: Math.round(ps * 50) + (full ? 30 : 0) + (fxSame ? 20 : 0) + (t.cardMatched ? 10 : 0), how: 'refund', full };
       }).filter(Boolean).sort((a, b) => b.score - a.score);
   }
-  /* 明細全体を照合する。全明細×全取引の組み合わせを点数の高い順に割り当て（1つの取引は1行だけ・1行は1つの取引だけ）、
+  /* 割り当て問題（点数の合計が最大）: rows[i] = 行 i の候補 [{id, score}]。返り値: 行ごとの id（割り当てなしは null）。
+     候補を共有する行どうしのまとまりごとに解く（ハンガリー法）。大きすぎるまとまりは点数の高い組み合わせから順に決める */
+  function assignMax(rows) {
+    const out = rows.map(() => null), seen = new Array(rows.length).fill(false);
+    const byId = new Map(); rows.forEach((cs, i) => cs.forEach(c => { if (!byId.has(c.id)) byId.set(c.id, []); byId.get(c.id).push(i); }));
+    for (let s0 = 0; s0 < rows.length; s0++) {
+      if (seen[s0] || !rows[s0].length) continue;
+      const comp = [], ids = new Set(), stack = [s0]; seen[s0] = true;
+      while (stack.length) { const i = stack.pop(); comp.push(i); for (const c of rows[i]) { if (ids.has(c.id)) continue; ids.add(c.id); for (const j of byId.get(c.id)) if (!seen[j]) { seen[j] = true; stack.push(j); } } }
+      const idList = [...ids];
+      if (comp.length > 150 || idList.length > 300) { // 大きすぎる: 高い順に決める
+        const pairs = []; comp.forEach(i => rows[i].forEach(c => pairs.push([i, c]))); pairs.sort((a, b) => b[1].score - a[1].score);
+        const used = new Set(); for (const [i, c] of pairs) { if (out[i] || used.has(c.id)) continue; out[i] = c.id; used.add(c.id); }
+        continue;
+      }
+      // 行 n・列 m（支出）＋行ごとの「割り当てなし」n 列。費用 = −点数（候補でない組み合わせは使えない）
+      const n = comp.length, m = idList.length + n, INF = 1e9, col = new Map(idList.map((id, j) => [id, j]));
+      const cost = comp.map((i, a) => { const r = new Array(m).fill(INF); rows[i].forEach(c => { r[col.get(c.id)] = -c.score + a * 1e-6; /* 同点なら前の行を優先 */ }); r[idList.length + a] = 0; return r; });
+      const u = new Array(n + 1).fill(0), v = new Array(m + 1).fill(0), p = new Array(m + 1).fill(0), way = new Array(m + 1).fill(0);
+      for (let i = 1; i <= n; i++) {
+        p[0] = i; let j0 = 0; const minv = new Array(m + 1).fill(Infinity), used = new Array(m + 1).fill(false);
+        do {
+          used[j0] = true; const i0 = p[j0]; let delta = Infinity, j1 = 0;
+          for (let j = 1; j <= m; j++) if (!used[j]) { const cur = cost[i0 - 1][j - 1] - u[i0] - v[j]; if (cur < minv[j]) { minv[j] = cur; way[j] = j0; } if (minv[j] < delta) { delta = minv[j]; j1 = j; } }
+          for (let j = 0; j <= m; j++) if (used[j]) { u[p[j]] += delta; v[j] -= delta; } else minv[j] -= delta;
+          j0 = j1;
+        } while (p[j0] !== 0);
+        do { const j1 = way[j0]; p[j0] = p[j1]; j0 = j1; } while (j0);
+      }
+      for (let j = 1; j <= idList.length; j++) if (p[j]) { const a = p[j] - 1; if (cost[a][j - 1] < INF) out[comp[a]] = idList[j - 1]; }
+    }
+    return out;
+  }
+  /* 明細全体を照合する。全明細×全取引の組み合わせを点数の合計が最大になるように割り当て（1つの取引は1行だけ・1行は1つの取引だけ。assignMax）、
      次の条件をすべて満たすものだけ「確実な一致」（status matched）にする:
        点数が AUTO_SCORE 以上／その行の次点との差が AUTO_GAP 以上／その取引を狙う別の行の点数とも AUTO_GAP 以上の差
      それ以外は候補（cands）として点数順に並べ、全体の割り当てで最も有力な取引を r.best に入れる（画面で強調・初期選択）。
@@ -319,21 +352,22 @@ const Fin = (() => {
       r.cands = all.filter(c => !c.off); r.hidden = all.filter(c => c.off);
     }
     const open = res.filter(r => r.status === 'none');
-    // 全体の割り当て（点数の高い組み合わせから順に）
-    const pairs = [];
-    for (const r of open) for (const c of r.cands) pairs.push({ r, c });
-    pairs.sort((a, b) => b.c.score - a.c.score);
-    const lineUsed = new Set(), txUsed = new Set();
-    for (const p of pairs) { if (lineUsed.has(p.r) || txUsed.has(p.c.id)) continue; lineUsed.add(p.r); txUsed.add(p.c.id); p.r.best = p.c.id; p.r.bestScore = p.c.score; }
+    // 全体の割り当て: 明細全体と支出全体の組み合わせで点数の合計が最大になるように決める（同じ店・同じ日の複数の利用でも、
+    // 1行ずつ高い順に取ると別の行の正解を奪うことがあるため）。1つの支出は1行だけ
+    const bestIds = assignMax(open.map(r => r.cands));
+    open.forEach((r, i) => { const id = bestIds[i]; if (id) { r.best = id; r.bestScore = r.cands.find(c => c.id === id).score; } });
     // 確実な一致
     // 同じ日・同じ店・同じ金額の行どうし（どちらに割り当てても同じ）は競合とみなさない
     const twinLine = (a, b) => a.amount === b.amount && a.date === b.date && normP(a.payee) === normP(b.payee) && (a.foreign || 0) === (b.foreign || 0);
     const rival = (r, id) => Math.max(0, ...open.filter(o => o !== r && !(o.status === 'matched' && o.pick === id) && !twinLine(o.line, r.line)).map(o => (o.cands.find(c => c.id === id) || { score: 0 }).score));
-    const taken = new Set();
+    const taken = new Set(), txById = new Map(exp.map(t => [t.id, t]));
     for (const r of open) {
       if (!r.best) continue;
-      const c = r.cands.find(x => x.id === r.best), second = r.cands.find(x => x.id !== r.best);
-      const sure = c.score >= AUTO_SCORE && (!second || c.score - second.score >= AUTO_GAP) && c.score - rival(r, c.id) >= AUTO_GAP && c === r.cands[0];
+      // 同じ日・同じ店・同じ金額の支出どうし（どちらを当てても同じ）で、もう一方が同じ内容の別の行に割り当てられていれば競合とみなさない
+      const bt = txById.get(r.best);
+      const twinTx = x => { const o = txById.get(x.id); return bt && o && o.date === bt.date && o.amount === bt.amount && (o.cur || 'JPY') === (bt.cur || 'JPY') && normP(o.payee) === normP(bt.payee); };
+      const c = r.cands.find(x => x.id === r.best), second = r.cands.find(x => x.id !== r.best && !(twinTx(x) && open.some(o => o !== r && o.best === x.id && twinLine(o.line, r.line))));
+      const sure = c.score >= AUTO_SCORE && (!second || c.score - second.score >= AUTO_GAP) && c.score - rival(r, c.id) >= AUTO_GAP && c.score >= r.cands[0].score;
       if (sure && !taken.has(c.id)) { r.status = 'matched'; r.pick = c.id; taken.add(c.id); }
     }
     for (const r of open) {
@@ -629,6 +663,6 @@ const Fin = (() => {
   return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, ratePool, refRate, rateCheck, RATE_HINT, buildApply, revert, mergeTwin, hash, normP,
     last4, cards, cardForMethod, cardLabel, parseAiStatement, parseTextStatement, pdfTextLines, textLast4, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
     FIELDS, FIELD_LABEL, BUILTIN_TEMPLATES, GROUP_BY, DATE_FORMATS, templates, activeColumns, renderRows, fmtDateBy, buildSettlement, eligibility,
-    DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE };
+    DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE, assignMax };
 })();
 if (typeof module !== 'undefined') module.exports = Fin;

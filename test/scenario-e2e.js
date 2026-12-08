@@ -25,6 +25,17 @@ function startServer() {
     setTimeout(resolve, 1500);
   });
 }
+/* 照合状況のまとめて確定（v2.12.0）: 確定候補 → 要確認（選ばれている候補）→ 必要なら領収書なしを新規登録 */
+const applyAll = async (page, withNew) => {
+  for (const [tab, b] of [['sure', '#cm-sure'], ['review', '#ci-all-best']].concat(withNew ? [['norc', '#cm-new-all']] : [])) {
+    if (!(await page.$('#cm-tab [data-v="' + tab + '"]:not(.zero)'))) continue;
+    await page.click('#cm-tab [data-v="' + tab + '"]');
+    if (!(await page.$(b))) continue;
+    await page.click(b); await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok'); await page.waitForTimeout(500);
+  }
+};
+const lineTab = async (page, idx) => { for (const tab of ['sure', 'review', 'norc', 'hold']) { if (!(await page.$('#cm-tab [data-v="' + tab + '"]:not(.zero)'))) continue; await page.click('#cm-tab [data-v="' + tab + '"]'); if (await page.$('#ci-pick-' + idx)) return true; } return false; };
+
 async function step(name, f) {
   try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
   catch (e) { results.push(['FAIL', name, e.message]); console.log('FAIL', name, '\n    ', String(e.stack).split('\n').slice(0, 12).join('\n     ')); }
@@ -233,17 +244,19 @@ const answerFor = (b, idxOf) => JSON.stringify({ batch: b.id, receipts: b.items.
     await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
     await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', '```json\n' + JSON.stringify(stmt) + '\n```');
     await page.click('#ci-ai-import');
-    await page.waitForSelector('#ci-results');
+    await page.waitForSelector('#ci-sum');
     assert.strictEqual(await page.evaluate(() => CardUI.imp.card), 'cdA', '明細の下4桁で Amex に切り替わらない');
-    if (await page.$('#ci-all-best')) await page.click('#ci-all-best');
+    // 個人の利用の3行を対象外に（行を選んで「まとめて操作」→「対象外にする」）
     for (let i = 0; i < 3; i++) {
       const idx = await page.evaluate(i => CardUI.imp.results.find(r => r.line.payee === 'PERSONAL SHOP ' + i).line.idx, i);
-      await page.click('#ci-skip-' + idx);
+      assert.ok(await lineTab(page, idx), 'PERSONAL SHOP ' + i + ' が照合状況の一覧に無い');
+      await page.check('#ci-pick-' + idx);
+      await page.click('#bulk-actions'); await page.waitForSelector('#cm-do-skip'); await page.click('#cm-do-skip');
+      await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok'); await page.waitForTimeout(500);
     }
-    const rf = await page.evaluate(() => { const r = CardUI.imp.results.find(x => x.status === 'refund'); return { cands: r.cands.slice(0, 3).map(c => [Store.st.tx.get(c.id).payee, c.score, c.full]), sel: CardUI.imp.sel.get(r.line.idx) || null }; });
-    await page.click('#ci-apply');
-    await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok');
-    await page.waitForTimeout(1000);
+    const rf = await page.evaluate(() => { const r = CardUI.imp.results.find(x => x.status === 'refund'); return r ? { cands: r.cands.slice(0, 3).map(c => [Store.st.tx.get(c.id).payee, c.score, c.full]) } : null; });
+    await applyAll(page, false);
+    await page.waitForTimeout(500);
     const r = await page.evaluate(() => {
       const card = Store.txs().filter(t => t.method === 'クレジットカード' && t.cur !== 'JPY');
       const p1 = Store.txs().find(t => t.payee === 'Paris Shop 1');
@@ -261,7 +274,7 @@ const answerFor = (b, idxOf) => JSON.stringify({ batch: b.id, receipts: b.items.
     await page.goto(BASE + '#card'); await ready();
     await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
     await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; })); await page.fill('#ci-ai-answer', JSON.stringify(stmt));
-    await page.click('#ci-ai-import'); await page.waitForSelector('#ci-results');
+    await page.click('#ci-ai-import'); await page.waitForSelector('#ci-sum');
     const again = await page.evaluate(() => { const rs = CardUI.imp.results; return { open: rs.filter(r => r.status !== 'done').map(r => r.line.payee), n: Store.txs().length }; });
     assert.ok(!again.open.some(p => /^PERSONAL SHOP [012]$/.test(p)), '対象外にした行がまた出た');
     assert.ok(!again.open.some(p => /^(PARIS|BUDAPEST) SHOP/.test(p)), '反映済みの行がまた出た: ' + again.open.filter(p => /SHOP \d+$/.test(p) && !/PERSONAL/.test(p)).join(','));
