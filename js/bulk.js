@@ -58,7 +58,8 @@ const BulkOps = (() => {
     for (const t of txs) {
       if (!t || t.del || !t.cur || t.cur === 'JPY') continue;
       if (t.billed > 0) { skipped.push({ id: t.id, reason: 'カード請求額で確定済み' }); continue; }
-      if (F().locked(t)) { skipped.push({ id: t.id, reason: '申請済み・精算済み' }); continue; }
+      // 申請済みでも円換算が未確定なら取得する（金額が無いまま残さない）
+      if (F().locked(t) && !C().isMissing(t)) { skipped.push({ id: t.id, reason: '申請済み・精算済み' }); continue; }
       const fs = t.fxSource || {};
       const manual = t.rate > 0 && !t.rateMissing && !fs.provisional && /手入力/.test(fs.src || '');
       const fixed = t.rate > 0 && !t.rateMissing && !fs.provisional && !manual;
@@ -113,18 +114,25 @@ const Bulk = typeof window === 'undefined' ? null : (() => {
   function bar(o) {
     // o: { picked:Set, visible:()=>取引の配列（絞り込み結果）, all:()=>全取引, onChange:()=>void, id }
     const el = h('div', { class: 'pick-bar bulk-bar', id: o.id || 'bulk-bar' });
+    // o.summary(選んだID) と o.actions(選んだID) を渡すと、取引以外（領収書など）の一覧にも使える
     const draw = () => {
       clear(el);
-      const sel = txsOf([...o.picked]), s = BulkOps.summary(sel), vis = o.visible(), visIds = new Set(vis.map(t => t.id));
-      const outside = sel.filter(t => !visIds.has(t.id)).length;
+      const vis = o.visible(), visIds = new Set(vis.map(t => t.id));
+      const outside = [...o.picked].filter(id => !visIds.has(id)).length;
+      let sumEl;
+      if (o.summary) sumEl = h('div', { class: 'bulk-sum', id: 'bulk-sum' }, h('b', { text: o.picked.size + (o.unit || '件') + '選択' }), o.summary([...o.picked]), outside ? h('span', { class: 'muted', text: 'うち表示外 ' + outside + (o.unit || '件') }) : null);
+      else {
+        const s = BulkOps.summary(txsOf([...o.picked]));
+        sumEl = h('div', { class: 'bulk-sum', id: 'bulk-sum' }, h('b', { text: s.n + '件選択' }), h('span', { text: (s.exp ? '支払額 ' + yen(s.exp) : '') + (s.inc ? (s.exp ? ' · ' : '') + '収入 ' + yen(s.inc) : '') }),
+          s.miss ? h('span', { class: 'warn', text: '円換算未確定 ' + s.miss + '件' }) : null, outside ? h('span', { class: 'muted', text: 'うち表示外 ' + outside + '件' }) : null);
+      }
       el.append(...[
-        h('div', { class: 'bulk-sum', id: 'bulk-sum' }, h('b', { text: s.n + '件選択' }), h('span', { text: (s.exp ? '支払額 ' + yen(s.exp) : '') + (s.inc ? (s.exp ? ' · ' : '') + '収入 ' + yen(s.inc) : '') }),
-          s.miss ? h('span', { class: 'warn', text: '円換算未確定 ' + s.miss + '件' }) : null, outside ? h('span', { class: 'muted', text: 'うち表示外 ' + outside + '件' }) : null),
+        sumEl,
         h('div', { class: 'bulk-btns' },
           h('button', { type: 'button', class: 'btn sm', id: 'bulk-sel-visible', text: '絞り込み結果を全選択（' + vis.length + '）', onclick: () => { o.picked.clear(); vis.forEach(t => o.picked.add(t.id)); o.onChange(); } }),
-          o.all ? h('button', { type: 'button', class: 'btn sm', id: 'bulk-sel-all', text: '全期間を全選択（' + o.all().length + '）', onclick: () => { o.all().forEach(t => o.picked.add(t.id)); o.onChange(); } }) : null,
+          o.all ? h('button', { type: 'button', class: 'btn sm', id: 'bulk-sel-all', text: (o.allLabel || '全期間を全選択') + '（' + o.all().length + '）', onclick: () => { o.all().forEach(t => o.picked.add(t.id)); o.onChange(); } }) : null,
           h('button', { type: 'button', class: 'btn sm', id: 'bulk-clear', text: '全解除', disabled: !o.picked.size, onclick: () => { o.picked.clear(); o.onChange(); } }),
-          h('button', { type: 'button', class: 'btn primary', id: 'bulk-actions', text: 'まとめて操作', disabled: !o.picked.size, onclick: () => openActions([...o.picked], { onDone: o.onChange }) })),
+          h('button', { type: 'button', class: 'btn primary', id: 'bulk-actions', text: 'まとめて操作', disabled: !o.picked.size, onclick: () => (o.actions ? o.actions([...o.picked]) : openActions([...o.picked], { onDone: o.onChange })) })),
         last ? h('button', { type: 'button', class: 'link', id: 'bulk-undo', text: '直前の一括変更を元に戻す（' + last.label + '・' + last.items.length + '件）', onclick: () => undoLast(o.onChange) }) : null].filter(Boolean));
     };
     draw(); el.redraw = draw;
@@ -165,7 +173,10 @@ const Bulk = typeof window === 'undefined' ? null : (() => {
         act('bulk-cat', 'folder', 'カテゴリーを変更', '', () => openCat(txs, opts.onDone)),
         act('bulk-burden', 'chart', '負担区分を変更', '申請済み・精算済みは変えません', () => openBurden(txs, opts.onDone), !txs.some(t => t.kind === 'exp')),
         act('bulk-method', 'receipt', '支払い方法・カードを変更', '', () => openMethod(txs, opts.onDone), !txs.some(t => t.kind === 'exp')),
-        act('bulk-assign', 'plane', '遠征・プロジェクトを設定', '', () => openAssign(txs, opts.onDone))));
+        act('bulk-assign', 'plane', '遠征・プロジェクトを設定', '', () => openAssign(txs, opts.onDone)),
+        act('bulk-xlsx', 'down', 'Excelで出力', txs.length + '件の明細（円換算の状態の列つき）', () => IO.saveXlsx('取引_選択' + txs.length + '件_' + today() + '.xlsx', { '明細': IO.txRows([...txs].sort((a, b) => (a.date || '').localeCompare(b.date || ''))) })),
+        act('bulk-zip', 'down', '領収書の画像をZIPで保存', rcs.ids.length ? rcs.ids.length + '枚' : '領収書の画像がありません', () => IO.receiptsZip(null, rcs.ids), !rcs.ids.length),
+        act('bulk-trash', 'trash', 'ごみ箱へ移動', '申請済み・精算済みは移動しません。ごみ箱から元に戻せます', () => trashTx(txs, opts.onDone), !txs.some(t => !Fin.locked(t)))));
     const s = Sheet.open({ title: 'まとめて操作（' + txs.length + '件）', body });
   }
 
@@ -229,7 +240,46 @@ const Bulk = typeof window === 'undefined' ? null : (() => {
   async function gpt(txs, rcs) {
     if (typeof AI === 'undefined') return;
     const ok = await confirmDlg('領収書 ' + rcs.ids.length + '枚を ChatGPT で読み取りますか？', { detail: '取引 ' + (txs.length - rcs.none.length) + '件に付いた領収書の画像を、あなたの操作で ChatGPT に送ります。読み取り結果は今の取引の空欄だけを補完し、新しい取引は作りません。手入力済みの項目と違う結果は、確認画面にまとめて表示します。カード請求額は変えません。' + (rcs.none.length ? '（領収書の無い ' + rcs.none.length + '件は対象外）' : ''), ok: '読み取りへ進む' });
-    if (ok) AI.startRun(rcs.ids);
+    if (ok) { prepReread(rcs.ids); AI.startRun(rcs.ids); }
+  }
+  /* 読み取り済み・補完済みの領収書も、選んだときは読み取り直せるようにする（前回の結果の「補完済み」の印だけを外す。取引は変えない） */
+  function prepReread(ids) {
+    for (const id of ids) {
+      const rc = Store.st.rc.get(id); if (!rc || !rc.txId || !rc.ai) continue;
+      if (rc.ai.filled || rc.ai.at) Store.put('rc', Object.assign({}, rc, { ai: Object.assign({}, rc.ai, { at: null, filled: null, prevAt: rc.ai.at || rc.ai.prevAt || null }) }));
+    }
+  }
+  async function trashTx(txs, onDone) {
+    const ok = txs.filter(t => !Fin.locked(t)), skip = txs.length - ok.length;
+    if (!(await confirmDlg(ok.length + '件の取引をごみ箱へ移動しますか？', { detail: 'ごみ箱からいつでも元に戻せます。付いている領収書の画像は消えません。' + (skip ? '（申請済み・精算済みの ' + skip + '件は移動しません）' : ''), ok: 'ごみ箱へ移動', danger: true }))) return;
+    ok.forEach(t => Store.trash('tx', t.id));
+    toast(ok.length + '件をごみ箱へ移動しました', 'ok'); if (onDone) onDone(); changed();
+  }
+  /* 領収書の一覧で選んだものをまとめて処理（読み取り・読み直し・登録済みの取引の一括操作・ZIP・削除） */
+  function rcActions(ids, opts) {
+    opts = opts || {};
+    const rcs = ids.map(id => Store.st.rc.get(id)).filter(rc => rc && !rc.del);
+    if (!rcs.length) { toast('領収書を選択してください', 'err'); return; }
+    const reg = rcs.filter(rc => rc.txId && Store.st.tx.get(rc.txId) && !Store.st.tx.get(rc.txId).del), unreg = rcs.filter(rc => !reg.includes(rc));
+    const txIds = [...new Set(reg.map(rc => rc.txId))];
+    const api = typeof AI !== 'undefined' && AI.cfg().mode === 'api';
+    const act = (id, ic, title, sub, fn, disabled) => h('button', { type: 'button', class: 'choice-btn bulk-act', id, disabled: !!disabled, onclick: () => { s.close(); fn(); } },
+      h('span', { class: 'choice-t' }, icon(ic, 18), ' ', title), h('small', { text: sub }));
+    const body = h('div', { class: 'stack' },
+      h('p', { class: 'note', id: 'bulk-act-sum', text: rcs.length + '枚（未登録 ' + unreg.length + '枚・登録済み ' + reg.length + '枚）をまとめて処理します。' }),
+      h('div', { class: 'bulk-acts' },
+        act('rcb-gpt', 'spark', 'ChatGPTで読み取る', '未登録は読み取り後にまとめて登録、登録済みは空欄だけ補完（新しい取引は作りません）', async () => {
+          if (!(await confirmDlg('領収書 ' + rcs.length + '枚を ChatGPT で読み取りますか？', { detail: 'あなたの操作で画像を ChatGPT に送ります。登録済みの領収書は、今の取引の空欄だけを補完し、手入力の値・カード請求額は変えません。', ok: '読み取りへ進む' }))) return;
+          prepReread(reg.map(rc => rc.id)); AI.startRun(rcs.map(rc => rc.id));
+        }),
+        api ? act('rcb-api', 'spark', 'AI（Claude）で読み取る', '未登録 ' + unreg.length + '枚', () => AI.readPendingWithConsent(unreg.map(rc => rc.id)), !unreg.length) : null,
+        act('rcb-tx', 'list', '登録済みの取引をまとめて操作', txIds.length ? txIds.length + '件（カテゴリー・負担区分・遠征・為替レート・カード照合など）' : '登録済みの取引がありません', () => openActions(txIds, { onDone: opts.onDone }), !txIds.length),
+        act('rcb-zip', 'down', '画像をZIPで保存', rcs.length + '枚', () => IO.receiptsZip(null, rcs.map(rc => rc.id))),
+        act('rcb-trash', 'trash', '未登録の領収書を削除', unreg.length ? unreg.length + '枚をごみ箱へ（登録済みは削除しません）' : '未登録の領収書がありません', async () => {
+          if (!(await confirmDlg('未登録の領収書 ' + unreg.length + '枚をごみ箱へ移動しますか？', { detail: 'ごみ箱から元に戻せます。登録済みの領収書は対象外です。', ok: '削除', danger: true }))) return;
+          unreg.forEach(rc => Store.trash('rc', rc.id)); toast(unreg.length + '枚をごみ箱へ移動しました', 'ok'); if (opts.onDone) opts.onDone(); changed();
+        }, !unreg.length)));
+    const s = Sheet.open({ title: 'まとめて操作（領収書 ' + rcs.length + '枚）', body });
   }
   /* カード明細との照合を、選んだ取引だけに絞って行う */
   function cardMatch(txs) {
@@ -237,5 +287,5 @@ const Bulk = typeof window === 'undefined' ? null : (() => {
     CardUI.focus = new Set(txs.map(t => t.id));
     if (location.hash.replace(/\?.*/, '') === '#card') route(true); else location.hash = 'card';
   }
-  return { bar, openActions, onChange: f => { listeners.add(f); return () => listeners.delete(f); }, get last() { return last; } };
+  return { bar, openActions, rcActions, prepReread, onChange: f => { listeners.add(f); return () => listeners.delete(f); }, get last() { return last; } };
 })();

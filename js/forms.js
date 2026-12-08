@@ -280,7 +280,9 @@ function openTxForm(kind, existing, pre) {
     if (cur === 'JPY') return;
     if (touched.has('rate') || touched.has('jpy')) return;               // 手入力済みなら上書きしない
     if (!isNew && t.rate && t.cur === cur) return;                        // 編集時の既存レートは自動では上書きしない
-    const date = fDate.value || today();
+    // 利用日が未入力なら取得しない（今日のレートを利用日のレートとして記録しないため。日付を入れたときに取得する）
+    if (!fDate.value) { fxNote.textContent = '利用日を入れると為替レートを自動で取得します'; return; }
+    const date = fDate.value;
     const myToken = ++fxToken;
     fxNote.textContent = '為替レートを自動取得しています…';
     fxNote.classList.remove('warn-note');
@@ -470,7 +472,8 @@ function openTxForm(kind, existing, pre) {
     catch (e) { toast((capture ? 'カメラ' : '写真・ファイル選択') + 'を開けませんでした（' + ((e && e.message) || '不明') + '）', 'err'); return; }
     if (!files.length) return;
     let saved;
-    try { saved = await Receipts.addFiles(files, { txId: isNew ? null : t.id }); }
+    // 保存したときに紐付ける（取り消した場合に、取引に載らない「登録済み」の領収書を残さない）
+    try { saved = await Receipts.addFiles(files, { txId: null }); }
     catch (e) { toast('領収書の取り込み中にエラーが発生しました（' + ((e && e.message) || '不明') + '）', 'err'); return; }
     for (const rc of saved) { t.receiptIds.push(rc.id); if (t.receiptIds.length === 1) { ocrState.textContent = autoReading() ? '読み取り中…' : '画像を保存しました。'; Receipts.onOcr(rc.id, applyOcr); } }
     drawRc();
@@ -625,7 +628,7 @@ function openTxForm(kind, existing, pre) {
     }
     for (const rid of t.receiptIds) { const rc = Store.st.rc.get(rid); if (rc && rc.txId !== o.id) Store.put('rc', Object.assign({}, rc, { txId: o.id, status: 'review' })); }
     if (existing) for (const rid of (existing.receiptIds || [])) if (!t.receiptIds.includes(rid)) { const rc = Store.st.rc.get(rid); if (rc) Store.put('rc', Object.assign({}, rc, { txId: null })); }
-    if (fx && rate > 0 && S.rates[cur] !== rate) Store.saveSettings({ rates: Object.assign({}, S.rates, { [cur]: rate }) });
+    { const R = Store.st.settings.rates || {}; if (fx && rate > 0 && R[cur] !== rate) Store.saveSettings({ rates: Object.assign({}, R, { [cur]: rate }) }); } // 開いた時点の設定の写しで上書きしない
     finished = true; clearDraft();
     sheet.close();
     toast((isNew ? '保存しました' : '変更を保存しました') + (rateMissing ? '（為替レート未確定。後で修正してください）' : ''), rateMissing ? 'warn' : 'ok');

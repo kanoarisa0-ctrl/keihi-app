@@ -47,7 +47,8 @@ function drawBanner() {
   else { sync.className = 'sync ok'; sync.textContent = '同期済み'; }
   if (window.__updateReady) b.append(h('div', { class: 'banner info', id: 'update-banner' }, h('span', { text: '新しいバージョンがあります（保存データはそのまま引き継がれます）' }),
     h('button', { type: 'button', class: 'link', id: 'update-now', text: '今すぐ更新', onclick: () => {
-      const go = () => { if (typeof window.__updateReady === 'function') window.__updateReady(); else location.reload(); };
+      // 保存中の書き込み（まとめて変更した直後など）が終わってから切り替える
+      const go = () => Promise.race([Store.flush(), new Promise(r => setTimeout(r, 5000))]).then(() => { if (typeof window.__updateReady === 'function') window.__updateReady(); else location.reload(); });
       if (typeof Backup !== 'undefined' && Backup.beforeUpdate) Backup.beforeUpdate(go); else go();
     } })));
   if (typeof Preview !== 'undefined' && Preview.active) { const pb = Preview.banner(); if (pb) b.append(pb); }

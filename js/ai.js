@@ -1075,7 +1075,7 @@ const AI = (() => {
         const url = inp('ai-proxy-url', 'url', c.proxyUrl, { placeholder: 'https://keihi-ai-proxy.xxxx.workers.dev' });
         const stEl = h('div', { id: 'ai-status' });
         const est = AiPrompt.estimate('claude-haiku-5-5');
-        const loginState = loggedIn(c) ? 'ログイン中（' + fmtDate(new Date(c.session.expires).toISOString().slice(0, 10)) + ' まで有効）' : '未ログイン（AI読み取りを使うときに Face ID / Touch ID で本人確認します）';
+        const loginState = loggedIn(c) ? 'ログイン中（' + fmtDate(localDate(new Date(c.session.expires).toISOString())) + ' まで有効）' : '未ログイン（AI読み取りを使うときに Face ID / Touch ID で本人確認します）';
         box.append(
           h('p', { class: 'note', text: '撮影するだけで自動で読み取ります（Claude Haiku 5.5）。APIキーはこのアプリやGitHubには保存せず、あなた専用の中継サーバーにだけ保存します。中継サーバーの用意と Anthropic の契約（前払い、または Claude の上位プランに含まれる API クレジット）が必要です。設定しなくても他の機能はすべて使えます。手順: worker/README.md' }),
           field('中継サーバーのURL', url),

@@ -312,7 +312,12 @@ App.views.card = root => {
         h('label', { class: 'cm-row' }, h('input', { type: 'checkbox', class: 'chk', id: 'ci-ok-' + r.line.idx, 'data-tx': r.pick, 'data-line': r.line.idx, checked: st.sel.get(r.line.idx) === r.pick, onchange: e => choose(r.line.idx, e.target.checked ? r.pick : null) }), ...txRowCells(t, c, r)));
     })), h('div', { class: 'btn-row' }, btn('確実な一致だけをまとめて確定（' + matched.filter(r => !Fin.locked(tx(r.pick))).length + '件）', { cls: 'sm', id: 'ci-apply-sure', onclick: () => applyImport('sure') }))));
     if (cands.length) res.append(section('確認が必要 ' + cands.length + '件', null,
-      h('p', { class: 'note', text: '一致する可能性が高い順。「最有力」を選んだ状態にしてあります。レートが不自然な候補は隠しています。' }), colHead(),
+      h('p', { class: 'note', text: '一致する可能性が高い順。「最有力」を選んだ状態にしてあります。レートが不自然な候補は隠しています。' }),
+      // まとめて選ぶ: 全行を最有力に（ほかの明細で選んだ支出は除く）／全行をあとで決める
+      h('div', { class: 'btn-row' },
+        btn('すべて最有力にする', { cls: 'sm', id: 'ci-all-best', onclick: () => { const used = new Set([...st.sel.values()]); cands.forEach(r => { if (r.best && (st.sel.get(r.line.idx) === r.best || !used.has(r.best))) { st.sel.set(r.line.idx, r.best); used.add(r.best); } }); save(); drawImport(); } }),
+        btn('すべてあとで決める', { cls: 'sm', id: 'ci-all-later', onclick: () => { cands.forEach(r => st.sel.set(r.line.idx, null)); save(); drawImport(); } })),
+      colHead(),
       h('div', { class: 'stack cm-list' }, cands.map(r => {
         // 最有力の候補を初期選択（ほかの明細で選ばれていなければ）
         if (!st.sel.has(r.line.idx) && r.best && ![...st.sel.values()].includes(r.best)) st.sel.set(r.line.idx, r.best);
@@ -364,6 +369,8 @@ App.views.card = root => {
     const st = CardUI.imp; if (!st) return;
     // 確実な一致の一括確定: 申請済み・精算済みの支出は対象外（要確認で本人が決める）
     if (only === 'sure') { st.sel = new Map(st.results.filter(r => r.status === 'matched' && !Fin.locked(Store.st.tx.get(r.pick))).map(r => [r.line.idx, r.pick])); }
+    // 「新規の支出としてまとめて登録」は新規の行だけ（画面で選んである照合の行は反映しない）
+    if (only === 'new') { st.sel = new Map([...st.sel].filter(([, v]) => v === 'new')); }
     const chosen = st.results.filter(r => st.sel.get(r.line.idx) && r.status !== 'done');
     if (!chosen.length) { toast('反映する行がありません', 'err'); return; }
     const nNew = chosen.filter(r => st.sel.get(r.line.idx) === 'new').length, nRef = chosen.filter(r => String(st.sel.get(r.line.idx)).startsWith('refund:')).length;

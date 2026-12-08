@@ -280,8 +280,9 @@ const Fin = (() => {
   /* 申請済み・確認中・精算済みの立替は、提出した金額が変わらないよう自動では書き換えない（照合の印と確定額の記録だけ。要確認） */
   const locked = t => !!(t && t.settle && ['filed', 'checking', 'settled'].includes(t.settle.status));
   /* 円換算の状態: jpy（円の取引）/ confirmed（カード確定請求額あり）/ provisional（暫定レート）/ missing（レート未確定） */
-  const jpyStatus = t => !t || !t.cur || t.cur === 'JPY' ? 'jpy' : t.billed > 0 ? 'confirmed' : t.jpy > 0 ? 'provisional' : 'missing';
-  const JPY_STATUS_LABEL = { jpy: '円', confirmed: '確定（カード請求額）', provisional: '暫定（為替レート）', missing: 'レート未確定' };
+  // jpy＝円の取引 / confirmed＝カード請求額で確定 / rate＝利用日のレートで確定（現金など） / provisional＝暫定（カード請求額待ち・直近のレート） / missing＝円換算未確定
+  const jpyStatus = t => !t || !t.cur || t.cur === 'JPY' ? 'jpy' : t.billed > 0 ? 'confirmed' : C().isMissing(t) ? 'missing' : C().isProvisional(t) ? 'provisional' : 'rate';
+  const JPY_STATUS_LABEL = { jpy: '円', confirmed: '確定（カード請求額）', rate: '確定（利用日のレート）', provisional: '暫定（為替レート）', missing: '円換算未確定' };
   /* 反映内容を作る。sel: 行idx → 取引ID（反映）/ 'new'（支出として登録）/ null（反映しない）
      円の取引の金額は変更しない（差額は cardMatched.diff に記録し画面で知らせる） */
   function buildApply(results, sel, txById, opt) {
@@ -364,7 +365,7 @@ const Fin = (() => {
   const FX_FIELDS = new Set(FIELDS.filter(f => f[2]).map(f => f[0]));
   const col = k => ({ key: k, label: FIELD_LABEL[k] });
   const BUILTIN_TEMPLATES = [
-    { id: 'tpl_std', name: '標準', recipient: '', columns: ['no', 'date', 'payee', 'desc', 'cat', 'trip', 'cur', 'amount', 'rate', 'billed', 'claim', 'method', 'receipt', 'memo'].map(col), groupBy: 'none', dateFormat: 'YYYY-MM-DD', includeForeign: true, sheetName: '精算明細', notes: '' },
+    { id: 'tpl_std', name: '標準', recipient: '', columns: ['no', 'date', 'payee', 'desc', 'cat', 'trip', 'cur', 'amount', 'rate', 'billed', 'claim', 'jpyStatus', 'method', 'receipt', 'memo'].map(col), groupBy: 'none', dateFormat: 'YYYY-MM-DD', includeForeign: true, sheetName: '精算明細', notes: '' },
     { id: 'tpl_simple', name: '会社提出用（シンプル）', recipient: '', columns: ['no', 'date', 'payee', 'cat', 'claim', 'receipt'].map(col), groupBy: 'cat', dateFormat: 'YYYY/MM/DD', includeForeign: false, sheetName: '経費明細', notes: '' },
   ];
   const GROUP_BY = [['none', 'まとめない'], ['cat', 'カテゴリー別'], ['trip', '遠征別'], ['month', '月別']];
@@ -394,9 +395,9 @@ const Fin = (() => {
       case 'cur': return t.cur || 'JPY';
       case 'amount': return fx ? t.amount : '';
       case 'rate': return fx ? t.rate : '';
-      case 'jpy': return t.jpy || 0;
+      case 'jpy': return C().isMissing(t) ? '' : t.jpy || 0;
       case 'billed': return t.billed || '';
-      case 'claim': return C().eff(t);
+      case 'claim': return C().isMissing(t) ? '円換算未確定' : C().eff(t);
       case 'jpyStatus': return JPY_STATUS_LABEL[jpyStatus(t)];
       case 'method': return t.method || '';
       case 'burden': return (ctx.burdenLabel && ctx.burdenLabel[t.burden]) || '';
@@ -426,7 +427,7 @@ const Fin = (() => {
     const digits = Math.max(2, String(txs.length).length), files = [];
     const items = txs.map((t, i) => {
       const no = i + 1, rcs = (opt.rcsOf ? opt.rcsOf(t) : []).filter(Boolean);
-      const names = rcs.map((rc, k) => String(no).padStart(digits, '0') + '_' + (t.date || '') + '_' + (safe(t.payee) || '支払先未入力') + '_' + Math.round(C().eff(t)) + (rcs.length > 1 ? '-' + (k + 1) : '') + rcExt(rc));
+      const names = rcs.map((rc, k) => String(no).padStart(digits, '0') + '_' + (t.date || '') + '_' + (safe(t.payee) || '支払先未入力') + '_' + (C().isMissing(t) ? '円換算未確定' : Math.round(C().eff(t))) + (rcs.length > 1 ? '-' + (k + 1) : '') + rcExt(rc));
       rcs.forEach((rc, k) => files.push({ rc, name: names[k], no }));
       return { t, no, files: names };
     });
@@ -436,7 +437,7 @@ const Fin = (() => {
       .map(([k, v]) => ({ '項目': k, '内容': v }));
     const nProv = items.filter(it => jpyStatus(it.t) === 'provisional').length, nMiss = items.filter(it => jpyStatus(it.t) === 'missing').length;
     if (nProv) summary.push({ '項目': '円換算が暫定の件数（カード請求額未確定）', '内容': nProv });
-    if (nMiss) summary.push({ '項目': '為替レート未確定の件数（0円で集計）', '内容': nMiss });
+    if (nMiss) summary.push({ '項目': '円換算未確定の件数（合計金額に含まない。為替レートかカード請求額で確定してから提出）', '内容': nMiss });
     summary.push({ '項目': '', '内容': '' }, { '項目': '【カテゴリー別】', '内容': '' });
     [...byCat].sort((a, b) => b[1].v - a[1].v).forEach(([k, o]) => summary.push({ '項目': k + '（' + o.n + '件）', '内容': o.v }));
     if (g !== 'none' && g !== 'cat') {

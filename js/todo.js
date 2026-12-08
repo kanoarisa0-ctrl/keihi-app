@@ -69,14 +69,14 @@ const HomeTodo = (() => {
     // 6. 未申請の経費（立替）
     add({ id: 'unfiled', icon: 'building', label: '未申請の経費', count: c.unfiled, tone: 'warn', href: '#settle',
       onclick: () => { V.settle.tab = 'unfiled'; V.settle.target = c.unfiledOther === c.unfiled ? 'adv_other' : 'adv_company'; V.settle.picked.clear(); },
-      hint: '立替 ' + yen(c.unfiledAmt) + ' を精算申請しましょう' });
+      hint: (c.unfiledAmt ? '立替 ' + yen(c.unfiledAmt) + ' を精算申請しましょう' : '精算申請しましょう') + (c.unfiledMiss ? '（円換算未確定 ' + c.unfiledMiss + '件は先に円の金額を確定）' : '') });
     // 7. 未精算の経費（申請済み・確認中）
     add({ id: 'unsettled', icon: 'building', label: '未精算の経費', count: c.unsettled, tone: 'info', href: '#settle',
       onclick: () => { V.settle.tab = c.filed ? 'filed' : 'checking'; V.settle.picked.clear(); },
-      hint: [c.filed ? '申請済み ' + c.filed + '件' : '', c.checking ? '確認中 ' + c.checking + '件' : ''].filter(Boolean).join('・') + '（' + yen(c.unsettledAmt) + '）' });
+      hint: [c.filed ? '申請済み ' + c.filed + '件' : '', c.checking ? '確認中 ' + c.checking + '件' : ''].filter(Boolean).join('・') + '（' + yen(c.unsettledAmt) + (c.unsettledMiss ? '・円換算未確定 ' + c.unsettledMiss + '件' : '') + '）' });
     // 8. 未入金
     add({ id: 'unpaid', icon: 'inc', label: '未入金', count: c.unpaid, tone: c.late ? 'warn' : 'info', href: '#tx?f=unpaid',
-      hint: yen(c.unpaidAmt) + (c.late ? '（入金予定日を過ぎたもの ' + c.late + '件・' + yen(c.lateAmt) + '）' : '') });
+      hint: yen(c.unpaidAmt) + (c.unpaidMiss ? '・円換算未確定 ' + c.unpaidMiss + '件' : '') + (c.late ? '（入金予定日を過ぎたもの ' + c.late + '件・' + yen(c.lateAmt) + '）' : '') });
     // 9. 未同期
     const sy = syncInfo();
     if (sy) add({ id: 'sync', icon: 'cloud', label: sy.error ? '同期できていません' : '未同期のデータ', count: sy.pending || 1, tone: 'warn', href: '#config',

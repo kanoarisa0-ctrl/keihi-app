@@ -86,6 +86,8 @@ const Store = (() => {
   }
   /* 指定したデータの保存（IndexedDB への書き込み）が完了するまで待つ。失敗したら例外 */
   function written(id) { return writes.get(id) || Promise.resolve(); }
+  /* 保存中の書き込みをすべて待つ（更新の再読み込みの前など） */
+  function flush() { return Promise.all([...writes.values()].map(w => w.catch(() => {}))); }
   function hardDelete(kind, id) {
     const old = st[kind].get(id);
     st[kind].delete(id);
@@ -340,7 +342,7 @@ const Store = (() => {
   function flush() { /* IndexedDB への保存は put() 時点で即実行されるため何もしない（互換用） */ }
 
   return {
-    st, init, onChange, onWrite, put, putRaw, written, hardDelete, applyRemote, trash, restore, txs, rcs, all, trashed, saveSettings,
+    st, init, onChange, onWrite, put, putRaw, written, flush, hardDelete, applyRemote, trash, restore, txs, rcs, all, trashed, saveSettings,
     saveImage, imageUrl, imageBlob, deleteImage, dropImageUrl, thumbUrl,
     exportAll, encryptBackup, decryptBackup, encryptBytes, decryptBytes,
     exportEncryptedBackup, planEncryptedRestore, applyEncryptedRestore,

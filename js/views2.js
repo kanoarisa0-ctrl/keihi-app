@@ -137,7 +137,7 @@ App.views.analysis = root => {
       return;
     }
     if (!s.count) { out.append(empty(y + '年のデータはまだありません', '取引を登録すると、月別・カテゴリー別のグラフが表示されます。')); return; }
-    out.append(h('div', { class: 'stats' }, stat('年間収入', yen(s.income)), stat('年間支出（自己負担）', yen(s.expense)), stat('年間収支', yen(s.balance), { tone: s.balance < 0 ? 'neg' : '' }), stat('支払総額', yen(s.paid), { sub: '会社負担・立替を含む' })));
+    out.append(h('div', { class: 'stats' }, stat('年間収入', yen(s.income)), stat('年間支出（自己負担）', yen(s.expense)), stat('年間収支', yen(s.balance), { tone: s.balance < 0 ? 'neg' : '' }), stat('支払総額', yen(s.paid), { sub: '会社負担・立替を含む' })), missNote(s.nMissing + s.nMissingInc, 'an-miss'));
     const yTxs = txs.filter(inYear);
     if (axis === 'month') {
       out.append(section('月別の収入と支出', null, monthChart(m, r => { App.mode = 'month'; App.period = r.ym; V.tx.range = 'period'; location.hash = 'tx'; }),
@@ -180,6 +180,7 @@ App.views.tax = root => {
     out.append(h('p', { class: 'note', text: 'このページは、設定された区分どおりに記録を整理するだけです。経費になるかどうかの判断は行いません。ご自身または税理士の確認用資料としてお使いください。' }),
       h('div', { class: 'stats' }, stat('申告対象の収入', yen(r.miscIncome), { sub: '副業・雑所得（給与・現物除く）' }), stat('申告対象の経費', yen(r.miscExpense), { sub: '自己負担×算入割合' }), stat('差引', yen(r.net), { tone: r.net < 0 ? 'neg' : '' }), stat('要確認', r.review.length + '件', { tone: r.review.length ? 'warn' : '' })),
       h('div', { class: 'stats' }, stat('個人負担分', yen(r.self)), stat('会社負担分', yen(r.company)), stat('立替精算分', yen(r.advSettled)), stat('申告対象外', r.excluded.length + '件')));
+    if (r.missing.length) out.append(h('p', { class: 'note warn-note', id: 'tax-miss', text: '申告対象のうち円換算未確定 ' + r.missing.length + '件は、上の金額に含まれていません。為替レートの取得かカード明細の取り込みで確定してください。' }), btn('円換算未確定の取引を見る', { cls: 'sm', onclick: () => { location.hash = 'tx?f=ratemissing'; } }));
     if (r.salary || r.inkind) out.append(h('p', { class: 'note', text: '別集計: ' + [r.salary ? '給与 ' + yen(r.salary) : '', r.inkind ? '現物支援 ' + yen(r.inkind) : ''].filter(Boolean).join(' / ') }));
     if (r.review.length) {
       [...picked].forEach(id => { if (!r.review.find(t => t.id === id)) picked.delete(id); });
@@ -325,7 +326,7 @@ const Assist = {
     const up = cats.filter(c => pc.get(c.name) && c.total > pc.get(c.name) * 1.5 && c.total - pc.get(c.name) >= 5000).slice(0, 3);
     if (up.length) L.push('前期より大きく増えたカテゴリー: ' + up.map(c => c.name + '（' + yen(pc.get(c.name)) + ' → ' + yen(c.total) + '）').join('、') + '。');
     const big = personal.filter(t => t.kind === 'exp' && (t.date || '').startsWith(period)).sort((a, b) => Calc.eff(b) - Calc.eff(a))[0];
-    if (big) L.push('最も大きい支出: ' + fmtDate(big.date) + ' ' + (big.payee || big.cat || '') + ' ' + yen(Calc.eff(big)) + '。');
+    if (big) L.push('最も大きい支出: ' + fmtDate(big.date) + ' ' + (big.payee || big.cat || '') + ' ' + yenOf(big) + '。');
     if (os.unsettled) L.push('未精算の立替が ' + os.unsettledN + '件・' + yen(os.unsettled) + ' あります。');
     if (os.unpaid) L.push('未入金が ' + os.unpaidN + '件・' + yen(os.unpaid) + ' あります。');
     return L.join('\n');
@@ -340,7 +341,7 @@ const Assist = {
     if (kind === 'settle') {
       const total = sum(ctx.txs, Calc.eff);
       text = '件名: 経費精算のお願い（' + ctx.batch.title + '）\n\n' + (co ? co + '\n' : '') + 'ご担当者様\n\nお疲れ様です。\n下記のとおり立替経費の精算をお願いいたします。\n\n■ 申請名: ' + ctx.batch.title + '\n■ 件数: ' + ctx.txs.length + '件\n■ 合計金額: ' + yen(total) + '\n\n【明細】\n' +
-        ctx.txs.map(t => '・' + fmtDate(t.date) + ' ' + (t.payee || '') + ' ' + (t.desc || t.cat || '') + ' ' + yen(Calc.eff(t)) + (t.cur !== 'JPY' ? '（' + money(t.amount, t.cur) + '）' : '')).join('\n') + '\n\n領収書と明細を添付いたします。\nご確認のほど、よろしくお願いいたします。';
+        ctx.txs.map(t => '・' + fmtDate(t.date) + ' ' + (t.payee || '') + ' ' + (t.desc || t.cat || '') + ' ' + yenOf(t) + (t.cur !== 'JPY' ? '（' + money(t.amount, t.cur) + '）' : '')).join('\n') + '\n\n領収書と明細を添付いたします。\nご確認のほど、よろしくお願いいたします。';
     } else {
       const t = ctx.tx;
       text = '件名: ご入金状況の確認のお願い\n\n' + (t.payee || '') + ' ご担当者様\n\nいつもお世話になっております。\n下記の件につきまして、ご入金状況を確認させていただきたくご連絡いたしました。\n\n■ 内容: ' + (t.desc || t.cat || '') + '\n■ 金額: ' + yen(t.jpy) + '\n■ 発生日: ' + fmtDate(t.date) + (t.dueDate ? '\n■ お支払い予定日: ' + fmtDate(t.dueDate) : '') + '\n\n行き違いでご入金済みの場合は、何卒ご容赦ください。\nお手数をおかけしますが、ご確認のほどよろしくお願いいたします。';
@@ -398,7 +399,7 @@ function renameCats(kind, rows) {
 const CS_KIND = { tx: '取引', rc: '領収書', misc: 'データ' };
 function csDesc(kind, d) {
   if (!d) return '';
-  if (kind === 'tx') return [fmtDate(d.date), d.payee || '', d.jpy != null ? yen(d.jpy) : (d.amount != null ? d.amount + ' ' + (d.cur || '') : '')].filter(Boolean).join(' ') + (d.del ? '（削除済み）' : '');
+  if (kind === 'tx') return [fmtDate(d.date), d.payee || '', d.jpy != null ? (d.kind && Calc.isMissing(d) ? '円換算未確定' : yen(d.jpy)) : (d.amount != null ? d.amount + ' ' + (d.cur || '') : '')].filter(Boolean).join(' ') + (d.del ? '（削除済み）' : '');
   if (kind === 'rc') return (d.name || '領収書') + (d.del ? '（削除済み）' : '');
   if (d.id === 'settings') return '設定';
   return ({ trip: '遠征', proj: 'プロジェクト', sup: '支援者', use: 'チケット利用', batch: '精算申請', imp: '取り込み' }[d._t] || 'データ') + ' ' + (d.name || d.title || d.memo || '') + (d.del ? '（削除済み）' : '');
@@ -531,8 +532,8 @@ App.views.config = root => {
 
 /* ================= ごみ箱 ================= */
 App.views.trash = root => {
-  const out = h('div', { class: 'stack' });
-  const label = ({ kind, doc }) => kind === 'tx' ? (doc.kind === 'exp' ? '支出' : '収入') + ' ' + fmtDate(doc.date) + ' ' + (doc.payee || '') + ' ' + yen(doc.jpy)
+  const out = h('div', { class: 'stack' }), picked = new Set();
+  const label = ({ kind, doc }) => kind === 'tx' ? (doc.kind === 'exp' ? '支出' : '収入') + ' ' + fmtDate(doc.date) + ' ' + (doc.payee || '') + ' ' + (Calc.isMissing(doc) ? '円換算未確定' : yen(doc.jpy))
     : kind === 'rc' ? '領収書 ' + (doc.name || '') : ({ trip: '遠征', proj: 'プロジェクト', sup: '支援者', use: 'チケット利用', batch: '精算申請' }[doc._t] || 'データ') + ' ' + (doc.name || doc.title || doc.memo || '');
   const purge = async ({ kind, doc }) => {
     if (kind === 'rc') {
@@ -546,8 +547,16 @@ App.views.trash = root => {
     clear(out);
     const items = Store.trashed();
     if (!items.length) { out.append(empty('ごみ箱は空です', '削除したデータはここに移動し、元に戻すことができます。')); return; }
+    // まとめて元に戻す（選んだもの・すべて）
+    const key = it => it.kind + ':' + it.doc.id;
+    [...picked].forEach(k => { if (!items.some(it => key(it) === k)) picked.delete(k); });
+    const restoreMany = list => { list.forEach(it => Store.restore(it.kind, it.doc.id)); picked.clear(); toast(list.length + '件を元に戻しました', 'ok'); refresh(); };
+    out.append(h('div', { class: 'pick-bar top', id: 'trash-bar' },
+      h('button', { type: 'button', class: 'btn sm', id: 'trash-all', text: picked.size === items.length ? '全解除' : 'すべて選択', onclick: () => { if (picked.size === items.length) picked.clear(); else items.forEach(it => picked.add(key(it))); refresh(); } }),
+      h('button', { type: 'button', class: 'btn sm primary', id: 'trash-restore-sel', disabled: !picked.size, text: '選んだ ' + picked.size + '件を元に戻す', onclick: () => restoreMany(items.filter(it => picked.has(key(it)))) }),
+      h('button', { type: 'button', class: 'btn sm', id: 'trash-restore-all', text: 'すべて元に戻す（' + items.length + '）', onclick: () => restoreMany(items) })));
     out.append(h('p', { class: 'note', text: 'ごみ箱のデータは集計に含まれません。完全に削除するまで保持されます。' }),
-      h('div', { class: 'tx-list' }, items.map(it => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: label(it) }), h('span', { class: 'tx-sub', text: '削除日 ' + fmtDate(localDate(it.doc.del)) })),
+      h('div', { class: 'tx-list' }, items.map(it => h('div', { class: 'tx-row static pick-row' + (picked.has(key(it)) ? ' picked' : '') }, h('input', { type: 'checkbox', class: 'chk', 'aria-label': '選択', checked: picked.has(key(it)), onchange: e => { if (e.target.checked) picked.add(key(it)); else picked.delete(key(it)); refresh(); } }), h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: label(it) }), h('span', { class: 'tx-sub', text: '削除日 ' + fmtDate(localDate(it.doc.del)) })),
         h('span', { class: 'row-acts' }, btn('元に戻す', { cls: 'sm', icon: 'undo', onclick: () => { Store.restore(it.kind, it.doc.id); toast('元に戻しました', 'ok'); } }),
           btn('完全に削除', { cls: 'sm danger-text', onclick: async () => { if (await confirmDlg('完全に削除しますか？', { detail: 'この操作は取り消せません。', ok: '完全に削除', danger: true })) { await purge(it); } } }))))),
       btn('ごみ箱を空にする', { cls: 'danger-text', id: 'trash-empty', onclick: async () => { if (await confirmDlg('ごみ箱の ' + items.length + '件をすべて完全に削除しますか？', { detail: 'この操作は取り消せません。', ok: 'すべて完全に削除', danger: true })) { for (const it of items) await purge(it); toast('ごみ箱を空にしました'); } } }));

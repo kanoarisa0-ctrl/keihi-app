@@ -1,5 +1,10 @@
 /* ui.js — 共通UI部品 */
 'use strict';
+/* 子要素に null・undefined・false を渡しても画面に "null" などと表示しない（条件付きの要素を append に直接渡す書き方が多いため、共通で防ぐ） */
+if (typeof Element !== 'undefined') for (const P of [Element.prototype, DocumentFragment.prototype]) for (const m of ['append', 'prepend', 'replaceChildren']) {
+  const orig = P[m]; if (!orig || orig.__safe) continue;
+  const f = function (...a) { return orig.apply(this, a.filter(x => x != null && x !== false)); }; f.__safe = true; P[m] = f;
+}
 const ICONS = {
   home: 'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10',
   list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
@@ -184,6 +189,10 @@ function btn(label, opts) {
 function empty(title, sub, action) {
   return h('div', { class: 'empty' }, h('p', { class: 'empty-t', text: title }), sub ? h('p', { class: 'empty-s', text: sub }) : null, action || null);
 }
+/* 取引の円の金額の表示。円換算が未確定なら ¥0 ではなく「円換算未確定」（未確定の金額を0円の支出と混同しない） */
+function yenOf(t, v) { return Calc.isMissing(t) ? '円換算未確定' : yen(v != null ? v : (t.kind === 'exp' ? Calc.eff(t) : t.jpy)) + (Calc.isProvisional(t) ? '*' : ''); }
+/* 合計の注記: 円換算未確定の件数（金額に含まれていない） */
+function missNote(n, id) { return n ? h('p', { class: 'note warn-note', id: id || null, text: '円換算未確定 ' + n + '件は金額に含まれていません（為替レートの取得・カード明細の取り込みで確定）' }) : null; }
 function stat(label, value, opts) {
   opts = opts || {};
   return h(opts.onclick ? 'button' : 'div', { class: 'stat' + (opts.cls ? ' ' + opts.cls : ''), type: opts.onclick ? 'button' : null, onclick: opts.onclick },

@@ -122,7 +122,7 @@ t('月次サマリー: 精算金は収入に入らない・給与/現物/別管�
   assert.strictEqual(s.sport, 15300 + 30000); assert.strictEqual(s.balance, 50000 - 17300);
   const y = Calc.summary(txs, P, cats, '2026'); assert.strictEqual(y.expense, 17300 + 9000);
 });
-t('未精算・未入金', () => { const o = Calc.outstanding(txs); assert.deepStrictEqual(o, { unsettled: 20000, unsettledN: 1, unpaid: 50000, unpaidN: 1 }); });
+t('未精算・未入金', () => { const o = Calc.outstanding(txs); assert.deepStrictEqual(o, { unsettled: 20000, unsettledN: 1, unsettledMiss: 0, unpaid: 50000, unpaidN: 1, unpaidMiss: 0, overpay: 0, overpayN: 0 }); });
 t('月別', () => { const m = Calc.monthly(txs, P, 2026); assert.strictEqual(m[10].income, 50000); assert.strictEqual(m[9].expense, 9000); assert.strictEqual(m.length, 12); });
 t('確定申告集計: 区分どおり・算入割合', () => {
   const r = Calc.taxReport(txs, P, 2026);
@@ -337,7 +337,7 @@ t('精算書テンプレート: 列・列名・順番・日付書式・外貨列
   const ctx = { name: id => (id === 'T' ? 'パリ大会' : '') };
   const r = Fin.buildSettlement({ txs, tpl: std, rcsOf: t => (t.receiptIds || []).map(id => rcs[id]), ctx, title: 'パリ大会' });
   const det = r.sheets['精算明細'];
-  assert.deepStrictEqual(Object.keys(det[0]), ['No.', '利用日', '支払先', '内容', 'カテゴリー', '大会・遠征', '通貨', '金額（外貨）', '為替レート', 'カード請求額', '精算対象額(円)', '支払い方法', '領収書ファイル名', 'メモ']);
+  assert.deepStrictEqual(Object.keys(det[0]), ['No.', '利用日', '支払先', '内容', 'カテゴリー', '大会・遠征', '通貨', '金額（外貨）', '為替レート', 'カード請求額', '精算対象額(円)', '円換算の状態', '支払い方法', '領収書ファイル名', 'メモ']);
   assert.deepStrictEqual(det.map(x => x['No.']), [1, 2]); assert.strictEqual(det[0]['利用日'], '2026-11-03', '日付順');
   assert.strictEqual(det[1]['精算対象額(円)'], 24512, 'カード請求額を優先');
   assert.deepStrictEqual(r.files.map(f => f.name), ['02_2026-11-05_Hotel_Paris_24512-1.jpg', '02_2026-11-05_Hotel_Paris_24512-2.pdf']);
@@ -704,10 +704,14 @@ t('返金の候補と、領収書とカード明細の二重計上防止（カ�
 });
 t('精算書: 「円換算の状態」列とサマリーの暫定件数', () => {
   const tpl = Object.assign({}, Fin.BUILTIN_TEMPLATES[0], { columns: [{ key: 'payee', label: '支払先' }, { key: 'jpyStatus', label: '円換算の状態' }] });
-  const txs = [{ id: '1', date: '2026-11-01', payee: 'A', cur: 'EUR', amount: 10, jpy: 1600, rate: 160 }, { id: '2', date: '2026-11-02', payee: 'B', cur: 'EUR', amount: 10, billed: 1650, jpy: 1650 }, { id: '3', date: '2026-11-03', payee: 'C', cur: 'JPY', amount: 500, jpy: 500 }];
+  const txs = [{ id: '1', date: '2026-11-01', payee: 'A', cur: 'EUR', amount: 10, jpy: 1600, rate: 160, method: 'クレジットカード', kind: 'exp' }, { id: '2', date: '2026-11-02', payee: 'B', cur: 'EUR', amount: 10, billed: 1650, jpy: 1650 }, { id: '3', date: '2026-11-03', payee: 'C', cur: 'JPY', amount: 500, jpy: 500 }];
   const r = Fin.buildSettlement({ tpl, txs, ctx: {} });
   assert.deepStrictEqual(r.sheets[tpl.sheetName].map(x => x['円換算の状態']), ['暫定（為替レート）', '確定（カード請求額）', '円']);
   assert.ok(r.sheets['サマリー'].some(x => /暫定/.test(x['項目']) && x['内容'] === 1));
+  // 現金で利用日のレートを取得済みなら確定（カード明細で変わらない）。直近のレート（暫定）や取得できなかったものは暫定・未確定
+  assert.strictEqual(Fin.jpyStatus({ kind: 'exp', cur: 'EUR', amount: 10, jpy: 1600, rate: 160, method: '現金', fxSource: { src: 'frankfurter.app (ECB)' } }), 'rate');
+  assert.strictEqual(Fin.jpyStatus({ kind: 'exp', cur: 'EUR', amount: 10, jpy: 1600, rate: 160, method: '現金', fxSource: { provisional: true } }), 'provisional');
+  assert.strictEqual(Fin.jpyStatus({ kind: 'exp', cur: 'EUR', amount: 10, jpy: 0, rate: 0, method: '現金' }), 'missing');
   const s = Calc.tripSummary({ id: 'T' }, txs.map(t => Object.assign({ kind: 'exp', tripId: 'T', burden: 'self' }, t)).concat([{ kind: 'exp', tripId: 'T', cur: 'USD', amount: 5, jpy: 0, rateMissing: true, burden: 'self' }]));
   assert.strictEqual(s.confirmed, 1650); assert.strictEqual(s.provisional, 1600); assert.strictEqual(s.nProvisional, 1); assert.strictEqual(s.nMissing, 1);
 });
@@ -786,11 +790,11 @@ t('一括操作（v2.9.0）: カテゴリー・負担区分・支払い方法・
     T({ id: 'bl', cur: 'EUR', amount: 10, rate: 160, billed: 1700 }),
     T({ id: 'man', cur: 'EUR', amount: 10, rate: 150, fxSource: { src: '手入力' } }),
     T({ id: 'ok', cur: 'EUR', amount: 10, rate: 160, fxSource: { src: 'frankfurter.app (ECB)' } }),
-    T({ id: 'lk', cur: 'EUR', amount: 10, rate: 0, rateMissing: true, burden: 'adv_company', settle: { status: 'settled' } }),
+    T({ id: 'lk', cur: 'EUR', amount: 10, rate: 0, jpy: 0, rateMissing: true, burden: 'adv_company', settle: { status: 'settled' } }),
     T({ id: 'jp' }),
   ]);
-  assert.deepStrictEqual(fx.targets.map(x => x.id), ['m', 'p']);
-  assert.deepStrictEqual(fx.skipped.map(x => x.id), ['bl', 'man', 'ok', 'lk']);
+  assert.deepStrictEqual(fx.targets.map(x => x.id), ['m', 'p', 'lk'], '申請済みでも円換算未確定なら取得する');
+  assert.deepStrictEqual(fx.skipped.map(x => x.id), ['bl', 'man', 'ok']);
   // 取得したレート: 利用日のレートは反映。端末の直近のレート（暫定）はレート未確定のものだけに
   const m = T({ id: 'm', cur: 'EUR', amount: 10, rate: 0, jpy: 0, rateMissing: true });
   const w = B.withRate(m, { rate: 161.5, asOf: '2026-11-05' }, 'now');
@@ -803,5 +807,38 @@ t('一括操作（v2.9.0）: カテゴリー・負担区分・支払い方法・
   assert.deepStrictEqual(B.receiptsOf(txs, id => rcs[id]), { ids: ['r1'], none: ['a', 'b', 'i', 'L'] });
   // 集計: 円換算未確定は合計に含めず件数を別に（0円の支出と混同しない）
   assert.deepStrictEqual(B.summary(txs), { n: 5, exp: 3000, inc: 5000, miss: 1 });
+});
+t('金額の正確性（v2.10.0）: 円換算未確定を0円として集計しない・会社負担と自己負担の二重計上なし・精算後の返金・按分', () => {
+  const X = o => Object.assign({ kind: 'exp', cur: 'JPY', amount: 0, jpy: 0, rate: 1, burden: 'self', date: '2026-11-10', tax: 'target', taxRatio: 100, receiptIds: [] }, o);
+  const a = X({ id: 'a', amount: 10000, jpy: 10000 });
+  const c = X({ id: 'c', cur: 'USD', amount: 50, rate: 0, rateMissing: true });
+  const e = X({ id: 'e', cur: 'TWD', amount: 900, rate: 0, rateMissing: true, burden: 'adv_company', settle: { status: 'unfiled' } });
+  const f = X({ id: 'f', amount: 8000, jpy: 8000, burden: 'company', selfJpy: 3000 });
+  const hh = X({ id: 'h', amount: 20000, jpy: 20000, burden: 'adv_company', settle: { status: 'settled', amount: 20000 }, refundJpy: 5000 });
+  const i = { id: 'i', kind: 'inc', cur: 'USD', amount: 300, rate: 0, jpy: 0, rateMissing: true, date: '2026-11-11', payStatus: 'unpaid', tax: 'target' };
+  const txs = [a, c, e, f, hh, i];
+  assert.ok(Calc.isMissing(c) && Calc.isMissing(i) && !Calc.isMissing(a) && !Calc.isMissing(X({ amount: 0, jpy: 0 })), '円の0円は未確定ではない');
+  const s = Calc.summary(txs, {}, [], '2026');
+  assert.strictEqual(s.nMissing, 2); assert.strictEqual(s.nMissingInc, 1);
+  // 自己負担を指定した会社負担: 会社分は残り（二重計上しない）
+  assert.strictEqual(Calc.companyOf(f), 5000); assert.strictEqual(Calc.selfOf(f) + Calc.companyOf(f), Calc.eff(f));
+  assert.strictEqual(s.self + s.company, s.paid, '自己負担＋会社負担＝支払総額');
+  // 精算後の返金: 受け取りすぎた額を残す
+  assert.strictEqual(Calc.overpaid(hh), 5000);
+  const o = Calc.outstanding(txs);
+  assert.strictEqual(o.unsettledN, 1, '円換算未確定の立替も未精算の件数に入る'); assert.strictEqual(o.unsettledMiss, 1); assert.strictEqual(o.unsettled, 0);
+  assert.strictEqual(o.unpaidN, 1); assert.strictEqual(o.unpaidMiss, 1); assert.strictEqual(o.overpay, 5000);
+  const td = Calc.todoCounts(txs, '2026-12-08');
+  assert.strictEqual(td.ratemissing, 3); assert.strictEqual(td.unfiledMiss, 1); assert.strictEqual(td.unpaidMiss, 1);
+  // 確定申告: 申告対象のうち未確定の件数
+  assert.deepStrictEqual(Calc.taxReport(txs, {}, 2026).missing.map(x => x.id), ['c', 'e', 'i']);
+  // 按分: 未確定には 0 円を記録しない
+  assert.deepStrictEqual(Calc.prorate([e, a], 9000), [null, 9000]);
+  assert.deepStrictEqual(Calc.prorate([a, f], 9000), [5000, 4000]);
+  // 遠征: 現金で利用日のレートを取得済みなら確定、カード払いは暫定
+  const cash = X({ tripId: 'T', cur: 'EUR', amount: 10, rate: 160, jpy: 1600, method: '現金', fxSource: { src: 'frankfurter.app (ECB)' } });
+  const card = X({ tripId: 'T', cur: 'EUR', amount: 10, rate: 160, jpy: 1600, method: 'クレジットカード' });
+  const tr = Calc.tripSummary({ id: 'T' }, [cash, card, Object.assign({}, c, { tripId: 'T' })]);
+  assert.deepStrictEqual([tr.confirmed, tr.provisional, tr.nProvisional, tr.nMissing], [1600, 1600, 1, 1]);
 });
 console.log('\n' + n + ' unit tests passed');

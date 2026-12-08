@@ -179,6 +179,7 @@ details.more>*+*{margin-top:12px}
 .hero-v{font-size:2rem;font-weight:700;letter-spacing:-.02em}
 .hero-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;border-top:1px solid var(--line);padding-top:12px}
 .hero-row span{display:flex;flex-direction:column}
+.hero-note{margin:8px 0 0;font-size:.75rem;color:var(--warn)}
 .hero-row b{font-size:1.125rem;font-variant-numeric:tabular-nums}
 .sec{display:flex;flex-direction:column;gap:10px;min-width:0}
 .sec-head{display:flex;justify-content:space-between;align-items:baseline}
@@ -226,7 +227,8 @@ button.stat:hover{border-color:var(--line-2)}
 .bulk-acts{display:grid;grid-template-columns:1fr;gap:8px} @media (min-width:640px){.bulk-acts{grid-template-columns:1fr 1fr}}
 .choice-t{display:flex;align-items:center;gap:4px;font-weight:600;font-size:.9375rem}
 #ci-focus{flex-direction:column;align-items:stretch;background:var(--surface);border:1px solid var(--line)} #ci-focus .note{margin:0}
-#tx-select.on{background:var(--btn-bg);color:var(--btn-fg)}
+#tx-select.on,#rc-select.on{background:var(--btn-bg);color:var(--btn-fg)}
+.rc-card{position:relative} .rc-card .rc-chk{position:absolute;top:8px;left:8px;z-index:2;background:var(--bg);border-radius:4px} .rc-card.picked{outline:2px solid var(--ink);outline-offset:-2px}
 .pick-sum{flex:1;font-weight:700;font-variant-numeric:tabular-nums;text-align:right}
 .row-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}

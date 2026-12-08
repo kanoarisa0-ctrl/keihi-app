@@ -8,11 +8,11 @@ const IO = (() => {
   }
   function txRows(txs) {
     return txs.map(t => {
-      const trip = misc(t.tripId), proj = misc(t.projId), isExp = t.kind === 'exp';
+      const trip = misc(t.tripId), proj = misc(t.projId), isExp = t.kind === 'exp', miss = Calc.isMissing(t); // 円換算未確定は 0 ではなく空欄
       return {
         '種別': isExp ? '支出' : '収入', '日付': t.date, '支払先/支払元': t.payee || '', '内容': t.desc || '', 'カテゴリー': t.cat || '',
-        '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': t.jpy, 'カード請求額': isExp ? (t.billed || '') : '',
-        '支払い方法': isExp ? (t.method || '') : '', '負担区分': isExp ? (BURDEN_LABEL[t.burden] || '') : '', '自己負担額': isExp ? Calc.selfOf(t) : '',
+        '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': miss ? '' : t.jpy, '円換算の状態': Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)], 'カード請求額': isExp ? (t.billed || '') : '',
+        '支払い方法': isExp ? (t.method || '') : '', '負担区分': isExp ? (BURDEN_LABEL[t.burden] || '') : '', '自己負担額': isExp ? (miss ? '' : Calc.selfOf(t)) : '',
         '精算状況': isExp && Calc.isAdv(t) ? SETTLE_LABEL[(t.settle && t.settle.status) || 'unfiled'] : '', '精算日': (t.settle && t.settle.date) || '', '精算金額': isExp ? (Calc.settledAmt(t) || '') : '',
         '入金状況': isExp ? '' : (t.incType === 'inkind' ? '現物支援' : t.payStatus === 'paid' ? '入金済み' : '未入金'), '入金予定日': t.dueDate || '', '入金日': t.paidDate || '',
         '所得区分': isExp ? '' : (INC_CLS_LABEL[t.incCls] || ''), '大会・遠征': trip ? trip.name : '', 'プロジェクト': proj ? proj.name : '', '管理区分': t.scope ? t.scope : proj ? (proj.scope || '個人') : '個人',
@@ -46,18 +46,18 @@ const IO = (() => {
     const all = Store.txs();
     const m = Calc.monthly(all, P, year), s = Calc.summary(all, P, S.expCats, String(year)), os = Calc.outstanding(all);
     return {
-      'サマリー': [['年間収入（給与・現物除く）', s.income], ['年間支出（自己負担）', s.expense], ['年間収支', s.balance], ['支払総額', s.paid], ['競技活動費（総額）', s.sport], ['会社負担額', s.company], ['立替額', s.advance], ['給与（別集計）', s.salary], ['現物支援（別集計）', s.inkind], ['未精算金額（現在）', os.unsettled], ['未入金金額（現在）', os.unpaid]].map(([k, v]) => ({ '項目': k, '金額(円)': v })),
+      'サマリー': [['年間収入（給与・現物除く）', s.income], ['年間支出（自己負担）', s.expense], ['年間収支', s.balance], ['支払総額', s.paid], ['競技活動費（総額）', s.sport], ['会社負担額', s.company], ['立替額', s.advance], ['給与（別集計）', s.salary], ['現物支援（別集計）', s.inkind], ['未精算金額（現在）', os.unsettled], ['未入金金額（現在）', os.unpaid], ['円換算未確定の支出（金額に含まない・件数）', s.nMissing], ['円換算未確定の収入（金額に含まない・件数）', s.nMissingInc], ['円換算が暫定の取引（件数）', s.nProvisional]].map(([k, v]) => ({ '項目': k, '金額(円)': v })),
       '支出': txRows(txs.filter(t => t.kind === 'exp')), '収入': txRows(txs.filter(t => t.kind === 'inc')),
       '月別': m.map(r => ({ '月': r.ym, '収入': r.income, '支出(自己負担)': r.expense, '支払総額': r.paid, '収支': r.balance })),
       'カテゴリー別支出': Calc.byCategory(all, 'exp', String(year)).map(c => ({ 'カテゴリー': c.name, '支払額': c.total, '自己負担額': c.self, '件数': c.n })),
       'カテゴリー別収入': Calc.byCategory(all, 'inc', String(year)).map(c => ({ 'カテゴリー': c.name, '金額': c.total, '件数': c.n })),
       '遠征別': Store.all('trip').map(tr => { const r = Calc.tripSummary(tr, all); return { '大会・合宿名': tr.name, '国': tr.country || '', '都市': tr.city || '', '開始日': tr.start || '', '終了日': tr.end || '', '総費用': r.total, '自己負担額': r.self, '会社負担額': r.company, '立替額': r.advance, '精算済み': r.settled, '未精算': r.unsettled }; }),
-      'プロジェクト別': Store.all('proj').map(p => { const r = Calc.projectSummary(p, all); return { 'プロジェクト': p.name, '種類': p.type || '', '管理区分': p.scope || '個人', '収入': r.income, '支出': r.expense, '収支': r.balance, '入金済み': r.received, '未入金': r.unpaid }; }),
+      'プロジェクト別': Store.all('proj').map(p => { const r = Calc.projectSummary(p, all); return { 'プロジェクト': p.name, '種類': p.type || '', '管理区分': p.scope || '個人', '収入': r.income, '支出': r.expense, '収支': r.balance, '円換算未確定(件)': r.nMissing, '入金済み': r.received, '未入金': r.unpaid }; }),
     };
   }
   /* 領収書のファイル名（確定申告用Excelの「ファイル名」列と領収書ZIPの中身で同じ名前にする） */
   function rcFileName(rc, t) {
-    const base = t ? safeName(t.date + '_' + (t.payee || '') + '_' + Math.round(Calc.eff(t))) : '未登録';
+    const base = t ? safeName(t.date + '_' + (t.payee || '') + '_' + (Calc.isMissing(t) ? '円換算未確定' : Math.round(Calc.eff(t)))) : '未登録';
     return base + '_' + rc.id + ((rc.mime || '').includes('pdf') ? '.pdf' : '.jpg');
   }
   function rcNamesOf(t) { return (t.receiptIds || []).map(id => Store.st.rc.get(id)).filter(rc => rc && !rc.del).map(rc => rcFileName(rc, t)); }
@@ -80,7 +80,7 @@ const IO = (() => {
     const detail = inYear.map(t => { const why = Fin.reviewReasons(t); return Object.assign(txRows([t])[0], { '経費算入額': t.kind === 'exp' ? Calc.taxAmt(t) : '', '領収書ファイル名': rcNamesOf(t).join(' / '), '要確認': why.length ? '要確認' : '', '確認事項': why.join('・') }); });
     const unconfirmed = inYear.filter(t => Fin.reviewReasons(t).length).map(t => ({ '日付': t.date, '種別': t.kind === 'exp' ? '支出' : '収入', '支払先/支払元': t.payee || '', 'カテゴリー': t.cat || '', '金額(円)': t.kind === 'exp' ? Calc.eff(t) : (t.jpy || 0), '確定申告': TAX_LABEL[t.tax || 'review'], '確認事項': Fin.reviewReasons(t).join('・'), 'ID': t.id }));
     return {
-      'サマリー': [['申告対象の収入（給与・現物除く）', r.miscIncome], ['申告対象の経費（算入割合適用後）', r.miscExpense], ['差引', r.net], ['給与として記録（別集計）', r.salary], ['現物支援（別集計）', r.inkind], ['個人負担分（全支出）', r.self], ['会社負担分', r.company], ['立替精算分', r.advSettled], ['要確認の件数', r.review.length], ['対象外の件数', r.excluded.length]].map(([k, v]) => ({ '項目': k, '値': v }))
+      'サマリー': [['申告対象の収入（給与・現物除く）', r.miscIncome], ['申告対象の経費（算入割合適用後）', r.miscExpense], ['差引', r.net], ['給与として記録（別集計）', r.salary], ['現物支援（別集計）', r.inkind], ['個人負担分（全支出）', r.self], ['会社負担分', r.company], ['立替精算分', r.advSettled], ['要確認の件数', r.review.length], ['対象外の件数', r.excluded.length], ['申告対象のうち円換算未確定の件数（金額に含まない）', r.missing.length]].map(([k, v]) => ({ '項目': k, '値': v }))
         .concat([{ '項目': '※この資料は記録の整理であり、税務上の判断を示すものではありません。最終判断はご本人・税理士が行ってください。', '値': '' }, { '項目': '※立替経費の精算で戻ったお金は収入に含めていません。', '値': '' }]),
       '収入区分別集計': incCls, '経費カテゴリー別': expCatRows,
       '明細': detail, '未確認一覧': unconfirmed.length ? unconfirmed : [{ '日付': '', '確認事項': '未確認の取引はありません' }],
@@ -99,9 +99,10 @@ const IO = (() => {
     const rows = Fin.journalRows(r, Fin.accounts(Store.st.settings));
     return rows.length ? csvText(rows) : csvText([{ '日付': '', '借方勘定科目': '', '借方金額': '', '貸方勘定科目': '', '貸方金額': '', '摘要': '', '取引先': '', '税区分': '' }]);
   }
-  async function receiptsZip(year) {
-    const zip = new JSZip(); let n = 0, miss = 0;
-    const list = Store.rcs().filter(rc => { if (!year) return true; const t = rc.txId && Store.st.tx.get(rc.txId); return ((t && t.date) || localDate(rc.created)).startsWith(String(year)); });
+  async function receiptsZip(year, ids) {
+    try { await loadLib('jszip'); } catch (e) { /* 読み込み済み */ }
+    const zip = new JSZip(); let n = 0, miss = 0, only = ids ? new Set(ids) : null;
+    const list = Store.rcs().filter(rc => { if (only) return only.has(rc.id); if (!year) return true; const t = rc.txId && Store.st.tx.get(rc.txId); return ((t && t.date) || localDate(rc.created)).startsWith(String(year)); });
     for (const rc of list) {
       try {
         const b = await Store.imageBlob(rc); if (!b) { miss++; continue; }
@@ -111,7 +112,7 @@ const IO = (() => {
     }
     if (!n) { toast('保存できる領収書画像がありません', 'err'); return; }
     const blob = await zip.generateAsync({ type: 'blob' });
-    await save('領収書_' + (year || '全期間') + '_' + today() + '.zip', blob);
+    await save('領収書_' + (only ? '選択' + n + '枚' : (year || '全期間')) + '_' + today() + '.zip', blob);
     if (miss) toast(miss + '件の画像は取得できませんでした', 'err');
   }
 
