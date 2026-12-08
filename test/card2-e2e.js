@@ -261,9 +261,11 @@ const STATEMENT = {
     const x = pdf.length; pdf += 'xref\n0 6\n0000000000 65535 f \n' + offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + x + '\n%%EOF';
     const p = path.join(OUT, 'statement.pdf'); fs.writeFileSync(p, pdf);
     await page.goto(BASE + '#card');
-    await page.waitForSelector('#ci-ai');
-    const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#ci-ai')]);
+    await page.waitForSelector('#ci-pdf');
+    const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#ci-pdf')]);
     await fc.setFiles(p);
+    await page.waitForSelector('#ci-tray-send', { timeout: 20000 });
+    await page.click('#ci-tray-send');
     await page.waitForSelector('#ci-ai-send', { timeout: 20000 });
     const prompt = await page.textContent('#ci-ai-prompt');
     const req = await page.evaluate(() => JSON.parse(localStorage.getItem('kh_card_ai_req') || '[]').pop());

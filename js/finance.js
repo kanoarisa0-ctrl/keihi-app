@@ -94,6 +94,70 @@ const Fin = (() => {
     });
     return { ok: out.length > 0, lines: out, bad, error: out.length ? null : '日付と金額を読み取れた行がありませんでした。' };
   }
+  /* PDF の文字（位置付き）→ 行のテキスト。同じ高さの文字をまとめ、左から順に並べる（列の間は空白2つ） */
+  function pdfTextLines(items) {
+    const rows = [];
+    for (const it of items) {
+      if (!it || !String(it.str || '').trim()) continue;
+      const tol = Math.max(2, (it.h || 10) * 0.5);
+      let r = rows.find(x => Math.abs(x.y - it.y) <= tol);
+      if (!r) { r = { y: it.y, parts: [] }; rows.push(r); }
+      r.parts.push(it);
+    }
+    rows.sort((a, b) => b.y - a.y);
+    return rows.map(r => { r.parts.sort((a, b) => a.x - b.x); let out = '', end = null; for (const p of r.parts) { if (end != null) out += p.x - end > Math.max(4, (p.h || 10) * 0.8) ? '  ' : (p.x - end > 1 ? ' ' : ''); out += p.str; end = p.x + (p.w || 0); } return out.trim(); }).filter(Boolean);
+  }
+  /* テキストのカード番号の下4桁（「****-****-****-1234」「下4桁 1234」など）。番号全体は扱わない */
+  function textLast4(text) {
+    const s = String(text || '').normalize ? String(text || '').normalize('NFKC') : String(text || '');
+    const m = s.match(/(?:[*＊xX•●]{4}[\s-]?){2,3}(\d{4})/) || s.match(/下\s*4\s*桁[^\d]{0,6}(\d{4})/) || s.match(/末尾[^\d]{0,6}(\d{4})/);
+    return m ? m[1] : '';
+  }
+  /* コピーした明細テキスト・PDF の文字から、利用の行を読み取る（この端末の中だけ。結果は反映する前に一覧で確認する）。
+     1行に「利用日」と「金額」がある行を利用とみなす。年の無い日付（11/05）は、本文の「2026年11月」などから補う。
+     外貨の行（「20.00 USD」）が次の行に分かれている明細は、直前の利用に付ける。合計・前回請求などの行は除く */
+  const SKIP_ROW = /合計|小計|ご請求|請求金額|お支払(い)?金額|前回|繰越|残高|振替日|支払日|お支払日|年会費のご案内|ポイント|口座/;
+  function parseTextStatement(text) {
+    let s = String(text || ''); try { s = s.normalize('NFKC'); } catch (e) { /* 古い環境 */ }
+    const ym = s.match(/(20\d{2})\s*年\s*(\d{1,2})\s*月/) || s.match(/(20\d{2})[\/.-](\d{1,2})(?![\/.-]?\d)/);
+    const baseY = ym ? +ym[1] : new Date().getFullYear(), baseM = ym ? +ym[2] : 12;
+    const out = [];
+    const DATE = /(?:^|[^\d])((20\d{2})[\/.\-年](\d{1,2})[\/.\-月](\d{1,2})日?|(\d{2})[\/.](\d{1,2})[\/.](\d{1,2})|(\d{1,2})[\/月](\d{1,2})日?)(?=[^\d]|$)/;
+    const AMT = /(-|▲|△)?[¥￥]?\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\s?円)?(?=\s|$)/g;
+    const FX = /(\d[\d,]*\.\d{1,2})\s*([A-Z]{3})\b|\b([A-Z]{3})\s*(\d[\d,]*\.\d{1,2})/;
+    for (const raw of s.split(/\r?\n/)) {
+      const line = raw.replace(/\t/g, '  ').trim(); if (!line) continue;
+      const d = line.match(DATE);
+      const fx = line.match(FX);
+      if (!d) { // 外貨の情報だけの行は直前の利用に付ける
+        const prev = out[out.length - 1];
+        if (prev && fx && !prev.foreign_amount) { prev.foreign_amount = toNum(fx[1] || fx[4]); prev.currency = fx[2] || fx[3]; }
+        continue;
+      }
+      if (SKIP_ROW.test(line)) continue;
+      let y, mo, da;
+      if (d[2]) { y = +d[2]; mo = +d[3]; da = +d[4]; }
+      else if (d[5]) { y = 2000 + +d[5]; mo = +d[6]; da = +d[7]; }
+      else { mo = +d[8]; da = +d[9]; y = mo > baseM + 1 ? baseY - 1 : baseY; }
+      if (!(mo >= 1 && mo <= 12 && da >= 1 && da <= 31)) continue;
+      const date = y + '-' + String(mo).padStart(2, '0') + '-' + String(da).padStart(2, '0');
+      let rest = line.slice(line.indexOf(d[1]) + d[1].length);
+      if (fx) rest = rest.replace(fx[0], ' ');
+      // 金額: 日付より後の最初の「金額らしい数字」（カンマ付き・円・3桁以上）。店名の中の数字（「7-ELEVEN」の 7 など）は使わない
+      let amount = null, payeeEnd = rest.length, m; AMT.lastIndex = 0;
+      while ((m = AMT.exec(rest))) {
+        const v = toNum(m[2]); const looks = /,/.test(m[2]) || /円|[¥￥]/.test(m[0]) || m[2].length >= 3;
+        const before = rest.slice(0, m.index);
+        if (looks && v > 0 && /\S/.test(before)) { amount = (m[1] ? -1 : 1) * v; payeeEnd = m.index; break; }
+      }
+      if (amount == null) continue;
+      const payee = rest.slice(0, payeeEnd).replace(/\s(本人|家族|ご本人|1回払い|1回|2回払い|リボ|ボーナス一括|分割)(?=\s|$)/g, ' ').replace(/\s{2,}/g, ' ').trim();
+      if (!payee) continue;
+      const refund = amount < 0 || /取消|返品|返金|キャンセル|REFUND/i.test(line);
+      out.push({ date, post_date: null, payee, amount_jpy: Math.abs(amount), fee_jpy: null, foreign_amount: fx ? toNum(fx[1] || fx[4]) : null, currency: fx ? (fx[2] || fx[3]) : null, refund });
+    }
+    return out;
+  }
   /* 前回までに取り込んだ行と同じ利用か（別の形式で取り込んだ同じ明細：CSV と ChatGPT の読み取り など）。店名の表記は違ってもよい */
   function sameUse(a, b) {
     if (!a || !b || a.amount !== b.amount) return false;
@@ -563,7 +627,7 @@ const Fin = (() => {
   }
 
   return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, ratePool, refRate, rateCheck, RATE_HINT, buildApply, revert, mergeTwin, hash, normP,
-    last4, cards, cardForMethod, cardLabel, parseAiStatement, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
+    last4, cards, cardForMethod, cardLabel, parseAiStatement, parseTextStatement, pdfTextLines, textLast4, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
     FIELDS, FIELD_LABEL, BUILTIN_TEMPLATES, GROUP_BY, DATE_FORMATS, templates, activeColumns, renderRows, fmtDateBy, buildSettlement, eligibility,
     DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE };
 })();

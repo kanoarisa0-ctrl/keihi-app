@@ -427,7 +427,7 @@ t('更新管理: 版数表記が全ファイルで一致し、Service Worker が
   // デプロイ時に BUILD_ID を置換するため、この行の形を変えてはいけない（.github/workflows/deploy.yml）
   assert.ok(/^const BUILD_ID = 'dev';$/m.test(sw), "service-worker.js に const BUILD_ID = 'dev'; の行が無い");
   const listed = new Set((sw.match(/'\.\/[^']+'/g) || []).map(x => x.slice(3, -1)));
-  const files = [...fs.readdirSync(path.join(root, 'js')).map(f => 'js/' + f), ...fs.readdirSync(path.join(root, 'vendor')).map(f => 'vendor/' + f), ...fs.readdirSync(path.join(root, 'icons')).map(f => 'icons/' + f)];
+  const files = [...fs.readdirSync(path.join(root, 'js')).map(f => 'js/' + f), ...fs.readdirSync(path.join(root, 'vendor')).flatMap(f => fs.statSync(path.join(root, 'vendor', f)).isDirectory() ? fs.readdirSync(path.join(root, 'vendor', f)).map(g => 'vendor/' + f + '/' + g) : ['vendor/' + f]), ...fs.readdirSync(path.join(root, 'icons')).map(f => 'icons/' + f)];
   const missing = files.filter(f => !listed.has(f));
   assert.deepStrictEqual(missing, [], 'Service Worker のキャッシュ一覧に無いファイルがある（オフラインで読めなくなる）');
 });
@@ -872,5 +872,27 @@ t('ChatGPT の回答の判別（v2.10.2）: カード利用明細を領収書と
   // kind はバッチ番号より優先
   assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ batch: 'K261208-AB12', kind: 'card_statement', lines: [] })).type, 'statement');
   assert.ok(AiPrompt.extractJson(JSON.stringify({ batch: 'K261208-AB12', receipts: [{ label: 'R1' }] })).receipts);
+});
+t('明細テキストの読み取り（v2.11.0）: コピーした明細・PDF の文字から利用の行（日付・店名・金額・外貨・返金）。合計などの行は除く。下4桁', () => {
+  const txt = ['テストカード ご利用明細 2026年12月お支払い分', 'カード番号 ****-****-****-1234', '利用日\t利用店名\t利用者\t支払方法\t利用金額',
+    '2026/11/03\tセブン－イレブン 新宿店\t本人\t1回払い\t1,320\t0\t1,320', '2026/11/05  7-ELEVEN HONG KONG  本人  1回払い  2,450', '  現地利用額 120.50 HKD  換算レート 19.53',
+    '2026/11/08  AMAZON.CO.JP  本人  1回払い  -3,980', '11/10\tスターバックス\t580円', 'ご請求金額合計  1,000,000', '2026/12/27 お支払日'].join('\n');
+  const l = Fin.parseTextStatement(txt);
+  assert.deepStrictEqual(l.map(x => [x.date, x.payee, x.amount_jpy, x.foreign_amount, x.currency, x.refund]), [
+    ['2026-11-03', 'セブン-イレブン 新宿店', 1320, null, null, false], ['2026-11-05', '7-ELEVEN HONG KONG', 2450, 120.5, 'HKD', false],
+    ['2026-11-08', 'AMAZON.CO.JP', 3980, null, null, true], ['2026-11-10', 'スターバックス', 580, null, null, false]]);
+  assert.strictEqual(Fin.textLast4(txt), '1234');
+  assert.strictEqual(Fin.textLast4('カード番号の下4桁: 9876'), '9876');
+  assert.strictEqual(Fin.textLast4('お問い合わせ 0120-123-456'), '');
+  const p = Fin.parseAiStatement({ lines: l }); assert.ok(p.ok); assert.strictEqual(p.lines[2].amount, -3980);
+  // PDF の文字（位置付き）を行にまとめる
+  assert.deepStrictEqual(Fin.pdfTextLines([{ str: '1,320', x: 450, y: 700, w: 30, h: 10 }, { str: '2026/12/01', x: 50, y: 700.5, w: 60, h: 10 }, { str: 'カフェ', x: 130, y: 700, w: 30, h: 10 }, { str: '見出し', x: 50, y: 760, w: 30, h: 14 }]),
+    ['見出し', '2026/12/01  カフェ  1,320']);
+  // 指示文: 明細のテキストを含める・PDF を添付する場合
+  const AiPrompt = require('../js/ai-prompt.js');
+  const pr = AiPrompt.statementPrompt({ batchId: 'S261208-TEST', pages: 0, text: '2026/12/01 カフェ 1,320' });
+  assert.ok(/明細のテキスト/.test(pr) && pr.includes('2026/12/01 カフェ 1,320') && !/画像 1 枚/.test(pr));
+  assert.ok(/PDF 1 件/.test(AiPrompt.statementPrompt({ batchId: 'S1', pdf: 1 })));
+  assert.ok(/画像 2 枚/.test(AiPrompt.statementPrompt({ batchId: 'S1', pages: 2 })));
 });
 console.log('\n' + n + ' unit tests passed');

@@ -101,7 +101,7 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
   });
 
   await step('RT3. カード請求額の画面に領収書の JSON（K…）を貼る → 番号が一致するバッチに紐付く（回答待ちが2つあっても）', async () => {
-    await page.evaluate(() => { Sheet.closeAll(); CardUI.imp = null; CardSession.save(null); });
+    await page.evaluate(() => { Sheet.closeAll(); CardUI.imp = null; CardSession.clear(); });
     await page.goto(BASE + '#card'); await ready();
     await page.click('#ci-json'); await page.waitForSelector('#ci-ai-answer');
     await page.fill('#ci-ai-answer', '```json\n' + rcAnswer(KB, ['R1', 'R2']) + '\n```');
@@ -132,7 +132,7 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
     const r = await page.evaluate(() => ({ open: CardUI.imp.results.filter(x => x.status !== 'done').length, n: Store.txs().length }));
     assert.deepStrictEqual(r, { open: 0, n: before.nTx });
     // 番号のない領収書の回答は、回答待ちが1つ（KA）だけなので KA に紐付く
-    await page.evaluate(() => { Sheet.closeAll(); CardUI.imp = null; CardSession.save(null); });
+    await page.evaluate(() => { Sheet.closeAll(); CardUI.imp = null; CardSession.clear(); });
     const k = await page.evaluate(t => AI.importChatgpt(t), JSON.stringify([{ label: 'R1', is_receipt: true, date: '2026-12-06', total: 800, currency: 'JPY', payee: 'No Batch Shop' }]));
     assert.strictEqual(k.batch, KA, JSON.stringify(k));
     assert.strictEqual((await state()).nTx, before.nTx);
@@ -156,7 +156,7 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
     assert.strictEqual(left.filter(x => !x.imported).length, 14, '回答待ちの依頼が消えた');
     assert.strictEqual(left.filter(x => x.imported).length, 20);
     assert.ok(left.find(x => x.id === 'S261202-W000').imported);
-    await page.evaluate(() => { CardUI.imp = null; CardSession.save(null); });
+    await page.evaluate(() => { CardUI.imp = null; CardSession.clear(); });
     assert.deepStrictEqual(errors, []);
   });
 

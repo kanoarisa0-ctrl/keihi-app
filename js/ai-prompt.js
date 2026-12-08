@@ -88,11 +88,14 @@ const AiPrompt = (() => {
 
   /* カード利用明細（PDF・スクリーンショット）の読み取り用の指示文（ChatGPT に画像と一緒に貼り付ける） */
   function statementPrompt(ctx) {
-    const id = String(ctx.batchId || ''), card = String(ctx.card || '').slice(0, 40);
+    const id = String(ctx.batchId || ''), card = String(ctx.card || '').slice(0, 40), text = String(ctx.text || '').trim();
+    const nImg = ctx.text != null || ctx.pdf ? (ctx.pages || 0) : (ctx.pages || 1);
+    const srcs = [nImg ? '画像 ' + nImg + ' 枚' : '', ctx.pdf ? 'PDF ' + ctx.pdf + ' 件' : '', text ? '明細のテキスト' : ''].filter(Boolean).join('・');
+    const what = [nImg ? '添付したカード利用明細の画像' : '', ctx.pdf ? '添付したカード利用明細のPDF' : '', text ? '下の「明細のテキスト」' : ''].filter(Boolean).join('と');
     return [
-      '【経費アプリ用・クレジットカード利用明細の読み取り】依頼ID: ' + id + (card ? '（カード: ' + card + '）' : '') + '（画像 ' + (ctx.pages || 1) + ' 枚）',
+      '【経費アプリ用・クレジットカード利用明細の読み取り】依頼ID: ' + id + (card ? '（カード: ' + card + '）' : '') + '（' + srcs + '）',
       '',
-      '添付したカード利用明細の画像から、利用1件ごとに次の項目を読み取ってください。',
+      what + 'から、利用1件ごとに次の項目を読み取ってください。',
       '- date: 利用日（YYYY-MM-DD）。年が書かれていない場合は明細の請求年月から判断する。判断できなければ null',
       '- post_date: 明細記載日・計上日・処理日が利用日と別に書かれていれば（YYYY-MM-DD）、なければ null',
       '- payee: 利用店名（明細の表記のまま。翻訳・言い換えをしない）',
@@ -105,7 +108,7 @@ const AiPrompt = (() => {
       '',
       '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。',
       '{"batch":"' + id + '","kind":"card_statement","card_last4":null,"lines":[{"date":"2026-11-05","post_date":null,"payee":"HOTEL PARIS OPERA","amount_jpy":24512,"fee_jpy":null,"foreign_amount":150.00,"currency":"EUR","refund":false,"card_last4":null}]}',
-    ].join('\n');
+    ].concat(text ? ['', '明細のテキスト（コピーした明細・PDF の文字。列は空白で区切られています）:', '```', text, '```'] : []).join('\n');
   }
 
   /* API（自動）用の指示文。出力形式は JSON Schema（構造化出力）で強制するので、ここではルールのみ */

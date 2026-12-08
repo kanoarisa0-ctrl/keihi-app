@@ -225,6 +225,32 @@ body{line-break:strict;text-wrap:pretty}
 .pick-row{display:flex;align-items:center;gap:0;border-bottom:1px solid var(--line)} .pick-row .chk{margin:0 4px 0 12px} .pick-row .tx-row{border-bottom:0}
 .pick-bar{position:sticky;bottom:calc(var(--tab-h) + env(safe-area-inset-bottom,0px) + 22px);display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--bg);border:1px solid var(--line);border-radius:var(--r);padding:8px;box-shadow:var(--shadow);z-index:5}
 .pick-bar.top{position:static;box-shadow:none}
+.ci-src-list{display:grid;gap:8px}
+@media (min-width:760px){.ci-src-list{grid-template-columns:1fr 1fr}}
+.ci-src-item{display:grid;grid-template-columns:auto auto 1fr;gap:10px;align-items:center;min-height:64px;padding:10px 14px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);color:var(--ink);text-align:left;width:100%;font:inherit;cursor:pointer}
+.ci-src-item.primary{border-color:var(--accent);background:var(--accent-soft)}
+.ci-src-item:hover{background:var(--hover)}
+.ci-src-n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--ink);color:var(--surface);font-size:13px;font-weight:700}
+.ci-src-body{display:grid;gap:2px;min-width:0}.ci-src-body small{color:var(--ink2);font-size:12.5px;line-height:1.45}
+.paste-zone{min-height:52px;padding:12px 14px;border:1.5px dashed var(--line-2);border-radius:var(--r);background:var(--bg);color:var(--ink3);font-size:14px;outline:none;-webkit-user-select:text;user-select:text;overflow:hidden;max-height:96px}
+.paste-zone:empty::before{content:attr(data-placeholder);color:var(--ink3)}
+.paste-zone:focus,.paste-zone.hint{border-color:var(--accent);background:var(--accent-soft)}
+.ci-tray{display:grid;gap:10px}.ci-tray:empty{display:none}
+.ci-tray-head{font-weight:700;margin:0}
+.ci-tray-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.ci-tray-item{position:relative;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);overflow:hidden;min-height:104px}
+.ci-tray-item img{display:block;width:100%;height:128px;object-fit:cover;object-position:top}
+.ci-tray-text{display:grid;gap:4px;padding:8px;font-size:12px;min-width:0}.ci-tray-text small{color:var(--ink2)}
+.ci-tray-snip{white-space:pre-wrap;word-break:break-all;color:var(--ink3);max-height:64px;overflow:hidden;font-size:11px}
+.ci-tray-del{position:absolute;top:4px;right:4px;width:32px;height:32px;border-radius:50%;border:0;background:var(--scrim);color:#fff;font-size:18px;line-height:1;cursor:pointer}
+.gq-item{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;background:var(--surface);display:grid;gap:6px}
+.gq-item.on{border-color:var(--accent);background:var(--accent-soft)}
+.gq-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;cursor:pointer}.gq-head input{width:22px;height:22px}
+.gq-kind{font-size:12px;padding:2px 8px;border-radius:var(--r-pill);background:var(--info-bg)}.gq-kind.statement{background:var(--warn-bg)}
+.gq-id{font-family:ui-monospace,Menlo,monospace;font-size:14px;word-break:break-all}
+.gq-meta{margin:0;color:var(--ink2);font-size:13px}.gq-files{margin:0;word-break:break-all}
+.gq-thumbs{display:flex;gap:6px;flex-wrap:wrap}.gq-thumb{display:grid;gap:2px;justify-items:center;width:64px}.gq-thumb .thumb{width:56px;height:56px}
+.gq-thumb small{font-size:10.5px;color:var(--ink2);text-align:center;line-height:1.3}.gq-thumb.done{opacity:.5}
 .pick-row .tx-row{flex:1;min-width:0;padding-left:4px;gap:8px;grid-template-columns:38px minmax(0,1fr) auto} .pick-row .chk{margin:0 2px 0 10px} .pick-row.picked,tr.picked td{background:var(--surface)}
 .bulk-bar{flex-direction:column;align-items:stretch;gap:6px}
 .bulk-sum{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;font-size:.875rem} .bulk-sum .warn{color:var(--warn)}
@@ -503,6 +529,8 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
   <script src="./js/views3.js"></script>
   <script src="./js/ai.js"></script>
   <script src="./js/backup.js"></script>
+  <script src="./js/clip.js"></script>
+  <script src="./js/gptq.js"></script>
   <script src="./js/todo.js"></script>
   <script src="./js/cloud.js"></script>
   <script src="./js/preview.js"></script>

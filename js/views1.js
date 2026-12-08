@@ -294,6 +294,7 @@ App.views.receipts = (root, params) => {
   root.append(h('div', { class: 'toolbar' },
     btn('撮影', { icon: 'camera', cls: 'primary', id: 'rc-camera', onclick: () => Receipts.capture(true) }),
     btn('写真・PDF', { icon: 'image', id: 'rc-file', onclick: () => Receipts.capture(false) }),
+    btn('貼り付け', { icon: 'copy', id: 'rc-paste', onclick: () => Receipts.paste() }),
     typeof AI !== 'undefined' && !AI.deviceOcrAuto() ? null : btn('端末内OCRで再読み取り', { icon: 'spark', cls: 'sm', id: 'rc-retry-all', onclick: async () => {
       const targets = Store.rcs().filter(r => !r.ocr && !r.txId);
       if (!targets.length) { toast('未処理の領収書はありません', 'ok'); return; }

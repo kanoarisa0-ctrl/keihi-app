@@ -115,6 +115,28 @@ const Receipts = {
     if (saved.length === 1) openTxForm('exp', null, { fromReceipt: saved[0] });
     else { toast(saved.length + '件を保存しました。読み取り後「確認待ち」に入ります', 'ok'); location.hash = 'receipts'; }
   },
+  /* コピーした画像（スクリーンショット・Web の領収書など）を領収書として保存する（v2.11.0）。
+     「貼り付け」ボタンはクリップボードを読み、読めない環境では貼り付け欄（長押し→ペースト／⌘V）と写真の選択を案内する */
+  async savePasted(images) {
+    if (!images || !images.length) return [];
+    toast('貼り付けた画像を保存しています…');
+    let saved;
+    try { saved = await Receipts.addFiles(images); }
+    catch (e) { toast('領収書の取り込み中にエラーが発生しました（' + ((e && e.message) || '不明') + '）', 'err'); return []; }
+    if (!saved.length) { toast('保存できる画像がありませんでした', 'err'); return []; }
+    if (saved.length === 1) openTxForm('exp', null, { fromReceipt: saved[0] });
+    else { toast(saved.length + '件を保存しました。未処理の領収書から読み取れます', 'ok'); location.hash = 'receipts'; }
+    return saved;
+  },
+  async paste() {
+    const r = await Clip.read();
+    if (r.images.length) return Receipts.savePasted(r.images);
+    // 読めない（または画像が無い）ときは、貼り付け欄で受け取る
+    const body = h('div', { class: 'stack', id: 'rc-paste-sheet' },
+      h('p', { class: 'note' + (r.error ? ' warn-note' : ''), text: r.error ? Clip.helpText('画像') : 'クリップボードに画像がありません。領収書の画像（スクリーンショットなど）をコピーしてから、下の欄に貼り付けてください。' }),
+      Clip.zone('rc-paste-zone', d => { if (!d.images.length) { toast('画像がありませんでした。画像をコピーしてから貼り付けてください', 'warn'); return; } s.close(); Receipts.savePasted(d.images); }));
+    const s = Sheet.open({ title: 'コピーした画像を貼り付け', body, footer: h('div', { class: 'btn-row' }, btn('写真・PDFから選ぶ', { id: 'rc-paste-file', onclick: () => { s.close(); Receipts.capture(false); } })) });
+  },
   async view(rc) {
     const url = await Store.imageUrl(rc);
     const body = h('div', { class: 'viewer' });
@@ -658,6 +680,7 @@ function openAddMenu() {
   const s = Sheet.open({ title: '追加', body: h('div', { class: 'add-menu' },
     h('button', { type: 'button', class: 'add-item primary', id: 'add-camera', onclick: () => { s.close(); Receipts.capture(true); } }, icon('camera', 28), h('span', {}, h('b', { text: '領収書を撮影' }), h('small', { text: '画像を保存。AIで自動入力、または手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-file', onclick: () => { s.close(); Receipts.capture(false); } }, icon('image', 28), h('span', {}, h('b', { text: '写真・PDFから追加' }), h('small', { text: '複数選択できます' }))),
+    h('button', { type: 'button', class: 'add-item', id: 'add-paste', onclick: () => { s.close(); Receipts.paste(); } }, icon('copy', 28), h('span', {}, h('b', { text: 'コピーした画像を貼り付け' }), h('small', { text: 'スクリーンショット・Web の領収書など（Mac は ' + Clip.keyHint() + ' でも可）' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-exp', onclick: () => { s.close(); openTxForm('exp'); } }, icon('exp', 28), h('span', {}, h('b', { text: '支出を手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-inc', onclick: () => { s.close(); openTxForm('inc'); } }, icon('inc', 28), h('span', {}, h('b', { text: '収入を登録' })))) });
 }

@@ -1,7 +1,7 @@
 # 開発ガイド: MY FINANCE（旧称: アスリート収支ノート / リポジトリ名 keihi-app）
 
 > 新しいセッション（別アカウント・別のAIを含む）は、まずこのファイル → **HANDOFF.md**（現状・未完了・不具合・次の作業）→ MASTER_BRIEF.md（**L節＝確定仕様の総覧**、K節）→ TODO.md → CHANGELOG.md（過去の不具合。元に戻さない）→ DATA_SCHEMA.md の順に読むこと。
-> **本番は `main`（v2.10.2、2026-12-08 公開）。開発ブランチは `feature/update-management`**。公開後は HANDOFF.md 0章を更新する。公開前の v2.2.0 は `release/v2.2.0`
+> **本番は `main`（v2.11.0、2026-12-08 公開）。開発ブランチは `feature/update-management`**。公開後は HANDOFF.md 0章を更新する。公開前の v2.2.0 は `release/v2.2.0`
 
 ## アプリの目的
 
@@ -81,7 +81,7 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト（v2.8.0、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体57件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ カード明細の自動照合13（`card2-e2e`、v2.8.0）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 6×2（`touch-e2e`、WebKit と Chromium）** ＋ 既存データの移行3（`migrate-e2e`、本物の v2.2.0 からの更新）＋ 読み取り方針・簡単登録6（`quick-e2e`）＋ ChatGPT 一括読み取り 9×2（`gptrun-e2e`、Chromium と WebKit）＋ **一覧の一括操作 11×2（`bulk-e2e`、v2.9.0、Chromium と WebKit）** ＋ **実際の使い方に近い大きな流れ8（`scenario-e2e`、v2.10.0：遠征3つ・3通貨・カード2枚・領収書55枚・明細124行・オフライン・再開・再取り込み）** ＋ **ChatGPT の回答の自動判別5（`route-e2e`、v2.10.2：領収書 K…／明細 S… の混在・両方の画面から取り込み・重複防止）**。中継サーバーは `npm run test:worker`（16件）
+- テスト（v2.8.0、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体58件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ カード明細の自動照合13（`card2-e2e`、v2.8.0）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 6×2（`touch-e2e`、WebKit と Chromium）** ＋ 既存データの移行3（`migrate-e2e`、本物の v2.2.0 からの更新）＋ 読み取り方針・簡単登録6（`quick-e2e`）＋ ChatGPT 一括読み取り 9×2（`gptrun-e2e`、Chromium と WebKit）＋ **一覧の一括操作 11×2（`bulk-e2e`、v2.9.0、Chromium と WebKit）** ＋ **実際の使い方に近い大きな流れ8（`scenario-e2e`、v2.10.0：遠征3つ・3通貨・カード2枚・領収書55枚・明細124行・オフライン・再開・再取り込み）** ＋ **回答待ちの管理・貼り付け・PDF 8×2×2（`paste-e2e`、v2.11.0：iPhone と Mac の画面、Chromium と WebKit）** ＋ **ChatGPT の回答の自動判別5（`route-e2e`、v2.10.2：領収書 K…／明細 S… の混在・両方の画面から取り込み・重複防止）**。中継サーバーは `npm run test:worker`（16件）
   - `ai-e2e.js` は `worker/node_modules`（`@anthropic-ai/sdk`）が必要: 初回は `npm run test:worker` か `cd worker && npm install`
   - 並行してテストする場合はポートを変える: `E2E_PORT=8866 AI_E2E_PORT=8868 UX_E2E_PORT=8870 PERF_E2E_PORT=8880 SYNC_E2E_PORT=8883 SYNC_E2E_SB_PORT=8884 npm test`
   - `npm test` は最初に失敗したテストファイルで止まる（後のファイルは実行されない）点に注意
@@ -107,7 +107,7 @@
 ## 開発ルール
 
 - 作業前に `git status` と `git log` で状態を確認
-- 変更後は必ず `npm test`（全17ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
+- 変更後は必ず `npm test`（全18ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
 - コミット前に `node --check js/*.js` で構文確認（1行の文の途中に `//` コメントを入れると以降が無効になり、アプリが起動しなくなった事例あり）
 - 新機能・修正には対応するテストを追加
 - **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、「新しいバージョンがあります」バナーを表示（本人のタップで切替、次回起動時は自動）。**手動でキャッシュ名を上げる必要はない**
@@ -179,7 +179,9 @@ keihi-app/
 │  ├─ todo.js   ホームの「やること」（HomeTodo）
 │  ├─ bulk.js   一覧の複数選択と一括操作（BulkOps＝計算・Bulk＝画面。Bulk.bar／Bulk.openActions。新しい一覧にも使う）
 │  ├─ ai.js / ai-prompt.js  AI読み取り
-├─ vendor/               同梱ライブラリ・OCR言語データ
+│  ├─ gptq.js   ChatGPT回答待ちの管理（GptQueue：領収書のバッチ＋明細の依頼 kh_card_ai_req、一覧・破棄・再送、やることの項目）
+│  ├─ clip.js   クリップボードからの貼り付け（Clip：⌘V・「貼り付け」ボタン・貼り付け欄、読めない環境の案内）
+├─ vendor/               同梱ライブラリ・OCR言語データ（`vendor/pdf-cmaps/`＝PDF.js の日本語 cMap。PDF を開くときは必ず cMapUrl を指定）
 ├─ icons/                アプリアイコン（PNG・SVG）
 ├─ docs/INTEGRATION_SPEC.md  個人HP等との将来連携の仕様
 ├─ worker/               AI読み取り用の中継サーバー（Cloudflare Workers。公開対象外）
@@ -205,4 +207,4 @@ keihi-app/
 - 合成画像には日付を埋め込む／重複確認ダイアログに応答が必要
 
 ---
-**最終更新**: 2026年12月8日（v2.10.2：ChatGPT の回答で領収書とカード利用明細を自動判別。v2.10.1：一括操作の残りの一覧を統一。v2.10.0：品質改善・実用性の総点検）
+**最終更新**: 2026年12月8日（v2.11.0：ChatGPT回答待ちの管理・貼り付けでの取り込み・PDF の日本語。v2.10.2：ChatGPT の回答で領収書とカード利用明細を自動判別。v2.10.1：一括操作の残りの一覧を統一。v2.10.0：品質改善・実用性の総点検）

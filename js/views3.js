@@ -3,7 +3,7 @@
 'use strict';
 
 /* ================= カード請求額 ================= */
-const CardUI = { draft: new Map(), imp: null, tab: null };
+const CardUI = { draft: new Map(), imp: null, tab: null, tray: [] };
 const cardMethods = () => { const names = new Set(Fin.cards(Store.st.settings).map(c => c.name)); const m = (Store.st.settings.methods || []).filter(x => /カード|クレジット/i.test(x) || names.has(x)); return m.length ? m : ['クレジットカード']; };
 /* 取り込み途中の明細（行・選択）を端末に保存し、ChatGPT から戻ったときや再起動後も続きから照合できるようにする */
 const CARD_SESSION_KEY = 'kh_card_session', CARD_AI_KEY = 'kh_card_ai_req';
@@ -225,23 +225,32 @@ App.views.card = root => {
       h('p', { class: 'note', text: (st ? 'ほかの取引に当たる明細の行は「対象外」として扱い、新規登録しません。' : '下からカード明細を取り込んでください。') + '円の確定請求額はカード明細の金額だけを使い、AI の推測では確定しません。' +
         (focus.filter(t => Fin.jpyStatus(t) === 'missing').length ? '（円換算未確定 ' + focus.filter(t => Fin.jpyStatus(t) === 'missing').length + '件を含む）' : '') }),
       btn('すべての取引と照合する', { cls: 'sm', id: 'ci-focus-clear', onclick: () => { CardUI.focus = null; runMatch(); refresh(); } })) : null;
+    const pickCsv = async () => {
+      const files = await pickFile('.csv,.tsv,.txt,.xlsx,.xls'); if (!files.length) return;
+      let wb; try { wb = await IO.readFile(files[0]); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); return; }
+      CardUI.imp = Object.assign({ wb, file: files[0].name, src: 'file', sheet: wb.SheetNames[0], sel: new Map() }, meta());
+      loadSheet(); CardSession.save(CardUI.imp); refresh();
+    };
+    CardUI.meta = meta;
+    const method = (n, title, sub, icn, id, onclick, primary) => h('button', { type: 'button', class: 'ci-src-item' + (primary ? ' primary' : ''), id, onclick },
+      h('span', { class: 'ci-src-n', text: String(n) }), icon(icn, 22), h('span', { class: 'ci-src-body' }, h('b', { text: title }), h('small', { text: sub })));
+    const srcBox = st ? null : h('div', { class: 'stack', id: 'ci-src' },
+      h('div', { class: 'ci-src-list' },
+        method(1, 'コピーした明細を貼り付け（画像・テキスト）', 'カード会社のサイト・アプリでコピーしたスクリーンショットや明細の文字。Mac は ' + Clip.keyHint() + ' でも貼り付けられます', 'copy', 'ci-paste', () => pasteToTray(), true),
+        method(2, '写真・スクリーンショットを選択', '複数選べます。あとから追加・削除できます', 'image', 'ci-photo', async () => { const f = await pickFile('image/*', true); if (f.length) trayAdd({ images: f, text: '' }); }),
+        method(3, 'PDFを選択', '文字のデータがあればそのまま読み取ります（画像にしない）。元のPDFをそのまま ChatGPT に共有することもできます', 'doc', 'ci-pdf', async () => { const f = await pickFile('application/pdf,.pdf', true); if (f.length) trayAdd({ images: [], text: '', pdfs: f }); }),
+        method(4, 'CSV・Excelを選択', 'この端末の中で直接読み込みます（外部に送りません）', 'up', 'ci-pick', pickCsv),
+        method(5, 'ChatGPTの回答を取り込む', '回答をコピーして押してください（領収書の回答なら領収書として取り込みます）', 'spark', 'ci-json', () => openStatementAnswer(meta()))),
+      Clip.zone('ci-paste-zone', d => trayAdd(d)),
+      drawTray());
     impBox.append(section('カード明細の取り込みと照合', null, focusNote,
-      h('p', { class: 'note', text: 'CSV・Excel はこの端末の中で直接読み込みます（外部に送りません）。PDF・スクリーンショットは ChatGPT で読み取り、回答をそのまま取り込みます。取り込んだ明細は登録済みの支出・領収書と自動で照合し、外貨の支出には実際の円の請求額（手数料込み）を反映します。同じ支出を二重に登録することはありません。' }),
+      h('p', { class: 'note', text: '取り込んだ明細は登録済みの支出・領収書と自動で照合し、外貨の支出には実際の円の請求額（手数料込み）を反映します。反映する前に、利用日・店名・金額を一覧で確認できます。同じ利用を二重に登録することはありません。明細の下4桁が登録したカードと一致すれば、そのカードの明細として扱います。' }),
       cardPick ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'どのカードの明細ですか' }), cardPick) : null,
       h('div', { class: 'field' }, h('span', { class: 'field-label', text: cardPick ? '支払い方法（新規登録するときの区分）' : 'どのカードの明細ですか' }), methodPick),
-      h('div', { class: 'btn-row' },
-        btn('CSV・Excel を選ぶ', { icon: 'up', cls: 'primary', id: 'ci-pick', onclick: async () => {
-          const files = await pickFile('.csv,.tsv,.txt,.xlsx,.xls'); if (!files.length) return;
-          let wb; try { wb = await IO.readFile(files[0]); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); return; }
-          CardUI.imp = Object.assign({ wb, file: files[0].name, src: 'file', sheet: wb.SheetNames[0], sel: new Map() }, meta());
-          loadSheet(); CardSession.save(CardUI.imp); refresh();
-        } }),
-        btn('PDF・スクリーンショット（ChatGPTで読み取る）', { icon: 'spark', id: 'ci-ai', onclick: async () => {
-          const files = await pickFile('application/pdf,image/*', true); if (!files.length) return;
-          openStatementAi(files, meta());
-        } }),
+      srcBox,
+      st ? h('div', { class: 'btn-row' },
         btn('ChatGPTの回答を取り込む', { cls: 'sm', id: 'ci-json', onclick: () => openStatementAnswer(meta()) }),
-        st ? btn('やめる', { cls: 'sm', onclick: () => { CardUI.imp = null; CardSession.clear(); refresh(); } }) : null),
+        btn('やめる', { cls: 'sm', onclick: () => { CardUI.imp = null; CardSession.clear(); refresh(); } })) : null,
       st ? h('p', { class: 'note', text: '取り込み中: ' + st.file + (st.card && cardById(st.card) ? '（' + cardById(st.card).name + '）' : '') }) : null));
     if (!st) return;
     if (st.wb) {
@@ -413,45 +422,136 @@ App.views.card = root => {
   }
 
   /* ---- ChatGPT でカード明細（PDF・スクリーンショット）を読み取る ---- */
-  async function statementImages(files) {
-    const out = [];
-    for (const f of files) {
-      if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
-        await loadLib('pdf'); pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
-        const doc = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
-        for (let p = 1; p <= Math.min(doc.numPages, 12); p++) {
-          const page = await doc.getPage(p), vp = page.getViewport({ scale: 2 });
-          const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
-          await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-          out.push(new File([await new Promise(res => c.toBlob(res, 'image/jpeg', 0.9))], 'statement_p' + p + '.jpg', { type: 'image/jpeg' }));
-        }
-      } else out.push(f); // スクリーンショットはそのまま（読み取り精度を優先して縮小しない）
-    }
-    return out;
+  /* ---- 取り込む明細（画像・テキスト・PDF）の一時置き場（この画面を開いている間だけ。端末には保存しない） ---- */
+  function drawTray() {
+    const el = h('div', { class: 'ci-tray', id: 'ci-tray' });
+    const tray = CardUI.tray;
+    if (CardUI.trayEl && CardUI.trayEl.isConnected) CardUI.trayEl.replaceWith(el); CardUI.trayEl = el;
+    if (!tray.length) return el;
+    const nImg = tray.filter(x => x.kind === 'image').length, nTxt = tray.filter(x => x.kind === 'text').length, nPdf = tray.filter(x => x.kind === 'pdf').length;
+    el.append(h('p', { class: 'ci-tray-head', text: '読み取る明細: ' + [nImg ? '画像 ' + nImg + '枚' : '', nTxt ? 'テキスト ' + nTxt + '件' : '', nPdf ? 'PDF ' + nPdf + '件' : ''].filter(Boolean).join('・') }));
+    el.append(h('div', { class: 'ci-tray-list' }, tray.map((x, i) => h('div', { class: 'ci-tray-item ' + x.kind, id: 'ci-tray-' + i },
+      x.kind === 'image' ? h('img', { src: x.url, alt: x.name }) : h('div', { class: 'ci-tray-text' }, h('b', { text: x.kind === 'pdf' ? 'PDF ' + x.pages + 'ページ' : 'テキスト' }),
+        h('small', { text: x.kind === 'pdf' ? (x.text ? '文字のデータあり（' + x.text.length + '文字）' : '文字のデータなし → 画像にして送ります') + (x.inkOk === false ? '・画像では文字が欠けるため元のPDFの共有をおすすめします' : '') : x.text.split('\n').length + '行' }),
+        h('span', { class: 'ci-tray-snip', text: (x.kind === 'pdf' ? x.name + '\n' : '') + (x.text || '').slice(0, 120) })),
+      h('button', { type: 'button', class: 'ci-tray-del', id: 'ci-tray-del-' + i, 'aria-label': '削除', text: '×', onclick: () => { const r = CardUI.tray.splice(i, 1)[0]; if (r && r.url) URL.revokeObjectURL(r.url); drawTray(); } })))));
+    const local = trayLocalLines();
+    el.append(h('div', { class: 'btn-row' },
+      btn('ChatGPTで読み取る', { cls: 'primary', id: 'ci-tray-send', icon: 'spark', onclick: () => openStatementAi(CardUI.tray.slice(), CardUI.meta()) }),
+      local.length ? btn('この端末で読み取る（' + local.length + '件・確認してから反映）', { cls: 'sm', id: 'ci-tray-local', onclick: () => {
+        const p = Fin.parseAiStatement({ lines: local, card_last4: Fin.textLast4(trayText()) });
+        if (!p.ok || !p.lines.length) { toast('明細の行を読み取れませんでした。ChatGPT で読み取ってください', 'warn'); return; }
+        const m = CardUI.meta(), all = Fin.cards(Store.st.settings), l4 = (p.lines.find(l => l.card4) || {}).card4, c = l4 && all.find(x => x.last4 === l4);
+        const meta = Object.assign({}, m, c ? { card: c.id } : {}, c && cardMethods().includes(c.name) ? { method: c.name } : {});
+        clearTray();
+        startSession(p.lines, Object.assign({ file: 'コピーした明細（この端末で読み取り） ' + p.lines.length + '件', src: 'text' }, meta));
+        toast(p.lines.length + '件の明細を読み取りました。内容を確認してから反映してください', 'ok');
+      } }) : null,
+      btn('追加で貼り付け', { cls: 'sm', id: 'ci-tray-paste', onclick: () => pasteToTray() }),
+      btn('写真を追加', { cls: 'sm', id: 'ci-tray-photo', onclick: async () => { const f = await pickFile('image/*', true); if (f.length) trayAdd({ images: f, text: '' }); } }),
+      btn('すべて削除', { cls: 'sm', id: 'ci-tray-clear', onclick: () => { clearTray(); drawTray(); } })));
+    return el;
   }
-  function aiReqs() { try { return JSON.parse(localStorage.getItem(CARD_AI_KEY) || '[]'); } catch (e) { return []; } }
-  // 回答待ちの依頼は件数に関係なく残し、取り込み済みだけ直近20件に整理する（回答待ちの依頼を消さない）
-  function saveAiReqs(list) { const done = list.filter(r => r.imported).slice(-20); localStorage.setItem(CARD_AI_KEY, JSON.stringify(list.filter(r => !r.imported || done.includes(r)))); }
-  async function openStatementAi(files, m) {
-    toast('明細の画像を準備しています…');
-    let imgs; try { imgs = await statementImages(files); } catch (e) { toast('明細を読み込めませんでした（' + e.message + '）', 'err'); return; }
-    if (!imgs.length) return;
+  function clearTray() { for (const x of CardUI.tray) if (x.url) URL.revokeObjectURL(x.url); CardUI.tray = []; }
+  const trayText = () => CardUI.tray.filter(x => x.text).map(x => x.text).join('\n');
+  // この端末での読み取り（テキストがあるときだけ。読めた行は反映前に一覧で確認する）
+  function trayLocalLines() { const t = CardUI.tray.filter(x => x.kind !== 'image' && x.text); return t.length && t.length === CardUI.tray.filter(x => x.kind !== 'image').length ? Fin.parseTextStatement(trayText()) : []; }
+  async function trayAdd(d) {
+    if (!d) return;
+    // ChatGPT の回答（JSON）が貼り付けられたら、明細・領収書の回答として取り込む
+    if (d.text && !d.images.length && AiPrompt.classifyAnswer(d.text).type !== 'unknown') { const e = importStatementText(d.text, CardUI.meta ? CardUI.meta() : null); if (e) toast(e, 'err'); return; }
+    let n = 0;
+    for (const f of d.images || []) { CardUI.tray.push({ kind: 'image', file: f, name: f.name, url: URL.createObjectURL(f) }); n++; }
+    if (d.text && d.text.length >= 8) { CardUI.tray.push({ kind: 'text', text: d.text.slice(0, 60000), name: 'テキスト' }); n++; }
+    for (const f of d.pdfs || []) {
+      toast('PDF を読み込んでいます…');
+      try { CardUI.tray.push(Object.assign({ kind: 'pdf', file: f, name: f.name }, await readPdf(f))); n++; }
+      catch (e) { toast('PDF を読み込めませんでした（' + e.message + '）', 'err'); }
+    }
+    if (!n) { toast('貼り付けられる画像・テキストがありませんでした', 'warn'); return; }
+    toast(n + '件を追加しました。まとめて読み取れます', 'ok');
+    drawTray();
+    const el = $('#ci-tray'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  }
+  async function pasteToTray() {
+    const r = await Clip.read();
+    if (r.images.length || r.text) return trayAdd(r);
+    // 読めない環境: 貼り付け欄・写真の選択を案内する
+    const z = $('#ci-paste-zone');
+    toast(r.error ? Clip.helpText('明細') : 'クリップボードが空です。明細の画像や文字をコピーしてから押してください', r.error ? 'warn' : 'warn');
+    if (z) { z.classList.add('hint'); z.focus(); }
+  }
+  /* PDF: 文字のデータがあれば抜き出す（日本語の文字の対応表 cMap を使う）。無ければページを画像にする。
+     画像にした場合は、文字のあるはずの場所に何も描かれていないページ（日本語の文字が欠ける）を見つける */
+  const CMAP = { cMapUrl: 'vendor/pdf-cmaps/', cMapPacked: true };
+  async function pdfDoc(f) { await loadLib('pdf'); pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; return pdfjsLib.getDocument(Object.assign({ data: await f.arrayBuffer() }, CMAP)).promise; }
+  async function readPdf(f) {
+    const doc = await pdfDoc(f), pages = Math.min(doc.numPages, 12), out = [];
+    for (let p = 1; p <= pages; p++) {
+      const tc = await (await doc.getPage(p)).getTextContent();
+      out.push(Fin.pdfTextLines(tc.items.map(it => ({ str: it.str, x: it.transform[4], y: it.transform[5], w: it.width, h: it.height }))).join('\n'));
+    }
+    const text = out.join('\n').trim();
+    return { pages, text: text.replace(/\s/g, '').length >= 30 ? text : '' };
+  }
+  async function pdfImages(f) {
+    const doc = await pdfDoc(f), imgs = []; let blank = 0, checked = 0;
+    for (let p = 1; p <= Math.min(doc.numPages, 12); p++) {
+      const page = await doc.getPage(p), vp = page.getViewport({ scale: 2 });
+      const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      // 文字の欠落の確認: 文字のある位置（最大40か所）に、白以外の点があるか
+      const items = (await page.getTextContent()).items.filter(it => it.str && it.str.trim()).slice(0, 40);
+      for (const it of items) {
+        const [x, y] = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
+        const w = Math.max(4, Math.min(200, it.width * 2)), hh = Math.max(6, Math.min(60, (it.height || 10) * 2));
+        const d = ctx.getImageData(Math.max(0, Math.floor(x)), Math.max(0, Math.floor(y - hh)), Math.max(1, Math.floor(w)), Math.max(1, Math.floor(hh))).data;
+        let ink = 0; for (let k = 0; k < d.length; k += 4) if (d[k] < 160 || d[k + 1] < 160 || d[k + 2] < 160) { ink++; if (ink > 3) break; }
+        checked++; if (ink <= 3) blank++;
+      }
+      imgs.push(new File([await new Promise(res => c.toBlob(res, 'image/jpeg', 0.92))], 'statement_p' + p + '.jpg', { type: 'image/jpeg' }));
+    }
+    return { imgs, inkOk: !checked || blank / checked < 0.3 };
+  }
+  // 明細の読み取り依頼の記録は GptQueue（js/gptq.js）が管理する（ホームの「ChatGPT回答待ち」と共通）
+  async function openStatementAi(items, m) {
+    if (!items.length) { toast('読み取る明細がありません', 'warn'); return; }
+    toast('明細を準備しています…');
+    const imgs = items.filter(x => x.kind === 'image').map(x => x.file), texts = items.filter(x => x.kind === 'text').map(x => x.text), pdfs = items.filter(x => x.kind === 'pdf');
+    let inkBad = false;
+    for (const x of pdfs) {
+      if (x.text) { texts.push('【' + x.name + '】\n' + x.text); continue; }
+      try { const r = await pdfImages(x.file); imgs.push(...r.imgs); x.inkOk = r.inkOk; if (!r.inkOk) inkBad = true; } catch (e) { toast('PDF を画像にできませんでした（' + e.message + '）', 'err'); }
+    }
     const id = 'S' + today().replace(/-/g, '').slice(2) + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
     const c = cardById(m.card);
-    const prompt = AiPrompt.statementPrompt({ batchId: id, card: c ? Fin.cardLabel(c) : m.method, pages: imgs.length });
-    saveAiReqs(aiReqs().concat([{ id, at: nowIso(), method: m.method, card: m.card, pages: imgs.length, file: files.map(f => f.name).join(', ') }]));
-    const copy = () => navigator.clipboard ? navigator.clipboard.writeText(prompt).catch(() => {}) : null;
-    const canShare = typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files: imgs }); } catch (e) { return false; } })();
+    const text = texts.join('\n\n');
+    const prompt = AiPrompt.statementPrompt({ batchId: id, card: c ? Fin.cardLabel(c) : m.method, pages: imgs.length, text });
+    const pdfPrompt = AiPrompt.statementPrompt({ batchId: id, card: c ? Fin.cardLabel(c) : m.method, pdf: pdfs.length });
+    GptQueue.addReq({ id, at: nowIso(), method: m.method, card: m.card, pages: imgs.length || pdfs.length, text: !!text || undefined, src: pdfs.length ? 'pdf' : text ? 'text' : 'image',
+      file: items.map(x => x.kind === 'text' ? 'コピーしたテキスト（' + x.text.split('\n').length + '行）' : x.name).join(', ') });
+    const copy = t => navigator.clipboard ? navigator.clipboard.writeText(t || prompt).catch(() => {}) : null;
+    const can = files => typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files }); } catch (e) { return false; } })();
+    const canShare = imgs.length && can(imgs), pdfFiles = pdfs.map(x => x.file), canPdf = pdfFiles.length && can(pdfFiles);
+    const what = [imgs.length ? '画像 ' + imgs.length + '枚' : '', text ? '明細のテキスト' : '', pdfs.length && !text && !imgs.length ? 'PDF' : ''].filter(Boolean).join('と');
     const body = h('div', { class: 'stack', id: 'ci-ai-send' },
-      h('p', { text: '明細 ' + imgs.length + '枚を ChatGPT で読み取ります（依頼ID ' + id + '）。画像は、あなたの操作で ChatGPT にだけ送られます。' }),
-      h('ol', { class: 'steps' }, h('li', { text: '「ChatGPTに送る」（または写真に保存して ChatGPT で添付）。指示文は自動でコピーされます' }), h('li', { text: 'ChatGPT の入力欄に貼り付けて送信 → 回答の「コピー」を押してこのアプリに戻る' }), h('li', { text: '「コピーした回答を取り込む」→ 自動で照合します' })),
+      h('p', { text: '明細（' + what + '）を ChatGPT で読み取ります（依頼ID ' + id + '）。あなたの操作で ChatGPT にだけ送られます。' }),
+      inkBad ? h('p', { class: 'note warn-note', id: 'ci-ai-ink', text: 'PDF を画像にすると文字が欠けるページがあります。「元のPDFをそのまま共有」を使ってください。' }) : null,
+      h('ol', { class: 'steps' }, h('li', { text: imgs.length ? '「ChatGPTに送る」（または写真に保存して ChatGPT で添付）。指示文は自動でコピーされます' : '「指示文をコピーしてChatGPTを開く」→ ChatGPT の入力欄に貼り付けて送信（明細のテキストは指示文に入っています）' }), h('li', { text: 'ChatGPT の回答の「コピー」を押してこのアプリに戻る' }), h('li', { text: '「コピーした回答を取り込む」→ 内容を確認して反映（自動で照合します）' })),
       canShare ? btn('ChatGPTに送る（' + imgs.length + '枚）', { cls: 'primary big', id: 'ci-ai-share', icon: 'spark', onclick: async () => { copy(); try { await navigator.share({ files: imgs, text: prompt }); toast('回答をコピーしたら、このアプリに戻って取り込んでください', 'ok'); } catch (e) { /* キャンセル */ } } }) : null,
+      !imgs.length && text ? btn('指示文（明細のテキスト入り）をコピーしてChatGPTを開く', { cls: 'primary big', id: 'ci-ai-text', icon: 'spark', onclick: () => { copy(); window.open('https://chatgpt.com/', '_blank', 'noopener'); toast('ChatGPT の入力欄に貼り付けて送信してください', 'ok'); } }) : null,
+      pdfs.length ? h('div', { class: 'stack', id: 'ci-ai-pdf' },
+        h('p', { class: 'note', text: '元のPDFをそのまま ChatGPT に添付する方法もあります（文字が欠けず、もっとも確実です）。' }),
+        canPdf ? btn('元のPDFをそのまま共有（' + pdfFiles.length + '件）', { cls: inkBad ? 'primary' : 'sm', id: 'ci-ai-share-pdf', onclick: async () => { copy(pdfPrompt); try { await navigator.share({ files: pdfFiles, text: pdfPrompt }); toast('回答をコピーしたら、このアプリに戻って取り込んでください', 'ok'); } catch (e) { /* キャンセル */ } } })
+          : btn('PDF用の指示文をコピーしてChatGPTを開く（PDFは ChatGPT で添付）', { cls: 'sm', id: 'ci-ai-pdf-open', onclick: () => { copy(pdfPrompt); window.open('https://chatgpt.com/', '_blank', 'noopener'); } })) : null,
       h('div', { class: 'btn-row' },
-        canShare ? btn('写真に保存', { cls: 'sm', id: 'ci-ai-save', onclick: async () => { try { await navigator.share({ files: imgs }); } catch (e) { /* キャンセル */ } } }) : btn('画像を保存', { cls: 'sm', id: 'ci-ai-download', onclick: () => imgs.forEach((f, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(f), download: id + '_' + f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)) }),
-        btn('指示文をコピーしてChatGPTを開く', { cls: 'sm', id: 'ci-ai-open', onclick: () => { copy(); window.open('https://chatgpt.com/', '_blank', 'noopener'); } })),
+        imgs.length ? (canShare ? btn('写真に保存', { cls: 'sm', id: 'ci-ai-save', onclick: async () => { try { await navigator.share({ files: imgs }); } catch (e) { /* キャンセル */ } } }) : btn('画像を保存', { cls: 'sm', id: 'ci-ai-download', onclick: () => imgs.forEach((f, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(f), download: id + '_' + f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)) })) : null,
+        imgs.length || !text ? btn('指示文をコピーしてChatGPTを開く', { cls: 'sm', id: 'ci-ai-open', onclick: () => { copy(); window.open('https://chatgpt.com/', '_blank', 'noopener'); } }) : null),
       h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'ci-ai-prompt', text: prompt })));
     const footer = h('div', { class: 'btn-row' }, btn('コピーした回答を取り込む', { cls: 'primary', id: 'ci-ai-goto', onclick: () => { s.close(); openStatementAnswer(m); } }));
     const s = Sheet.open({ title: 'カード明細を ChatGPT で読み取る', body, footer });
+    clearTray(); drawTray();
   }
   /* カード利用明細の回答（JSON）を取り込む。成功なら null、失敗なら理由を返す。
      領収書の回答（kind: receipts・バッチ K…）が貼り付けられたら、領収書の取り込みへ回す（どちらの画面から貼り付けても正しく処理する） */
@@ -466,12 +566,12 @@ App.views.card = root => {
     const obj = kind.obj || AiPrompt.extractAny(text);
     if (!obj) return '回答から明細（JSON）を読み取れませんでした。ChatGPT の回答全体をコピーしてください。';
     // 依頼の記録はバッチ番号で探す（回答待ちの依頼がいくつあっても、番号が一致するものだけを使う）
-    const reqs = aiReqs(), req = obj.batch ? reqs.find(r => r.id === obj.batch) : null;
+    const req = obj.batch ? GptQueue.reqs().find(r => r.id === obj.batch) : null;
     const p = Fin.parseAiStatement(obj);
     if (!p.ok) return p.error;
     if (onOk) onOk();
     m = m || { method: CardUI.method || cardMethods()[0], card: CardUI.card || '' };
-    if (req) saveAiReqs(reqs.map(r => r.id === req.id ? Object.assign({}, r, { imported: r.imported || nowIso() }) : r));
+    if (req) GptQueue.markImported(req.id);
     if (req && req.imported) setTimeout(() => toast('この明細（' + req.id + '）は前にも取り込みました。反映済みの行は二重に反映しません', 'warn'), 1600);
     const meta = Object.assign({}, m, req ? { method: req.method || m.method, card: req.card || m.card } : {});
     // カードを選んでいなくても、明細の下4桁が登録したカードと一致すればそのカードの明細として扱う
@@ -526,6 +626,8 @@ App.views.card = root => {
   }
 
   root.append(overBox, cardsBox, impBox, billedBox, histBox);
+  // ⌘V（Mac）・貼り付けで、画像・テキストを読み取る明細に追加する（取り込み中は回答の JSON だけ受け付ける）
+  Clip.on('card', d => { if (CardUI.imp && !(d.text && AiPrompt.classifyAnswer(d.text).type !== 'unknown')) return false; trayAdd(d); return true; });
   // 領収書の取り込み画面に貼り付けられたカード利用明細の回答を、ここで取り込む
   if (CardUI.pendingAnswer) { const t = CardUI.pendingAnswer; CardUI.pendingAnswer = null; setTimeout(() => { const e = importStatementText(t, null); if (e) toast(e, 'err'); }, 0); }
   return refresh;

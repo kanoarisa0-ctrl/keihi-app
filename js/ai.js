@@ -387,7 +387,8 @@ const AI = (() => {
       catch (e) { toast('画像を準備できませんでした（' + e.message + '）', 'err'); return; }
     }
     const prompt = AiPrompt.chatgptPrompt(Object.assign({ batchId, labels }, ctx()));
-    const list = batches(); list.push({ id: batchId, created: nowIso(), items: ids.map((id, i) => ({ label: labels[i], rcId: id })), imported: false }); saveBatches(list);
+    const fill = ids.filter(id => { const rc = Store.st.rc.get(id); return rc && rc.txId; });
+    const list = batches(); list.push({ id: batchId, created: nowIso(), items: ids.map((id, i) => ({ label: labels[i], rcId: id })), fill: fill.length ? fill : undefined, imported: false }); saveBatches(list);
     redrawBanner();
     openSendSheet({ batchId, files, prompt, count: ids.length, more: 0 });
   }
@@ -456,13 +457,66 @@ const AI = (() => {
   function endRun() {
     const run = getRun(); if (!run) return;
     discardUnsent(run);
-    saveRun(null); runFiles.clear(); redrawBanner();
+    saveRun(null); runFiles.clear(); waitingBatches(); redrawBanner();
   }
   function markSent(batchIds, how) {
     const ids = new Set([].concat(batchIds));
     let changed = false;
     saveBatches(batches().map(b => { if (ids.has(b.id) && !b.sent) { changed = true; return Object.assign(b, { sent: nowIso(), via: how || 'share' }); } return b; }));
     if (changed) redrawBanner();
+  }
+
+  /* ---- 回答待ちのバッチの管理（v2.11.0）----
+     バッチの状態は「バッチの印（取り込み済み・破棄）」だけでなく、毎回、元の領収書の実データから判定する。
+     別の端末（同期）・手入力・別のバッチで読み取りや登録が済んだ領収書は、回答待ちに数えない。
+     回答待ちの領収書が1枚も無くなったバッチは自動で片付ける（バッチの印だけ。領収書・取引には触れない） */
+  function itemState(b, x) {
+    const rc = Store.st.rc.get(x.rcId);
+    if (!rc || rc.del) return 'gone';
+    if ((b.doneLabels || []).includes(x.label)) return 'read';
+    if (rc.ai && rc.ai.at && rc.ai.at >= (b.created || '')) return 'read';
+    const fill = (b.fill || []).includes(x.rcId), tx = rc.txId && Store.st.tx.get(rc.txId);
+    if (fill) { if (!tx || tx.del) return 'gone'; if (rc.ai && rc.ai.filled) return 'registered'; return 'waiting'; }
+    if (rc.txId) return 'registered';
+    if (rc.keep) return 'kept';
+    return 'waiting';
+  }
+  const ITEM_LABEL = { waiting: '回答待ち', read: '読み取り済み', registered: '登録済み', gone: '削除済み', kept: '保管のみ' };
+  function batchInfo(b) {
+    const items = b.items.map(x => Object.assign({}, x, { state: itemState(b, x) }));
+    return Object.assign({}, b, { kind: 'receipt', items, live: items.filter(x => x.state === 'waiting') });
+  }
+  /* 回答待ちのバッチ（領収書）。一括読み取りでまだ送っていない回は「送信待ち」なので含めない */
+  function waitingBatches() {
+    const run = getRun(), list = batches(), out = [], resolved = [];
+    for (const b of list) {
+      if (b.imported || b.discarded) continue;
+      if (b.run && run && b.run === run.id && !b.sent) continue;
+      const bi = batchInfo(b);
+      if (!bi.live.length) resolved.push(b.id); else out.push(bi);
+    }
+    if (resolved.length) { const ids = new Set(resolved); saveBatches(list.map(b => ids.has(b.id) ? Object.assign(b, { discarded: nowIso(), resolved: true }) : b)); }
+    return out;
+  }
+  /* 破棄: バッチの印だけを変える。元の領収書の画像・登録済みの取引は削除しない（未処理の領収書は「未処理」に残る） */
+  function discardBatches(ids) {
+    const set = new Set(ids); let n = 0;
+    saveBatches(batches().map(b => { if (set.has(b.id) && !b.imported && !b.discarded) { n++; runFiles.delete(b.id); return Object.assign(b, { discarded: nowIso(), by: 'user' }); } return b; }));
+    redrawBanner();
+    return n;
+  }
+  /* 再送: 回答待ちの領収書だけで新しい依頼を作り直す（古いバッチは破棄。番号が変わるので古い回答は取り込まない） */
+  async function resendBatches(ids) {
+    const set = new Set(ids), rcIds = [];
+    for (const b of waitingBatches()) if (set.has(b.id)) for (const x of b.live) if (!rcIds.includes(x.rcId)) rcIds.push(x.rcId);
+    if (!rcIds.length) { toast('再送する領収書がありません'); return false; }
+    discardBatches(ids);
+    const run = getRun();
+    if (run) { // 一括読み取りの途中なら、その領収書は送信待ちに戻り、次の回で送られる
+      const have = new Set(run.rcIds); for (const id of rcIds) if (!have.has(id)) run.rcIds.push(id); saveRun(run); openGptRun(); return true;
+    }
+    if (rcIds.length === 1) await startChatgpt(rcIds); else await startRun(rcIds);
+    return true;
   }
 
   /* 共有の記録（ChatGPT が共有先に出ない原因が「枚数」か「容量」か「指示文の同時共有」かを実機で切り分けるため）。この端末にだけ保存 */
@@ -516,7 +570,8 @@ const AI = (() => {
       try {
         const st = runState(run), photos = gptVia() === 'photos', k = gptChunk();
         const free = st.free.slice(), list = batches(), made = [];
-        const make = () => { const ids = free.splice(0, k); const b = { id: newBatchId(), created: nowIso(), run: run.id, items: ids.map((id, i) => ({ label: 'R' + (i + 1), rcId: id })), imported: false }; list.push(b); made.push(b); };
+        const rf = new Set(run.fill || []);
+        const make = () => { const ids = free.splice(0, k), fill = ids.filter(id => rf.has(id)); const b = { id: newBatchId(), created: nowIso(), run: run.id, items: ids.map((id, i) => ({ label: 'R' + (i + 1), rcId: id })), fill: fill.length ? fill : undefined, imported: false }; list.push(b); made.push(b); };
         if (!only) {
           if (!photos) { if (!st.cur && free.length) make(); }
           else { let n = st.open.filter(b => !b.sent).reduce((m, b) => m + b.items.length, 0); while (free.length && n < AHEAD_MAX) { n += Math.min(k, free.length); make(); } }
@@ -785,7 +840,7 @@ const AI = (() => {
       btn('このバッチを破棄', { cls: 'sm', onclick: () => { const b = openBatch(); if (b) { saveBatches(batches().map(x => x.id === b.id ? Object.assign(x, { imported: true, discarded: true }) : x)); } s.close(); if (typeof drawBanner === 'function') drawBanner(); } }),
       btn('取り込む', { cls: 'primary', id: 'gpt-import', onclick: () => run(ta.value) }));
     const s = Sheet.open({ title: 'ChatGPTの回答を取り込む', body, footer });
-    if (prefill) { ta.value = prefill; run(prefill); }
+    if (typeof prefill === 'string' && prefill) { ta.value = prefill; run(prefill); } // ボタンから直接呼ばれたとき（引数がクリックのイベント）は貼り付けない
   }
 
   /* 回答テキスト → バッチを特定 → 番号で元の領収書に自動で対応づけて保存 */
@@ -810,6 +865,9 @@ const AI = (() => {
     const labels = b.items.map(x => x.label);
     const r = AiPrompt.parseResult(pre || text, Object.assign({ labels }, ctx()));
     if (!r.ok) return { ok: false, error: r.error };
+    // 一部だけ取り込んだバッチ: 取り込み済みの番号は二重に取り込まない
+    const done0 = new Set(b.doneLabels || []);
+    if (done0.size) { r.items = r.items.filter(it => !done0.has(it.label)); if (!r.items.length) return { ok: false, error: 'この回答（バッチ ' + b.id + '）の領収書はすでに取り込み済みです。二重登録を防ぐため、もう一度は取り込みません。' }; r.missing = r.missing.filter(l => !done0.has(l)); }
     const rcIds = [], mismatch = [];
     // ChatGPT 側で画像を添付する方式では別のバッチの画像を添付する恐れがあるため、画像の帯に印字されたバッチIDも確かめる
     const normB = v => String(v || '').trim().toUpperCase();
@@ -824,7 +882,10 @@ const AI = (() => {
       // 削除済みの領収書は取り込まない。登録済みの取引に付いた領収書は「空欄の補完」として扱う（入力済みの値は変えない）
       if (rc && !rc.del && (!rc.txId || (tx && !tx.del))) { applyItem(m.rcId, it, 'chatgpt'); rcIds.push(m.rcId); }
     }
-    saveBatches(list.map(x => x.id === b.id ? Object.assign(x, { imported: nowIso() }) : x));
+    // 回答に無かった番号が残っていれば、そのバッチは未処理分だけ回答待ちとして残す（一括読み取りの回は、残りを次の回で送り直すので取り込み済みにする）
+    const doneNow = [...done0].concat(r.items.filter(it => b.items.some(x => x.label === it.label)).map(it => it.label));
+    const leftOpen = !b.run && r.missing.some(l => { const x = b.items.find(y => y.label === l); return x && itemState(b, x) === 'waiting'; });
+    saveBatches(list.map(x => x.id === b.id ? Object.assign(x, leftOpen ? { doneLabels: doneNow, partial: nowIso() } : { imported: nowIso(), doneLabels: undefined }) : x));
     if (typeof drawBanner === 'function') drawBanner();
     return { ok: rcIds.length > 0, applied: rcIds.length, rcIds, missing: r.missing, mismatch, batch: b.id, run: b.run || null, error: rcIds.length ? null : mismatch.length ? '添付された画像が別のバッチ（帯の番号が ' + b.id + ' ではない）のものでした。帯に「' + b.id + '」と書かれた画像を添付して読み取り直してください。' : '取り込める結果がありませんでした' };
   }
@@ -1050,7 +1111,7 @@ const AI = (() => {
       const st = runState(run);
       out.push(h('div', { class: 'banner info', id: 'ai-banner-run' }, h('span', { text: 'ChatGPT 一括読み取り: 残り ' + st.remaining + '枚' + (st.waiting.length ? '（回答待ち ' + st.waiting.length + '枚）' : '') + (st.read.length ? '・登録待ち ' + st.read.length + '枚' : '') }), h('button', { type: 'button', class: 'link', id: 'ai-run-continue', text: '続ける', onclick: openGptRun })));
     }
-    if (b && !(run && b.run === run.id)) out.push(h('div', { class: 'banner info', id: 'ai-banner-import' }, h('span', { text: 'ChatGPT に送った領収書（' + b.items.length + '枚）の回答を取り込めます' }), h('button', { type: 'button', class: 'link', text: '取り込む', onclick: openImport })));
+    // 回答待ちのバッチは、上部の案内ではなくホームの「やること」→「ChatGPT回答待ち」に表示する（v2.11.0）
     if (apiConfigured(c) && online()) {
       const n = pending().length;
       if (n) out.push(h('div', { class: 'banner info', id: 'ai-banner-pending' }, h('span', { text: '未処理の領収書が ' + n + ' 件あります。AIで読み取りますか？' }), h('button', { type: 'button', class: 'link', id: 'ai-read-pending', text: '読み取る', onclick: readPendingWithConsent })));
@@ -1134,5 +1195,5 @@ const AI = (() => {
     return section('領収書の読み取り方法（AI）', null, box);
   }
 
-  return { deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
+  return { waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
 })();

@@ -61,6 +61,9 @@ function drawBanner() {
   if (st.error) b.append(h('div', { class: 'banner err' }, h('span', { text: st.error }), h('button', { type: 'button', class: 'link', text: '閉じる', onclick: () => { st.error = null; drawBanner(); } })));
 }
 
+/* ⌘V（Mac）で画像を貼り付けたら、ホーム・領収書の画面では領収書として保存する（カード明細の画面は views3 が受け取る） */
+if (typeof Clip !== 'undefined') ['home', 'receipts'].forEach(v => Clip.on(v, d => { if (!d.images.length) return false; Receipts.savePasted(d.images); return true; }));
+
 function buildShell() {
   const side = $('#side-nav');
   NAV.forEach(([k, l, ic]) => side.append(h('a', { href: '#' + k, 'data-nav': k, class: 'side-link' }, icon(ic, 20), h('span', { text: l }))));

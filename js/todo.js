@@ -59,6 +59,8 @@ const HomeTodo = (() => {
       hint: action ? '撮影した領収書をまとめて読み取って登録できます' : '撮影した領収書を取引として登録しましょう', action });
     // 2. AIの読み取り結果の確認待ち
     add({ id: 'ai-review', icon: 'spark', label: 'AI読み取り結果の確認待ち', count: rc.ready, tone: 'warn', onclick: () => AI.openReview(), hint: '内容を確認して、まとめて登録できます' });
+    // 2b. ChatGPT の回答待ち（領収書とカード利用明細の件数を区別。0件なら表示しない）
+    if (typeof GptQueue !== 'undefined') { try { const g = GptQueue.todoItem(); if (g) add(g); } catch (e) { console.warn('[HomeTodo] gpt', e); } }
     // 3. 要確認の取引
     add({ id: 'review', icon: 'alert', label: '要確認の取引', count: c.review, tone: 'warn', href: '#tx?f=review',
       hint: [c.noCat ? 'カテゴリー未設定 ' + c.noCat : '', c.noPayee ? '支払先未入力 ' + c.noPayee : '', c.future ? '未来の日付 ' + c.future : ''].filter(Boolean).join('・') });
