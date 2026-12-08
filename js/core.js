@@ -79,7 +79,7 @@ function num(v) {
   const n = parseFloat(s);
   return isFinite(n) ? (neg ? -n : n) : 0;
 }
-function yen(n) { return '¥' + Math.round(n || 0).toLocaleString('ja-JP'); }
+function yen(n) { const v = Math.round(n || 0); return (v < 0 ? '−¥' : '¥') + Math.abs(v).toLocaleString('ja-JP'); } // 負の金額は「−¥1,000」
 function money(n, cur) {
   if (!cur || cur === 'JPY') return yen(n);
   return cur + ' ' + (Math.round((n || 0) * 100) / 100).toLocaleString('ja-JP', { maximumFractionDigits: 2 });

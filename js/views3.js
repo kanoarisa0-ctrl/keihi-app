@@ -84,7 +84,7 @@ App.views.card = root => {
     const body = h('div', { class: 'stack', id: 'cm-body', 'data-tab': tab });
     const txRow = (t, extra, actions) => h('div', { class: 'tx-row static', 'data-id': t.id },
       h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: fmtDate(t.date) + ' ' + (t.payee || '（支払先未入力）') }),
-        h('span', { class: 'tx-sub', text: (t.cur !== 'JPY' ? money(t.amount, t.cur) + ' → ' : '') + yen(Calc.eff(t)) + '（' + Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)] + '）' + (t.card && cardById(t.card) ? ' · ' + cardById(t.card).name : '') + (extra ? ' · ' + extra : '') })),
+        h('span', { class: 'tx-sub', text: (t.cur !== 'JPY' ? money(t.amount, t.cur) + (Calc.isMissing(t) ? '' : ' → ' + yen(Calc.eff(t))) : yen(Calc.eff(t))) + '（' + Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)] + '）' + (t.card && cardById(t.card) ? ' · ' + cardById(t.card).name : '') + (extra ? ' · ' + extra : '') })),
       actions || null);
     const lineRow = r => h('div', { class: 'tx-row static', 'data-line': r.line.idx }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: fmtDate(r.line.date) + ' ' + (r.line.payee || '（店名なし）') }), h('span', { class: 'tx-sub', text: yen(r.line.amount) + (r.line.foreign ? '（' + money(r.line.foreign, r.line.cur || '外貨') + '）' : '') })));
     const gotoImport = () => { const el = $('#ci-results'); if (el) el.scrollIntoView({ block: 'start' }); };

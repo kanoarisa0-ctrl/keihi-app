@@ -11,7 +11,9 @@ function route(force) {
   const params = new URLSearchParams(qi < 0 ? '' : raw.slice(qi + 1));
   const key = App.views[name] ? name : 'home';
   if (key === currentView && raw === currentHash && !force) { if (refreshFn) refreshFn(); return; }
+  const prevView = currentView;
   currentView = key; currentHash = raw;
+  if (prevView !== key && typeof drawBanner === 'function') try { drawBanner(); } catch (e) { /* 起動直後 */ }
   const root = clear($('#view'));
   const nav = NAV.find(n => n[0] === key);
   $('#page-title').textContent = key === 'more' ? 'メニュー' : nav ? nav[1] : '';
@@ -52,7 +54,8 @@ function drawBanner() {
       if (typeof Backup !== 'undefined' && Backup.beforeUpdate) Backup.beforeUpdate(go); else go();
     } })));
   if (typeof Preview !== 'undefined' && Preview.active) { const pb = Preview.banner(); if (pb) b.append(pb); }
-  if (typeof AI !== 'undefined') { try { AI.banners().forEach(x => b.append(x)); } catch (e) { console.warn('[AI] banner', e); } }
+  // AI読み取りの案内は、ホーム・取引・領収書の画面だけに出す（ほかの画面の作業の邪魔をしない）
+  if (typeof AI !== 'undefined' && ['home', 'tx', 'receipts'].includes(currentView || 'home')) { try { AI.banners().forEach(x => b.append(x)); } catch (e) { console.warn('[AI] banner', e); } }
   if (st.error) b.append(h('div', { class: 'banner err' }, h('span', { text: st.error }), h('button', { type: 'button', class: 'link', text: '閉じる', onclick: () => { st.error = null; drawBanner(); } })));
 }
 

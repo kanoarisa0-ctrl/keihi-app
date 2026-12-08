@@ -107,7 +107,7 @@ const Calc = (() => {
       r.total += eff(t); r.self += selfOf(t); r.company += companyOf(t);
       if (isAdv(t)) r.advance += eff(t);
       r.settled += settledAmt(t); r.unsettled += unsettledOf(t); r.overpaid += overpaid(t);
-      r.cats[t.cat || '未分類'] = (r.cats[t.cat || '未分類'] || 0) + eff(t);
+      if (!isMissing(t)) r.cats[t.cat || '未分類'] = (r.cats[t.cat || '未分類'] || 0) + eff(t); // 円換算未確定は費目別の金額に入れない（件数は nMissing）
     }
     return r;
   }

@@ -1,5 +1,10 @@
 /* ui.js — 共通UI部品 */
 'use strict';
+/* キーボード表示中に入力シートを見えている高さに合わせる（iPhone で保存ボタンがキーボードの裏に隠れないように） */
+if (typeof window !== 'undefined' && window.visualViewport) {
+  const vv = window.visualViewport, setVv = () => { document.documentElement.style.setProperty('--vvh', Math.round(vv.height) + 'px'); document.documentElement.style.setProperty('--vvt', Math.round(vv.offsetTop) + 'px'); };
+  vv.addEventListener('resize', setVv); vv.addEventListener('scroll', setVv); setVv();
+}
 /* 子要素に null・undefined・false を渡しても画面に "null" などと表示しない（条件付きの要素を append に直接渡す書き方が多いため、共通で防ぐ） */
 if (typeof Element !== 'undefined') for (const P of [Element.prototype, DocumentFragment.prototype]) for (const m of ['append', 'prepend', 'replaceChildren']) {
   const orig = P[m]; if (!orig || orig.__safe) continue;
@@ -215,7 +220,7 @@ function barList(rows, opts) {
 /* 月別（または年別など）の収入・支出（2系列の縦棒）。凡例つき、タップ/ホバーで値を表示。行に label があればそれを軸に使う */
 function monthChart(rows, onPick, opts) {
   opts = opts || {};
-  const W = 720, H = 220, L = 46, B = 26, T = 10, innerH = H - B - T, bw = (W - L) / Math.max(rows.length, opts.minCols || 12);
+  const W = 720, H = 220, L = 58, B = 26, T = 10, innerH = H - B - T, bw = (W - L) / Math.max(rows.length, opts.minCols || 12);
   const max = Math.max(1, ...rows.map(r => Math.max(r.income, r.expense)));
   const mag = Math.pow(10, Math.floor(Math.log10(max))); const top = Math.ceil(max / mag) * mag;
   const y = v => T + innerH - (v / top) * innerH;
@@ -225,7 +230,7 @@ function monthChart(rows, onPick, opts) {
   const lbl = r => r.label || r.m + '月';
   for (const f of [0, 0.5, 1]) {
     svg.appendChild(mk('line', { x1: L, x2: W, y1: y(top * f), y2: y(top * f), class: 'grid' }));
-    svg.appendChild(mk('text', { x: L - 6, y: y(top * f) + 4, class: 'axis', 'text-anchor': 'end' }, top * f >= 10000 ? Math.round(top * f / 10000) + '万' : String(Math.round(top * f))));
+    svg.appendChild(mk('text', { x: L - 6, y: y(top * f) + 4, class: 'axis', 'text-anchor': 'end' }, top * f >= 1e8 ? +(top * f / 1e8).toFixed(1) + '億' : top * f >= 10000 ? Math.round(top * f / 10000) + '万' : String(Math.round(top * f))));
   }
   const tip = h('div', { class: 'chart-tip', hidden: true });
   rows.forEach((r, i) => {
