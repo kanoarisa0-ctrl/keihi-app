@@ -394,7 +394,39 @@ function openTxForm(kind, existing, pre) {
   }
   // 本人が入力済みの項目（利用日・通貨）は、後から読み取りを実行しても変えない
   function keepEntered() { if (fDate.value) touched.add('date'); if (amt() > 0 || fCur.value !== 'JPY') touched.add('cur'); }
-  const QUICK_NOTE = '金額・通貨・利用日・カテゴリー・負担区分だけで登録できます（支払先などは任意。後でAIでまとめて補完できます）。入力しない場合は「画像だけ保存」で「未処理」に残せます。';
+  const QUICK_NOTE = '金額・通貨・利用日・カテゴリー・負担区分だけで登録できます（支払先などは任意。後でAIでまとめて補完できます）。';
+  /* 領収書をAIで読み取る（入力画面から直接）。結果はこの画面の空欄にだけ入る（入力済みの項目は変えない） */
+  async function readVia(kind, rid) {
+    keepEntered();
+    Receipts.onOcr(rid, applyOcr);
+    if (kind === 'gpt') { ocrState.textContent = 'ChatGPT に送ります。回答をコピーして戻り「コピーした回答を取り込む」を押すと、この画面に入力されます。'; await AI.startChatgpt([rid]); }
+    else await AI.readOne(rid);
+  }
+  /* 撮影直後の「読み取り方法」：ChatGPT／AI自動（API）／手入力／画像だけ保存。
+     オンラインで API 未設定なら ChatGPT、API 設定済みなら API、オフラインなら手入力・画像だけ保存を先頭（強調）にする */
+  const choiceBox = h('div', { class: 'read-choice', id: 'read-choice' });
+  let chosen = '';
+  function drawChoice() {
+    if (!(isNew && isExp && fromReceipt)) return;
+    clear(choiceBox);
+    const rid = t.receiptIds[0];
+    const on = navigator.onLine !== false, api = typeof AI !== 'undefined' && AI.apiConfigured();
+    const opt = {
+      gpt: ['rc-choice-gpt', 'ChatGPTで読み取る', on ? '追加費用なし。結果をこの画面に入力' : 'オフライン中は使えません', !on, () => { chosen = 'gpt'; drawChoice(); readVia('gpt', rid); }],
+      api: ['rc-choice-api', 'AI自動読み取り（API）', !api ? '未設定（設定すると撮るだけで自動入力）' : on ? 'Claude で自動入力' : 'オフライン中は使えません', api && !on, () => { chosen = 'api'; drawChoice(); readVia('api', rid); }],
+      manual: ['rc-choice-manual', '手入力', '金額・通貨・利用日・カテゴリー・負担区分だけで登録', false, () => { chosen = 'manual'; drawChoice(); ocrState.textContent = QUICK_NOTE; fAmount.focus(); }],
+      image: ['tx-image-only', '画像だけ保存', '取引は作らず「未処理」に残す。後で入力・まとめて読み取り', false, () => {
+        // 領収書の画像は撮影時に保存済み。取引は作らず「未処理」に残し、後で入力・AIでまとめて読み取る
+        finished = true; clearDraft(); sheet.close(); toast('画像を保存しました。領収書の「未処理」から後で入力・AIで読み取れます', 'ok');
+      }],
+    };
+    const order = !on ? ['manual', 'image', 'gpt', 'api'] : api ? ['api', 'gpt', 'manual', 'image'] : ['gpt', 'manual', 'image', 'api'];
+    choiceBox.append(h('span', { class: 'field-label', text: '読み取り方法を選ぶ' + (on ? '' : '（オフライン）') }),
+      h('div', { class: 'choice-grid' }, order.map((k, i) => { const [id, label, sub, dis, fn] = opt[k];
+        return h('button', { type: 'button', class: 'choice-btn' + (i === 0 ? ' primary' : '') + (chosen === k ? ' on' : ''), id, 'data-k': k, disabled: dis, onclick: fn }, h('b', { text: label }), h('small', { text: sub })); })));
+  }
+  drawChoice();
+  window.addEventListener('online', drawChoice); window.addEventListener('offline', drawChoice);
   function drawRc() {
     clear(rcPanel);
     for (const rid of t.receiptIds) {
@@ -402,10 +434,8 @@ function openTxForm(kind, existing, pre) {
       rcPanel.appendChild(h('div', { class: 'rc-item' },
         h('button', { type: 'button', class: 'rc-open', 'aria-label': '領収書を表示', onclick: () => Receipts.view(Store.st.rc.get(rid) || rc) }, Receipts.thumb(rc)),
         h('div', { class: 'rc-acts' },
-          btn('AIで読み取る', { cls: 'sm', id: 'rc-ai-read', icon: 'spark', onclick: async () => {
-            const r = await AI.readOne(rid);
-            if (r.done) { keepEntered(); applyOcr(Store.st.rc.get(rid)); } // 入力済みの項目は上書きしない（空欄だけ埋める）
-          } }),
+          btn('ChatGPT', { cls: 'sm', id: 'rc-gpt-read', icon: 'spark', onclick: () => readVia('gpt', rid) }),
+          btn('AI自動（API）', { cls: 'sm', id: 'rc-ai-read', onclick: () => readVia('api', rid) }),
           btn('端末内OCR', { cls: 'sm', id: 'rc-device-ocr', onclick: () => { ocrState.textContent = '端末内OCRで読み取り中…'; keepEntered(); Receipts.onOcr(rid, applyOcr); Receipts.runOcr(rid, { device: true }); } }),
           btn('外す', { cls: 'sm', onclick: () => { t.receiptIds = t.receiptIds.filter(x => x !== rid); drawRc(); } }))));
     }
@@ -435,6 +465,7 @@ function openTxForm(kind, existing, pre) {
   const body = h('form', { class: 'form', id: 'tx-form', onsubmit: e => { e.preventDefault(); save(); } },
     datalist('dl-payee', txs.filter(x => x.kind === kind).sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(x => x.payee)),
     datalist('dl-desc', txs.filter(x => x.kind === kind).map(x => x.desc)),
+    isNew && isExp && fromReceipt ? choiceBox : null,
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: isExp ? '領収書' : '関連書類' }), rcPanel, ocrState),
     h('div', { class: 'amount-row' }, fAmount, curLabel),
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: '通貨' }), fCur),
@@ -460,10 +491,6 @@ function openTxForm(kind, existing, pre) {
 
   const saveBtn = h('button', { type: 'submit', form: 'tx-form', class: 'btn primary big', id: 'tx-save', text: isNew ? '保存' : '変更を保存' });
   const foot = [saveBtn];
-  if (isNew && isExp && fromReceipt) foot.unshift(h('button', { type: 'button', class: 'btn', id: 'tx-image-only', text: '画像だけ保存', onclick: () => {
-    // 領収書の画像は撮影時に保存済み。取引は作らず「未処理」に残し、後で入力・AIでまとめて読み取る
-    finished = true; clearDraft(); sheet.close(); toast('画像を保存しました。領収書の「未処理」から後で入力・AIで読み取れます', 'ok');
-  } }));
   if (isNew && isExp) foot.unshift(h('button', { type: 'button', class: 'btn big', id: 'tx-save-next', text: '保存して次を撮影', onclick: async () => { if (await save(true)) Receipts.capture(true); } }));
   if (!isNew) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', id: 'tx-delete', text: '削除', onclick: async () => {
     if (await confirmDlg('この取引を削除しますか？', { detail: 'ごみ箱に移動します。メニュー「ごみ箱」から元に戻せます。', ok: '削除', danger: true })) { finished = true; clearDraft(); Store.trash('tx', t.id); sheet.close(); toast('ごみ箱に移動しました'); }
@@ -498,7 +525,15 @@ function openTxForm(kind, existing, pre) {
         h('button', { type: 'button', class: 'link', id: 'draft-discard', text: '破棄', onclick: () => { localStorage.removeItem(DRAFT_KEY); box.remove(); } })));
     body.insertBefore(box, body.firstChild);
   })();
+  // 開いている入力画面の領収書（ChatGPT の回答をこの画面に直接入れるかの判断に使う）
+  const formRc = () => [...t.receiptIds];
+  Receipts.formRc = formRc;
   const sheet = Sheet.open({ title: (isNew ? '新規' : '') + (isExp ? '支出' : '収入') + (isNew ? '' : 'の編集'), body, footer: foot,
+    onClose: () => {
+      window.removeEventListener('online', drawChoice); window.removeEventListener('offline', drawChoice);
+      if (Receipts.formRc === formRc) Receipts.formRc = null;
+      for (const [id, list] of Receipts.waiters) { const rest = list.filter(f => f !== applyOcr); if (rest.length) Receipts.waiters.set(id, rest); else Receipts.waiters.delete(id); } // 閉じた画面への入力待ちを残さない
+    },
     confirmClose: async () => {
       if (!userEdited || finished) return true;
       const ok = await confirmDlg('入力中の内容を破棄しますか？', { detail: '「入力に戻る」を押すと続きから入力できます。', ok: '破棄する', cancel: '入力に戻る', danger: true });

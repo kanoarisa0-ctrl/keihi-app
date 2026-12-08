@@ -283,7 +283,8 @@ const AI = (() => {
   /* 1枚だけAIで読み取る（入力画面の「AIで読み取る」）。設定がなければ方法を案内する */
   async function readOne(rcId) {
     if (!apiConfigured()) {
-      toast('Claude API が未設定です。領収書画面の「まとめて読み取る」から ChatGPT に送るか、設定 → 領収書の読み取り方法 で Claude API を設定してください', 'warn');
+      // 未設定はエラーにせず、その場で使える ChatGPT を案内する
+      if (await confirmDlg('AI自動読み取り（Claude API）はまだ設定されていません', { detail: 'この領収書は ChatGPT で読み取れます（追加費用なし）。自動読み取りを使うには、設定 → 領収書の読み取り方法 で設定します。', ok: 'ChatGPTで読み取る', cancel: '閉じる' })) await startChatgpt([rcId]);
       return { done: 0 };
     }
     if (!online()) { toast('オフラインです。通信が回復してから読み取れます（画像は保存されています）', 'warn'); return { done: 0 }; }
@@ -406,6 +407,9 @@ const AI = (() => {
       const r = importChatgpt(text);
       if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
       s.close();
+      // 入力画面から送った領収書は、その画面に直接入力する（確認画面へ移動しない）
+      const formRc = Receipts.formRc && Receipts.formRc();
+      if (formRc && r.rcIds.every(id => formRc.includes(id))) { toast('ChatGPT の読み取り結果を入力しました。内容を確認して保存してください', 'ok'); return; }
       toast(r.applied + '件の読み取り結果を取り込みました' + (r.missing.length ? '（' + r.missing.join(', ') + ' は結果なし）' : ''), r.missing.length ? 'warn' : 'ok');
       openReview(r.rcIds);
     };

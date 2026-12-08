@@ -62,6 +62,9 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
     await page.waitForTimeout(1500);
     assert.strictEqual(await page.evaluate(() => { const r = Store.rcs()[0]; return !!(r.ocr || r.ocrErr); }), false, '端末内OCRが自動で実行された');
     assert.ok(await page.locator('#tx-image-only').count(), '「画像だけ保存」ボタンがない');
+    // 撮影直後の「読み取り方法」：オフラインでは 手入力・画像だけ保存 が先頭、ChatGPT は使えない表示
+    assert.deepStrictEqual(await page.$$eval('#read-choice .choice-btn', bs => bs.map(b => b.dataset.k)), ['manual', 'image', 'gpt', 'api']);
+    assert.ok(await page.locator('#rc-choice-gpt').isDisabled(), 'オフラインなのに ChatGPT が押せる');
     await page.fill('#f-amount', '28,50');
     await tap(page, 'f-cur', 'EUR');
     await page.fill('#f-date', '2026-11-27');
@@ -141,6 +144,32 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
     await shoot(fc);
     await page.waitForFunction(() => { const t = (document.getElementById('ocr-state') || {}).textContent || ''; return /読み取り結果を入力しました|読み取れた項目がありませんでした|自動読み取りはできませんでした/.test(t); }, null, { timeout: 90000 });
     assert.ok(await page.evaluate(() => Store.rcs().some(r => r.ocr && r.ocr.via !== 'chatgpt')), '端末内OCRが実行されていない');
+  });
+
+  await step('Q6. 新規支出画面から直接 ChatGPT で読み取れる（API 未設定なら ChatGPT が先頭。「AI自動読み取り」を押しても ChatGPT を案内し、結果はその画面に入力される）', async () => {
+    await page.evaluate(() => { Sheet.closeAll(); AI.setCfg({ deviceOcr: false }); });
+    const fd = await makePng(ctx, 'TAIPEI RECEIPT NT$ 450', 'quick_d.png');
+    await shoot(fd);
+    assert.deepStrictEqual(await page.$$eval('#read-choice .choice-btn', bs => bs.map(b => b.dataset.k)), ['gpt', 'manual', 'image', 'api'], 'API 未設定のオンラインで ChatGPT が先頭でない');
+    assert.ok(/primary/.test(await page.getAttribute('#rc-choice-gpt', 'class')));
+    // 未設定の「AI自動読み取り（API）」を押してもエラーにせず、ChatGPT を案内する
+    await page.click('#rc-choice-api');
+    await page.waitForSelector('.dlg');
+    assert.ok(/まだ設定されていません/.test(await page.textContent('.dlg')));
+    await page.click('#dlg-ok');
+    await page.waitForSelector('#gpt-send', { timeout: 20000 });
+    const batch = await page.evaluate(() => JSON.parse(localStorage.getItem('kh_ai_batches')).pop());
+    assert.strictEqual(batch.items.length, 1, '入力中の領収書1枚だけを送っていない');
+    await page.click('#gpt-goto-import'); await page.waitForSelector('#gpt-answer');
+    await page.fill('#gpt-answer', JSON.stringify({ batch: batch.id, receipts: [{ label: 'R1', is_receipt: true, date: '2026-11-30', date_certain: true, time: null, total: 450, currency: 'TWD', tax: null, tax_rate: null, payee: '鼎泰豐', payment_method: 'cash', category: '交通費', description: null, receipt_number: null, invoice_reg_no: null, notes: null }] }));
+    await page.click('#gpt-import');
+    await page.waitForFunction(() => document.getElementById('f-payee') && document.getElementById('f-payee').value === '鼎泰豐', null, { timeout: 10000 });
+    assert.strictEqual(await page.locator('#ai-review').count(), 0, '確認画面に移動した（入力画面に直接入れる）');
+    assert.deepStrictEqual(await page.evaluate(() => [document.getElementById('f-amount').value, document.getElementById('f-cur').value, document.getElementById('f-date').value, document.getElementById('f-method').value]), ['450', 'TWD', '2026-11-30', '現金']);
+    const n0 = await page.evaluate(() => Store.txs().length);
+    await page.click('#tx-save');
+    await page.waitForFunction(n => Store.txs().length === n + 1, n0, { timeout: 10000 });
+    assert.ok(await page.evaluate(() => Store.txs().some(t => t.payee === '鼎泰豐' && t.amount === 450 && t.cur === 'TWD')));
   });
 
   assert.deepStrictEqual(errors, [], '画面エラー: ' + errors.join(' / '));

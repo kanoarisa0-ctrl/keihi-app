@@ -514,6 +514,8 @@ function makeReceiptPng(dir) {
     // 1件だけの取り込みで自動的に開いた支出フォーム（OCR失敗のため空のまま）を閉じてから一覧へ
     await pageE.evaluate(() => Sheet.closeAll());
     await pageE.goto(BASE + '#receipts');
+    // 一覧の描き直しは保存の通知のあとに行われるため、表示を待ってから確認する（直後に数えると、まれに描き直し前の一覧を見てしまう）
+    await pageE.locator('.rc-card', { hasText: '読み取り失敗' }).first().waitFor({ timeout: 10000 }).catch(() => {});
     assert.ok(await pageE.locator('.rc-card', { hasText: '読み取り失敗' }).count(), '一覧に「読み取り失敗」の表示がない');
     assert.ok(await pageE.locator('.rc-card button', { hasText: '再読み取り' }).count(), '「再読み取り」ボタンが表示されていない');
 
