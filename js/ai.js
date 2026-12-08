@@ -643,6 +643,7 @@ const AI = (() => {
       try { t = await navigator.clipboard.readText(); } catch (e) { /* 貼り付け画面へ */ }
       if (!t || !t.trim()) { s.close(); openImport(); return; }
       const r = importChatgpt(t);
+      if (r.kind === 'statement') { s.close(); routeStatement(t); return; }
       if (!r.ok) { toast(r.error, 'err'); return; }
       toast(r.applied + '件を取り込みました' + (r.mismatch && r.mismatch.length ? '（' + r.mismatch.join(', ') + ' は別のバッチの画像だったため取り込まず、送り直します）' : '') + (r.missing.length ? '（' + r.missing.join(', ') + ' は結果がなかったため、送り直します）' : '。次へ進みます'), r.missing.length || (r.mismatch && r.mismatch.length) ? 'warn' : 'ok');
       draw(); kick();
@@ -745,11 +746,21 @@ const AI = (() => {
   }
 
   /* ChatGPT の回答を取り込む（クリップボードから1タップ、使えない場合は貼り付け欄） */
-  function openImport() {
+  /* カード利用明細の回答（kind: card_statement・バッチ S…）は、カード請求額の画面の取り込みへ回す（回答待ちの領収書のバッチには触れない） */
+  function routeStatement(text) {
+    Sheet.closeAll();
+    toast('カード利用明細の回答です。カード請求額の画面で取り込みます', 'ok');
+    if (typeof CardUI === 'undefined') return;
+    CardUI.pendingAnswer = text;
+    if (location.hash.replace(/\?.*/, '') === '#card') route(true); else location.hash = 'card';
+  }
+  /* prefill: カード請求額の画面に貼り付けられた領収書の回答を、そのまま取り込む */
+  function openImport(prefill) {
     const ta = h('textarea', { id: 'gpt-answer', class: 'inp', rows: 6, placeholder: 'ここに ChatGPT の回答を貼り付け' });
     const err = h('p', { class: 'note warn-note', hidden: true, id: 'gpt-import-err' });
     const run = text => {
       const r = importChatgpt(text);
+      if (r.kind === 'statement') { s.close(); routeStatement(text); return; }
       if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
       s.close();
       // 入力画面から送った領収書は、その画面に直接入力する（確認画面へ移動しない）
@@ -774,10 +785,14 @@ const AI = (() => {
       btn('このバッチを破棄', { cls: 'sm', onclick: () => { const b = openBatch(); if (b) { saveBatches(batches().map(x => x.id === b.id ? Object.assign(x, { imported: true, discarded: true }) : x)); } s.close(); if (typeof drawBanner === 'function') drawBanner(); } }),
       btn('取り込む', { cls: 'primary', id: 'gpt-import', onclick: () => run(ta.value) }));
     const s = Sheet.open({ title: 'ChatGPTの回答を取り込む', body, footer });
+    if (prefill) { ta.value = prefill; run(prefill); }
   }
 
   /* 回答テキスト → バッチを特定 → 番号で元の領収書に自動で対応づけて保存 */
   function importChatgpt(text) {
+    // 領収書かカード利用明細かを先に判定する（明細の lines を領収書と誤認しない）
+    const kind = AiPrompt.classifyAnswer(text);
+    if (kind.type === 'statement') return { ok: false, kind: 'statement', batch: kind.batch, error: 'これはカード利用明細の回答です（バッチ ' + (kind.batch || '番号なし') + '）。カード請求額の画面で取り込みます。' };
     const pre = AiPrompt.extractJson(text);
     const list = batches();
     // 回答にバッチIDがあるのに見つからない場合は、別の領収書に誤って紐付けないよう取り込まない

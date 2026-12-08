@@ -113,6 +113,17 @@ const AiPrompt = (() => {
     return rules(ctx) + '\n\n画像は ' + (ctx.count || 0) + ' 枚です。各画像の直前のテキストがその画像の番号（label）です。batch には null を入れてください。';
   }
 
+  /* 回答の種類を判定する。kind（receipts / card_statement）→ batch の接頭辞（K＝領収書・S＝カード利用明細）→ 中身の形（receipts / lines）の順。
+     どちらの取り込み画面に貼り付けても、正しい処理へ回すために使う */
+  const isStatementObj = v => !!v && typeof v === 'object' && !Array.isArray(v) && (/^card[_ ]?statement$/i.test(String(v.kind || '')) || (!v.kind && /^S\d{6}-/i.test(String(v.batch || ''))) || (!v.kind && !v.batch && Array.isArray(v.lines) && !Array.isArray(v.receipts)));
+  function classifyAnswer(text) {
+    const v = extractAny(text);
+    if (!v) return { type: 'unknown', obj: null, batch: null };
+    if (isStatementObj(v)) return { type: 'statement', obj: v, batch: v.batch || null };
+    if (Array.isArray(v) || Array.isArray(v.receipts) || Array.isArray(v.items) || /^receipts?$/i.test(String(v.kind || '')) || /^K\d{6}-/i.test(String(v.batch || '')) || v.label || v.total != null) return { type: 'receipt', obj: v, batch: (!Array.isArray(v) && v.batch) || null };
+    return { type: 'unknown', obj: v, batch: v.batch || null };
+  }
+
   /* AIの回答テキストから JSON を取り出す（コードブロック・前後の説明文・配列だけの回答にも対応） */
   function extractJson(text) {
     const s = String(text || '').trim();
@@ -129,6 +140,8 @@ const AiPrompt = (() => {
         const v = JSON.parse(t.replace(/[“”]/g, '"').replace(/,\s*([}\]])/g, '$1'));
         if (Array.isArray(v)) return { batch: null, receipts: v };
         if (v && typeof v === 'object') {
+          // カード利用明細の回答は領収書として読まない（中の lines の配列を領収書と誤認して、バッチ番号が無いと判定していた）
+          if (isStatementObj(v)) return null;
           if (Array.isArray(v.receipts)) return v;
           if (Array.isArray(v.items)) return { batch: v.batch || null, receipts: v.items };
           if (v.label || v.total != null) return { batch: v.batch || null, receipts: [v] };
@@ -248,6 +261,6 @@ const AiPrompt = (() => {
     return { model, name: p.name, perReceiptUsd: usd, perReceiptJpy: usd * USD_JPY, perReceiptUsdHigh: high, perReceiptJpyHigh: high * USD_JPY, monthly: [100, 300, 500].map(row), usdJpy: USD_JPY, receiptsPerDollar: Math.floor(1 / high) };
   }
 
-  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, rules, chatgptPrompt, statementPrompt, apiPrompt, extractJson, extractAny, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
+  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, rules, chatgptPrompt, statementPrompt, apiPrompt, extractJson, extractAny, classifyAnswer, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
 })();
 if (typeof module !== 'undefined') module.exports = AiPrompt;

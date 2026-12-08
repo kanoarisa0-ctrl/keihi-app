@@ -858,4 +858,19 @@ t('金額の正確性（v2.10.0）: 円換算未確定を0円として集計し�
   const tr = Calc.tripSummary({ id: 'T' }, [cash, card, Object.assign({}, c, { tripId: 'T' })]);
   assert.deepStrictEqual([tr.confirmed, tr.provisional, tr.nProvisional, tr.nMissing], [1600, 1600, 1, 1]);
 });
+t('ChatGPT の回答の判別（v2.10.2）: カード利用明細を領収書と誤認しない。kind を優先し、無ければバッチ番号の接頭辞（K＝領収書・S＝明細）で判定', () => {
+  const st = { batch: 'S261208-RQ9K', kind: 'card_statement', card_last4: '1234', lines: [{ date: '2026-12-01', payee: 'A', amount_jpy: 100 }] };
+  const txt = '読み取りました\n```json\n' + JSON.stringify(st) + '\n```';
+  assert.deepStrictEqual([AiPrompt.classifyAnswer(txt).type, AiPrompt.classifyAnswer(txt).batch], ['statement', 'S261208-RQ9K']);
+  assert.strictEqual(AiPrompt.extractJson(txt), null, '明細を領収書の回答として読まない');
+  assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ batch: 'S261208-AB12', lines: [] })).type, 'statement');
+  assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ lines: [{ date: '2026-12-01', amount_jpy: 1 }] })).type, 'statement');
+  assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ batch: 'K261208-AB12', receipts: [] })).type, 'receipt');
+  assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ batch: 'K261208-AB12', kind: 'receipts', receipts: [{ label: 'R1' }] })).batch, 'K261208-AB12');
+  assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify([{ label: 'R1', total: 100 }])).type, 'receipt');
+  assert.strictEqual(AiPrompt.classifyAnswer('回答なし').type, 'unknown');
+  // kind はバッチ番号より優先
+  assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ batch: 'K261208-AB12', kind: 'card_statement', lines: [] })).type, 'statement');
+  assert.ok(AiPrompt.extractJson(JSON.stringify({ batch: 'K261208-AB12', receipts: [{ label: 'R1' }] })).receipts);
+});
 console.log('\n' + n + ' unit tests passed');

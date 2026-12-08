@@ -430,6 +430,8 @@ App.views.card = root => {
     return out;
   }
   function aiReqs() { try { return JSON.parse(localStorage.getItem(CARD_AI_KEY) || '[]'); } catch (e) { return []; } }
+  // 回答待ちの依頼は件数に関係なく残し、取り込み済みだけ直近20件に整理する（回答待ちの依頼を消さない）
+  function saveAiReqs(list) { const done = list.filter(r => r.imported).slice(-20); localStorage.setItem(CARD_AI_KEY, JSON.stringify(list.filter(r => !r.imported || done.includes(r)))); }
   async function openStatementAi(files, m) {
     toast('明細の画像を準備しています…');
     let imgs; try { imgs = await statementImages(files); } catch (e) { toast('明細を読み込めませんでした（' + e.message + '）', 'err'); return; }
@@ -437,7 +439,7 @@ App.views.card = root => {
     const id = 'S' + today().replace(/-/g, '').slice(2) + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
     const c = cardById(m.card);
     const prompt = AiPrompt.statementPrompt({ batchId: id, card: c ? Fin.cardLabel(c) : m.method, pages: imgs.length });
-    localStorage.setItem(CARD_AI_KEY, JSON.stringify(aiReqs().concat([{ id, at: nowIso(), method: m.method, card: m.card, pages: imgs.length, file: files.map(f => f.name).join(', ') }]).slice(-10)));
+    saveAiReqs(aiReqs().concat([{ id, at: nowIso(), method: m.method, card: m.card, pages: imgs.length, file: files.map(f => f.name).join(', ') }]));
     const copy = () => navigator.clipboard ? navigator.clipboard.writeText(prompt).catch(() => {}) : null;
     const canShare = typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files: imgs }); } catch (e) { return false; } })();
     const body = h('div', { class: 'stack', id: 'ci-ai-send' },
@@ -451,26 +453,41 @@ App.views.card = root => {
     const footer = h('div', { class: 'btn-row' }, btn('コピーした回答を取り込む', { cls: 'primary', id: 'ci-ai-goto', onclick: () => { s.close(); openStatementAnswer(m); } }));
     const s = Sheet.open({ title: 'カード明細を ChatGPT で読み取る', body, footer });
   }
+  /* カード利用明細の回答（JSON）を取り込む。成功なら null、失敗なら理由を返す。
+     領収書の回答（kind: receipts・バッチ K…）が貼り付けられたら、領収書の取り込みへ回す（どちらの画面から貼り付けても正しく処理する） */
+  function importStatementText(text, m, onOk) {
+    const kind = AiPrompt.classifyAnswer(text);
+    if (kind.type === 'receipt') {
+      if (onOk) onOk();
+      toast('領収書の読み取り結果です（バッチ ' + (kind.batch || '番号なし') + '）。領収書として取り込みます', 'ok');
+      if (typeof AI !== 'undefined') AI.openImport(text);
+      return null;
+    }
+    const obj = kind.obj || AiPrompt.extractAny(text);
+    if (!obj) return '回答から明細（JSON）を読み取れませんでした。ChatGPT の回答全体をコピーしてください。';
+    // 依頼の記録はバッチ番号で探す（回答待ちの依頼がいくつあっても、番号が一致するものだけを使う）
+    const reqs = aiReqs(), req = obj.batch ? reqs.find(r => r.id === obj.batch) : null;
+    const p = Fin.parseAiStatement(obj);
+    if (!p.ok) return p.error;
+    if (onOk) onOk();
+    m = m || { method: CardUI.method || cardMethods()[0], card: CardUI.card || '' };
+    if (req) saveAiReqs(reqs.map(r => r.id === req.id ? Object.assign({}, r, { imported: r.imported || nowIso() }) : r));
+    if (req && req.imported) setTimeout(() => toast('この明細（' + req.id + '）は前にも取り込みました。反映済みの行は二重に反映しません', 'warn'), 1600);
+    const meta = Object.assign({}, m, req ? { method: req.method || m.method, card: req.card || m.card } : {});
+    // カードを選んでいなくても、明細の下4桁が登録したカードと一致すればそのカードの明細として扱う
+    // 別のカードを選んでいても、明細の下4桁が別の登録カードと一致すればそちらに切り替える（選び直しの手間と、別カードとの誤照合を防ぐ）
+    { const l4 = (p.lines.find(l => l.card4) || {}).card4, all = Fin.cards(Store.st.settings), c = l4 && all.find(x => x.last4 === l4), cur = meta.card && all.find(x => x.id === meta.card);
+      if (c && (!cur || cur.id !== c.id)) { Object.assign(meta, { card: c.id }, cardMethods().includes(c.name) ? { method: c.name } : {}); if (cur) setTimeout(() => toast('明細の下4桁（' + l4 + '）から「' + c.name + '」の明細として取り込みました', 'warn'), 1600); } }
+    startSession(p.lines, Object.assign({ file: 'ChatGPTの読み取り' + (obj.batch ? '（' + obj.batch + '）' : '') + ' ' + p.lines.length + '件', src: 'chatgpt' }, meta));
+    toast(p.lines.length + '件の明細を取り込みました' + (p.bad.length ? '（' + p.bad.length + '行は日付・金額が読めず除外）' : ''), p.bad.length ? 'warn' : 'ok');
+    return null;
+  }
   function openStatementAnswer(m) {
     const ta = h('textarea', { id: 'ci-ai-answer', class: 'inp', rows: 6, placeholder: 'ここに ChatGPT の回答（JSON）を貼り付け' });
     const err = h('p', { class: 'note warn-note', hidden: true, id: 'ci-ai-err' });
-    const run = text => {
-      const obj = AiPrompt.extractAny(text);
-      if (!obj) { err.textContent = '回答から明細（JSON）を読み取れませんでした。ChatGPT の回答全体をコピーしてください。'; err.hidden = false; return; }
-      const req = obj.batch ? aiReqs().find(r => r.id === obj.batch) : null;
-      const p = Fin.parseAiStatement(obj);
-      if (!p.ok) { err.textContent = p.error; err.hidden = false; return; }
-      s.close();
-      const meta = Object.assign({}, m, req ? { method: req.method || m.method, card: req.card || m.card } : {});
-      // カードを選んでいなくても、明細の下4桁が登録したカードと一致すればそのカードの明細として扱う
-      // 別のカードを選んでいても、明細の下4桁が別の登録カードと一致すればそちらに切り替える（選び直しの手間と、別カードとの誤照合を防ぐ）
-      { const l4 = (p.lines.find(l => l.card4) || {}).card4, all = Fin.cards(Store.st.settings), c = l4 && all.find(x => x.last4 === l4), cur = meta.card && all.find(x => x.id === meta.card);
-        if (c && (!cur || cur.id !== c.id)) { Object.assign(meta, { card: c.id }, cardMethods().includes(c.name) ? { method: c.name } : {}); if (cur) setTimeout(() => toast('明細の下4桁（' + l4 + '）から「' + c.name + '」の明細として取り込みました', 'warn'), 1600); } }
-      startSession(p.lines, Object.assign({ file: 'ChatGPTの読み取り' + (obj.batch ? '（' + obj.batch + '）' : '') + ' ' + p.lines.length + '件', src: 'chatgpt' }, meta));
-      toast(p.lines.length + '件の明細を取り込みました' + (p.bad.length ? '（' + p.bad.length + '行は日付・金額が読めず除外）' : ''), p.bad.length ? 'warn' : 'ok');
-    };
+    const run = text => { const e = importStatementText(text, m, () => s.close()); if (e) { err.textContent = e; err.hidden = false; } };
     const body = h('div', { class: 'stack' },
-      h('p', { text: 'ChatGPT の回答をコピーしてから押してください（ChatGPT 以外で作った同じ形の JSON も取り込めます）。' }),
+      h('p', { text: 'ChatGPT の回答をコピーしてから押してください（ChatGPT 以外で作った同じ形の JSON も取り込めます。領収書の回答を貼り付けた場合は、領収書として取り込みます）。' }),
       btn('コピーした回答を取り込む', { cls: 'primary big', id: 'ci-ai-paste', icon: 'spark', onclick: async () => {
         try { const t = await navigator.clipboard.readText(); if (t && t.trim()) return run(t); } catch (e) { /* 貼り付け欄を使う */ }
         err.textContent = 'クリップボードを読めませんでした。下の欄に貼り付けて「取り込む」を押してください。'; err.hidden = false; ta.focus();
@@ -509,6 +526,8 @@ App.views.card = root => {
   }
 
   root.append(overBox, cardsBox, impBox, billedBox, histBox);
+  // 領収書の取り込み画面に貼り付けられたカード利用明細の回答を、ここで取り込む
+  if (CardUI.pendingAnswer) { const t = CardUI.pendingAnswer; CardUI.pendingAnswer = null; setTimeout(() => { const e = importStatementText(t, null); if (e) toast(e, 'err'); }, 0); }
   return refresh;
 };
 

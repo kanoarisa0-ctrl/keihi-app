@@ -1,6 +1,6 @@
 /* core.js — 共通ユーティリティと初期マスタ */
 'use strict';
-const APP_VERSION = '2.10.1';
+const APP_VERSION = '2.10.2';
 const SCHEMA_VERSION = 1;
 /* プレビュー版の判定: 本番のURL（kanoarisa0-ctrl.github.io）とテスト用の localhost 以外で開かれたときだけ true。
    プレビューでは本番データと保存場所（オリジン）が別になる。保存できない環境では、その場限りのメモリに保存する */
