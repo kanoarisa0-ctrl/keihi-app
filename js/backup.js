@@ -205,7 +205,8 @@ const Backup = (() => {
   }
   /* opts.onPart({blob, name, index, total}) は、そのファイルを保存し終えたら resolve する（次のファイルはその後に作る）。
      opts.isCancelled() が true になったら中止（成功記録は残さない） */
-  async function create(password, opts) {
+  async function create(password, opts) { const rel = typeof holdUpdate === 'function' ? holdUpdate() : () => {}; try { return await create0(password, opts); } finally { rel(); } } /* 処理中は更新で読み込み直さない */
+  async function create0(password, opts) {
     opts = opts || {};
     const cfg = Object.assign({}, config, opts.config || {});
     const progress = (stage, i, n) => { if (opts.onProgress) try { opts.onProgress(stage, i, n); } catch (e) { /* ignore */ } };
@@ -385,7 +386,8 @@ const Backup = (() => {
     }
     return res;
   }
-  async function restore(files, password, opts) {
+  async function restore(files, password, opts) { const rel = typeof holdUpdate === 'function' ? holdUpdate() : () => {}; try { return await restore0(files, password, opts); } finally { rel(); } } /* 処理中は更新で読み込み直さない */
+  async function restore0(files, password, opts) {
     opts = opts || {};
     const prep = await prepareRestore(files, password, opts.onProgress);
     return { prep, apply: () => applyRestore(prep, opts.onProgress) };

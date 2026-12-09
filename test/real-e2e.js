@@ -684,7 +684,7 @@ function makeReceiptPng(dir) {
   const waitInstalled = () => pollUntil(async () => !!navigator.serviceWorker.controller && (await caches.keys()).some(k => k.startsWith('keihi-app-')) &&
     !!(await caches.match(new URL('vendor/jpn.traineddata.gz.b64.txt', location.href).href, { cacheName: 'keihi-vendor-v1' })), null, '初回インストール');
 
-  await step('20. 新しい版を公開すると自動で検知して更新を案内し、本人が押したときだけ、データを保持したまま新版に切り替わる（言語データは再ダウンロードしない）', async () => {
+  await step('20. 新しい版を公開すると自動で検知し、処理中は案内だけ・「今すぐ更新」でデータを保持したまま新版に切り替わる（言語データは再ダウンロードしない）', async () => {
     await pageU.goto(BASE, { waitUntil: 'networkidle' });
     await pageU.waitForSelector('#app:not([hidden])', { timeout: 10000 });
     await waitInstalled();
@@ -695,6 +695,8 @@ function makeReceiptPng(dir) {
     assert.ok(d1, '言語データがキャッシュされていない');
     await pageU.waitForTimeout(1200); // Date ヘッダ（秒単位）で再取得の有無を判別するため
     await setBuild('e2e-new');
+    // v2.14.1〜 操作していなければ自動で切り替わる（test/update-e2e.js）。ここでは処理中（Updater.hold）にして「今すぐ更新」を確かめる
+    await pageU.evaluate(() => { window.__e2eHold = Updater.hold(); });
     await pageU.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await pageU.waitForSelector('#update-banner', { timeout: 60000 });
     assert.strictEqual(await vendorDate(), d1, '更新時に言語データ（約17MB）を再ダウンロードしている');
@@ -726,6 +728,7 @@ function makeReceiptPng(dir) {
     });
     await pageU.waitForTimeout(1200);
     await setBuild('e2e-new2');
+    await pageU.evaluate(() => { window.__e2eHold = Updater.hold(); });
     await pageU.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await pageU.waitForSelector('#update-banner', { timeout: 60000 });
     await Promise.all([pageU.waitForNavigation({ waitUntil: 'networkidle', timeout: 30000 }), pageU.click('#update-now')]);

@@ -954,4 +954,24 @@ t('照合の確信度（v2.14.0）: 金額・レートが近いだけで店名�
   const r3 = Fin.matchStatement(L1, [ep], {}, { rateHints: { HKD: 20 } });
   assert.strictEqual(r3[0].best, 'ep', '電子決済の支出を除外した');
 });
+t('自動更新（v2.14.1）: 旧版の画面（v2.14.0 以前）の判定・HTTP キャッシュを使わない更新確認・version.json はキャッシュしない', () => {
+  const fs = require('fs'), path = require('path');
+  const sw = fs.readFileSync(path.join(__dirname, '..', 'service-worker.js'), 'utf8');
+  const src = sw.slice(sw.indexOf('function isOldPageCache'), sw.indexOf('\n}\n', sw.indexOf('function isOldPageCache')) + 2);
+  const isOld = new Function(src + '; return isOldPageCache;')();
+  assert.strictEqual(isOld('keihi-app-2.13.0-4cb4046e27ed'), true);
+  assert.strictEqual(isOld('keihi-app-2.14.0-c213b6238767'), true);
+  assert.strictEqual(isOld('keihi-app-1.9.9-x'), true);
+  assert.strictEqual(isOld('keihi-app-2.14.1-x'), false);
+  assert.strictEqual(isOld('keihi-app-2.15.0-x'), false);
+  assert.strictEqual(isOld('keihi-app-3.0.0-x'), false);
+  assert.strictEqual(isOld('keihi-vendor-v1'), false);
+  assert.ok(/endsWith\('\/version\.json'\)\) return;/.test(sw), 'version.json をキャッシュしてしまう');
+  assert.ok(!/unregister|indexedDB|localStorage/.test(sw.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')), 'Service Worker がデータや登録に触れている');
+  const up = fs.readFileSync(path.join(__dirname, '..', 'js', 'updater.js'), 'utf8');
+  assert.ok(/updateViaCache: 'none'/.test(up));
+  assert.ok(!/unregister\(|indexedDB\.|localStorage\.clear|caches\.delete/.test(up), '更新の処理がデータ・キャッシュを消している');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.ok(html.includes('<script src="./js/updater.js"></script>') && !html.includes('serviceWorker.register'), 'index.html の登録が二重');
+});
 console.log('\n' + n + ' unit tests passed');

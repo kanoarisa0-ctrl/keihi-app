@@ -124,6 +124,8 @@ const server = http.createServer((req, res) => {
       } catch (e) { }
     }
     assert.strictEqual(ver, oldVer, '旧版に戻らない');
+    // v2.14.1〜 は戻す版も自動で適用される（読み込み直しの直後はデータの読み込みが終わっていないことがあるので待つ）
+    await page.waitForFunction(() => typeof Store !== 'undefined' && Store.st && Store.st.tx && Store.st.tx.get('mig-t2'), null, { timeout: 30000 });
     const back = await page.evaluate(async () => { const rc = Store.st.rc.get('mig-rc1'); const b = await Store.imageBlob(rc);
       return { n: Store.txs().length, added: (Store.st.tx.get('mig-new') || {}).payee, cat: Store.st.tx.get('mig-t2').cat, size: b && b.size }; });
     assert.deepStrictEqual(back, { n: made.txs + 1, added: '最新版で追加', cat: '交通費', size: made.size }, '旧版に戻したときにデータが読めない');

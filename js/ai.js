@@ -240,7 +240,8 @@ const AI = (() => {
   }
 
   /* 指定した領収書をAPIでまとめて読み取る。失敗しても画像はそのまま（未処理のまま残る） */
-  async function readWithApi(rcIds, opts) {
+  async function readWithApi(rcIds, opts) { const rel = typeof holdUpdate === 'function' ? holdUpdate() : () => {}; try { return await readWithApi0(rcIds, opts); } finally { rel(); } } /* 処理中は更新で読み込み直さない */
+  async function readWithApi0(rcIds, opts) {
     opts = opts || {};
     const out = { done: 0, failed: 0, notReceipt: 0, errors: [], costUsd: 0, spentUsd: null, budgetUsd: null };
     const ids = rcIds.filter(id => Store.st.rc.get(id));

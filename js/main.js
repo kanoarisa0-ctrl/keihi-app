@@ -49,7 +49,7 @@ function drawBanner() {
   else if (cs.lastError || cs.needLogin) { sync.className = 'sync warn'; sync.textContent = '同期エラー'; }
   else if (cs.pending) { sync.className = 'sync busy'; sync.textContent = '未同期 ' + cs.pending + '件'; }
   else { sync.className = 'sync ok'; sync.textContent = '同期済み'; }
-  if (window.__updateReady) b.append(h('div', { class: 'banner info', id: 'update-banner' }, h('span', { text: '新しいバージョンがあります（保存データはそのまま引き継がれます）' }),
+  if (window.__updateReady) b.append(h('div', { class: 'banner info', id: 'update-banner' }, h('span', { text: '新しいバージョンがあります。操作が終わると自動で切り替わります（データはそのまま）' }),
     h('button', { type: 'button', class: 'link', id: 'update-now', text: '今すぐ更新', onclick: () => {
       // 保存中の書き込み（まとめて変更した直後など）が終わってから切り替える
       const go = () => Promise.race([Store.flush(), new Promise(r => setTimeout(r, 5000))]).then(() => { if (typeof window.__updateReady === 'function') window.__updateReady(); else location.reload(); });

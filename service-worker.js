@@ -5,7 +5,7 @@
    - Cache Storage 以外（IndexedDB・localStorage＝利用者のデータ）には一切触れない
    - BUILD_ID は GitHub Actions のデプロイ時にアプリ本体のハッシュへ置換される（.github/workflows/deploy.yml）。
      そのため、アプリのファイルが変わればこのファイルのバイト列も変わり、ブラウザが自動で更新を検知する */
-const APP_VERSION = '2.14.0';
+const APP_VERSION = '2.14.1';
 const BUILD_ID = 'dev';
 const APP_CACHE = 'keihi-app-' + APP_VERSION + '-' + BUILD_ID;
 const VENDOR_CACHE = 'keihi-vendor-v1';
@@ -13,6 +13,13 @@ const DYNAMIC_CACHE = 'keihi-dynamic-v1';
 // v2.2.0 以前のキャッシュ名（'v2.1.0:static' 等）。移行時に言語データを再ダウンロードせず引き継ぐために参照する
 const LEGACY_CACHE_RE = /^v\d+\.\d+\.\d+:(static|dynamic)$/;
 const OWN_CACHE_RE = /^keihi-(app|vendor|dynamic)-/;
+// v2.14.0 以前（自動適用の仕組みが無い画面）のアプリ本体のキャッシュ名か
+function isOldPageCache(n) {
+  const m = /^keihi-app-(\d+)\.(\d+)\.(\d+)-/.exec(n);
+  if (!m) return false;
+  const v = [+m[1], +m[2], +m[3]];
+  return v[0] < 2 || (v[0] === 2 && (v[1] < 14 || (v[1] === 14 && v[2] < 1)));
+}
 
 const APP_ASSETS = [
   './',
@@ -29,6 +36,7 @@ const APP_ASSETS = [
   './js/todo.js',
   './js/cloud.js',
   './js/preview.js',
+  './js/updater.js',
   './vendor/ocr-worker.js',   // 自作の薄いラッパーのためアプリ本体扱い
   './manifest.json',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
@@ -136,12 +144,16 @@ self.addEventListener('install', e => {
     // 完全に終了されないと切り替わらないため、すぐ有効にする（開いている旧版の画面はそのまま動き、次に開いたときに最新版になる）
     const keys = await caches.keys();
     const fromLegacy = keys.some(n => LEGACY_CACHE_RE.test(n)) && !keys.some(n => n !== APP_CACHE && /^keihi-app-/.test(n));
-    if (!self.registration.active || fromLegacy) await self.skipWaiting();
+    // 例外2: v2.14.0 以前の画面からの更新。旧版の画面は「今すぐ更新」を押すか2回起動し直さないと切り替わらず、
+    // ホーム画面のアプリは再開されるだけのことが多いため、すぐ有効にして画面を読み込み直す（activate）。v2.14.1〜 の画面は自分で適用する
+    const fromOldPage = !!self.registration.active && keys.some(n => n !== APP_CACHE && isOldPageCache(n));
+    if (fromOldPage) self.__fromOldPage = true;
+    if (!self.registration.active || fromLegacy || fromOldPage) await self.skipWaiting();
   })().catch(err => { console.error('[SW] インストール失敗（旧版を継続使用）', err); throw err; }));
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil((async () => {
+  const done = (async () => {
     const keep = new Set([APP_CACHE, VENDOR_CACHE, DYNAMIC_CACHE]);
     // このアプリ自身のキャッシュだけを削除対象にする（同じオリジンの他アプリのキャッシュには触れない）
     for (const n of await caches.keys()) {
@@ -149,8 +161,18 @@ self.addEventListener('activate', e => {
     }
     await self.clients.claim();
     for (const c of await self.clients.matchAll()) c.postMessage({ type: 'SW_READY', version: APP_VERSION, build: BUILD_ID });
-  })());
+  })();
+  e.waitUntil(done);
+  // v2.14.0 以前の画面は新しい版を自分で読み込めないため、読み込み直す（データには触れない。入力途中の取引は下書きから復元できる）。
+  // 画面の読み込み直し（navigate）は有効化の完了後でないとできない（activate の中で待つと互いに待ち合って止まる）ため、完了後に行う
+  if (self.__fromOldPage) done.then(() => new Promise(r => setTimeout(r, 50))).then(reloadOldPages).catch(() => {});
 });
+async function reloadOldPages() {
+  self.__fromOldPage = false;
+  for (const c of await self.clients.matchAll({ type: 'window' })) {
+    try { if (c.navigate) await c.navigate(c.url); } catch (err) { console.warn('[SW] 画面の読み込み直しに失敗（次の起動で新しい版になる）', err); }
+  }
+}
 
 async function fromCache(url) {
   // 検索順を固定する（caches.match は作成順に検索するため、古い名前のキャッシュが優先されるのを防ぐ）。
@@ -169,6 +191,8 @@ self.addEventListener('fetch', e => {
   // Supabase（同期）・為替API・OCR/AIサービス等の外部APIはキャッシュしない（独自のフォールバックを別途持つため）
   if (urlObj.origin !== self.location.origin) return;
   if (urlObj.pathname.startsWith('/api')) return;
+  // 公開中の版の確認用（js/updater.js）。常に通信で取得し、キャッシュしない
+  if (urlObj.pathname.endsWith('/version.json')) return;
 
   // ページ遷移（ホーム画面からの起動・#receipts 等）は常にキャッシュ済みの index.html を返す
   const key = req.mode === 'navigate' ? abs('./index.html') : urlObj.origin + urlObj.pathname;

@@ -648,7 +648,8 @@ App.views.card = root => {
     for (const [k, v] of [...st.sel]) { const r = st.results.find(x => x.line.idx === k); if (!r || r.status === 'done' || (v && v !== 'new' && v !== 'skip' && !String(v).startsWith('refund:') && !(String(v).startsWith('multi:') ? okMulti(v) : r.cands.some(c => c.id === v)))) st.sel.delete(k); }
   }
   /* sel: 行番号 → 支出ID／'new'／'skip'／'refund:支出ID'。opts: { label, dup: 同じ支出を選んだため外した行の数 } */
-  async function applyImport(sel, opts) {
+  async function applyImport(sel, opts) { const rel = typeof holdUpdate === 'function' ? holdUpdate() : () => {}; try { return await applyImport0(sel, opts); } finally { rel(); } } /* 処理中は更新で読み込み直さない */
+  async function applyImport0(sel, opts) {
     const st = CardUI.imp; if (!st) return;
     opts = opts || {};
     const chosen = st.results.filter(r => sel.get(r.line.idx) && r.status !== 'done');

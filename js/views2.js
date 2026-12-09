@@ -524,7 +524,18 @@ App.views.config = root => {
     out.append(cloudSyncSection(refresh));
     out.append(section('データの保護', null,
       h('p', { class: 'note', id: 'persist-state', text: ps === true ? 'この端末のデータは、ブラウザに自動削除されないよう保護されています。' : ps === false ? 'ブラウザがデータの保護（自動削除の防止）を許可していません。ホーム画面に追加したアプリから使い、定期的に暗号化バックアップを作成してください。' : 'データの保護状態を確認できませんでした。定期的に暗号化バックアップを作成してください。' })));
-    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' })));
+    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' }),
+      typeof Updater !== 'undefined' ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', id: 'upd-check', text: '最新版を確認', onclick: async e => {
+        const b = e.currentTarget; b.disabled = true;
+        try {
+          const r = await Updater.check(true);
+          if (!r) toast(navigator.onLine === false ? 'オフラインのため確認できません' : '確認できませんでした', 'warn');
+          else if (r.waiting || r.installing) toast('新しい版を準備しています。操作が終わると自動で切り替わります', 'ok');
+          else if (r.error || Updater.stuckInfo()) toast('新しい版を準備できませんでした（' + (r.error || Updater.stuckInfo().err) + '）。今の版はそのまま使えます', 'warn');
+          else toast('最新版（v' + APP_VERSION + '）です', 'ok');
+        } finally { b.disabled = false; }
+      } })) : null,
+      (() => { const si = typeof Updater !== 'undefined' && Updater.stuckInfo(); return si ? h('p', { class: 'note warn', id: 'upd-stuck', text: '公開中の新しい版（v' + (si.version || '?') + '）をまだ準備できていません（' + si.err + '・' + si.n + '回）。今の版はそのまま使えます。通信できるときに自動で再試行します。' }) : null; })()));
   };
   root.append(out);
   return refresh;

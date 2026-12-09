@@ -38,6 +38,11 @@ jobs:
           sed -i "s/^const BUILD_ID = 'dev';$/const BUILD_ID = '${BUILD_ID}';/" dist/service-worker.js
           grep -q "^const BUILD_ID = '${BUILD_ID}';$" dist/service-worker.js
           echo "BUILD_ID=${BUILD_ID}"
+          # 公開中の版（アプリが「新しい版の準備が始まらない」状態を見つけるため。js/updater.js。Service Worker はキャッシュしない）
+          APP_VERSION=$(grep -oE "^const APP_VERSION = '[0-9.]+'" dist/service-worker.js | grep -oE "[0-9]+\.[0-9]+\.[0-9]+")
+          test -n "${APP_VERSION}"
+          printf '{"version":"%s","build":"%s"}\n' "${APP_VERSION}" "${BUILD_ID}" > dist/version.json
+          cat dist/version.json
 
       - name: Setup Pages
         uses: actions/configure-pages@v4

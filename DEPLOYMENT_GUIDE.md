@@ -39,7 +39,8 @@ MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホ�
 
 - `service-worker.js` がアプリの全ファイルをキャッシュし、オフラインでも起動する
 - 公開時に GitHub Actions がアプリ本体の内容ハッシュを `service-worker.js` の `BUILD_ID` に埋め込む（`const BUILD_ID = 'dev';` の行の形を変えないこと）
-- アプリのファイルが変わると、次にアプリを開いたときに新しい Service Worker が届き、画面に「新しいバージョンがあります」→「今すぐ更新」。本人がタップすると切り替わる（次回起動時は自動）
+- アプリのファイルが変わると、**利用者の端末で自動的に最新版に切り替わる**（v2.14.1〜、`js/updater.js`）：起動・再開（画面に戻る）のたびに `service-worker.js` を HTTP キャッシュなしで確認 → 新しい Service Worker が届く → 操作の途中でなければ自動で切り替え（途中なら終わるまで待ち、「新しいバージョンがあります」と「今すぐ更新」を表示）。v2.14.0 以前の画面からは、新しい Service Worker がすぐ有効になって画面を読み込み直す
+- 公開時に `version.json`（`{"version","build"}`）も作る（deploy.yml）。アプリはこれと動いている版を比べ、準備できない状態（ファイルの取得の失敗など）を設定画面に表示する。Service Worker はこのファイルをキャッシュしない
 - **手動でキャッシュ名を上げる必要はない**。資料だけの変更では BUILD_ID は変わらない
 - Service Worker が消すのはこのアプリのキャッシュ（`keihi-app-*` / `keihi-vendor-*` / `keihi-dynamic-*` と旧 `v*:static`）だけ。**IndexedDB・localStorage には触れない**（データは更新で消えない）
 - `vendor/` のライブラリは不変扱い（中身を変えるときはファイル名を変える）。`js/`・`vendor/` にファイルを追加したら `service-worker.js` の APP_ASSETS / VENDOR_ASSETS に追加（漏れは単体テストで検出）
@@ -57,7 +58,7 @@ MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホ�
    git revert --no-edit <問題のコミット>     # マージコミットなら: git revert -m 1 <マージコミット>
    git push origin main
    ```
-3. Actions の成功を確認 → 利用者の端末に「新しいバージョンがあります」が出る → 更新
+3. Actions の成功を確認 → 利用者の端末は次に開いた（戻った）ときに自動で切り替わる
 4. 端末側で画面が開かない場合：ホーム画面のアプリを**削除しない**。Safari で公開URLを開き直す／しばらく待って再度開く。データが見えない場合は BACKUP_GUIDE.md の復元手順へ
 5. 原因・対処を CHANGELOG.md と HANDOFF.md「既知の不具合」に記録
 

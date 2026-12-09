@@ -1,7 +1,7 @@
 # 開発ガイド: MY FINANCE（旧称: アスリート収支ノート / リポジトリ名 keihi-app）
 
 > 新しいセッション（別アカウント・別のAIを含む）は、まずこのファイル → **HANDOFF.md**（現状・未完了・不具合・次の作業）→ MASTER_BRIEF.md（**L節＝確定仕様の総覧**、K節）→ TODO.md → CHANGELOG.md（過去の不具合。元に戻さない）→ DATA_SCHEMA.md の順に読むこと。
-> **本番は `main`（v2.14.0、2026-12-09 公開：カード明細の照合画面の操作性 K-33。v2.13.0 取り込みの入口 K-32・v2.12.0 照合画面 K-31）。開発ブランチは `feature/update-management`（本番と同じ）**。**本番公開は本人の暗号化バックアップの確認後だけ**（2026-12-08 の指示。開発ブランチでの修正・テストは進めてよい）。公開後は HANDOFF.md 0章を更新する。公開前の v2.2.0 は `release/v2.2.0`
+> **本番は `main`（v2.14.0、2026-12-09 公開：カード明細の照合画面の操作性 K-33。v2.13.0 取り込みの入口 K-32・v2.12.0 照合画面 K-31）。開発ブランチは `feature/update-management`（v2.14.1 未公開：自動更新の修正 K-34）**。**本番公開は本人の暗号化バックアップの確認後だけ**（2026-12-08 の指示。開発ブランチでの修正・テストは進めてよい）。公開後は HANDOFF.md 0章を更新する。公開前の v2.2.0 は `release/v2.2.0`
 
 ## アプリの目的
 
@@ -81,7 +81,7 @@
 - 為替: Frankfurter API（オンライン時のみ、キャッシュあり）
 - 同期（任意）: Supabase（supabase-js は設定時のみ CDN から読み込み）
 - 同梱ライブラリ: `vendor/`（Tesseract.js, PDF.js, JSZip, SheetJS）
-- テスト（v2.8.0、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体58件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ カード明細の自動照合13（`card2-e2e`、v2.8.0）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 7×2（`touch-e2e`、WebKit と Chromium。v2.12.0 で照合画面 T7）** ＋ 既存データの移行3（`migrate-e2e`、本物の v2.2.0 からの更新）＋ 読み取り方針・簡単登録6（`quick-e2e`）＋ ChatGPT 一括読み取り 9×2（`gptrun-e2e`、Chromium と WebKit）＋ **一覧の一括操作 11×2（`bulk-e2e`、v2.9.0、Chromium と WebKit）** ＋ **実際の使い方に近い大きな流れ8（`scenario-e2e`、v2.10.0：遠征3つ・3通貨・カード2枚・領収書55枚・明細124行・オフライン・再開・再取り込み）** ＋ **回答待ちの管理・貼り付け・PDF 8×2×2（`paste-e2e`、v2.11.0：iPhone と Mac の画面、Chromium と WebKit）** ＋ **キーボード表示・入力画面 7×2（`kb-e2e`、v2.11.0：visualViewport の代役で iOS のキーボードを再現、Chromium と WebKit のダーク）** ＋ **カード明細の取り込み 8×2（`cardimp-e2e`、v2.13.0：入口・カードごと・行の修正・複数の領収書で1件の決済・私的利用、Chromium と WebKit）** ＋ **照合画面の操作性 7×2（`cmsafe-e2e`、v2.14.0：戻る・反映せず戻る・該当なし・保留・選択解除・明示した分だけ確定・弱い候補、Chromium と WebKit）** ＋ **ChatGPT の回答の自動判別5（`route-e2e`、v2.10.2：領収書 K…／明細 S… の混在・両方の画面から取り込み・重複防止）**。中継サーバーは `npm run test:worker`（16件）
+- テスト（v2.8.0、実ブラウザ・アプリのコードは模擬なし。詳細は TEST_GUIDE.md）: `npm test` ＝ 単体58件（`test/unit.js`）＋ E2E 21（`real-e2e`）＋ バックアップ7（`backup-e2e`）＋ AI読み取り3（`ai-e2e`、本物の中継サーバーのコード＋仮想パスキー）＋ カード・精算・申告8（`card-e2e`）＋ カード明細の自動照合13（`card2-e2e`、v2.8.0）＋ 性能・やること9（`perf-e2e`、取引5,000件・領収書2,000件）＋ 同期12（`sync-e2e`、偽Supabase＋2端末）＋ 入力保護・回帰12（`ux-e2e`）＋ プレビュー2（`preview-e2e`）＋ **iPhone のタッチ操作 7×2（`touch-e2e`、WebKit と Chromium。v2.12.0 で照合画面 T7）** ＋ 既存データの移行3（`migrate-e2e`、本物の v2.2.0 からの更新）＋ 読み取り方針・簡単登録6（`quick-e2e`）＋ ChatGPT 一括読み取り 9×2（`gptrun-e2e`、Chromium と WebKit）＋ **一覧の一括操作 11×2（`bulk-e2e`、v2.9.0、Chromium と WebKit）** ＋ **実際の使い方に近い大きな流れ8（`scenario-e2e`、v2.10.0：遠征3つ・3通貨・カード2枚・領収書55枚・明細124行・オフライン・再開・再取り込み）** ＋ **回答待ちの管理・貼り付け・PDF 8×2×2（`paste-e2e`、v2.11.0：iPhone と Mac の画面、Chromium と WebKit）** ＋ **キーボード表示・入力画面 7×2（`kb-e2e`、v2.11.0：visualViewport の代役で iOS のキーボードを再現、Chromium と WebKit のダーク）** ＋ **カード明細の取り込み 8×2（`cardimp-e2e`、v2.13.0：入口・カードごと・行の修正・複数の領収書で1件の決済・私的利用、Chromium と WebKit）** ＋ **照合画面の操作性 7×2（`cmsafe-e2e`、v2.14.0：戻る・反映せず戻る・該当なし・保留・選択解除・明示した分だけ確定・弱い候補、Chromium と WebKit）** ＋ **自動更新 6×2（`update-e2e`、v2.14.1：本番 v2.13.0 からの更新・操作中は待つ・準備できないときは今の版を残す、Chromium と WebKit）** ＋ **ChatGPT の回答の自動判別5（`route-e2e`、v2.10.2：領収書 K…／明細 S… の混在・両方の画面から取り込み・重複防止）**。中継サーバーは `npm run test:worker`（16件）
   - `ai-e2e.js` は `worker/node_modules`（`@anthropic-ai/sdk`）が必要: 初回は `npm run test:worker` か `cd worker && npm install`
   - 並行してテストする場合はポートを変える: `E2E_PORT=8866 AI_E2E_PORT=8868 UX_E2E_PORT=8870 PERF_E2E_PORT=8880 SYNC_E2E_PORT=8883 SYNC_E2E_SB_PORT=8884 npm test`
   - `npm test` は最初に失敗したテストファイルで止まる（後のファイルは実行されない）点に注意
@@ -107,10 +107,10 @@
 ## 開発ルール
 
 - 作業前に `git status` と `git log` で状態を確認
-- 変更後は必ず `npm test`（全21ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
+- 変更後は必ず `npm test`（全22ファイル）を全件PASSさせてからコミット。`worker/` を変更したら `npm run test:worker` も
 - コミット前に `node --check js/*.js` で構文確認（1行の文の途中に `//` コメントを入れると以降が無効になり、アプリが起動しなくなった事例あり）
 - 新機能・修正には対応するテストを追加
-- **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、「新しいバージョンがあります」バナーを表示（本人のタップで切替、次回起動時は自動）。**手動でキャッシュ名を上げる必要はない**
+- **更新管理（v2.3.0〜）**：デプロイ時に GitHub Actions がアプリ本体のハッシュを `service-worker.js` の `BUILD_ID` に埋め込む。アプリのファイルが変われば利用者の端末で自動的に更新が検知され、**操作の途中でなければ自動で切り替わる**（v2.14.1〜 `js/updater.js`。起動・再開のたびに確認、入力画面・入力中・長い処理の間は待ち「新しいバージョンがあります」を表示。長い処理は `holdUpdate()` で囲む）。**手動でキャッシュ名を上げる必要はない**。公開時に `version.json` も作る。**Service Worker の登録を外す・データやキャッシュを消す方式の「復旧」は入れない**（取得に失敗し続けるとオフラインで起動できなくなる）
   - `const BUILD_ID = 'dev';` の行の形を変えない（デプロイ時の置換対象。単体テストで検査）
   - 版数表記は `js/core.js` APP_VERSION・`service-worker.js` APP_VERSION・`package.json` version の3か所を **同じ値** にする（単体テストで検査）。機能リリース時に上げる
   - `js/` や `vendor/` にファイルを追加したら `service-worker.js` の APP_ASSETS / VENDOR_ASSETS に追加する（漏れは単体テストで検出）
@@ -180,6 +180,7 @@ keihi-app/
 │  ├─ bulk.js   一覧の複数選択と一括操作（BulkOps＝計算・Bulk＝画面。Bulk.bar／Bulk.openActions。新しい一覧にも使う）
 │  ├─ ai.js / ai-prompt.js  AI読み取り
 │  ├─ gptq.js   ChatGPT回答待ちの管理（GptQueue：領収書のバッチ＋明細の依頼 kh_card_ai_req、一覧・破棄・再送、やることの項目）
+│  ├─ updater.js 新しい版の確認と自動適用（Updater・holdUpdate。Service Worker の登録もここ）
 │  ├─ clip.js   クリップボードからの貼り付け（Clip：⌘V・「貼り付け」ボタン・貼り付け欄、読めない環境の案内）
 ├─ vendor/               同梱ライブラリ・OCR言語データ（`vendor/pdf-cmaps/`＝PDF.js の日本語 cMap。PDF を開くときは必ず cMapUrl を指定）
 ├─ icons/                アプリアイコン（PNG・SVG）

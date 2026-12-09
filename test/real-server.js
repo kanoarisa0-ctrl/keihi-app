@@ -29,6 +29,10 @@ const server = http.createServer((req, res) => {
     p = p.slice(PREFIX.length);
   }
   if (p === '/' || p === '') p = '/index.html';
+  if (p === '/version.json') { // 公開時に作られるファイル（.github/workflows/deploy.yml）の再現
+    if (!testBuild) { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, { 'content-type': MIME['.json'], 'cache-control': 'no-store' }); return res.end(JSON.stringify({ version: 'test', build: testBuild }));
+  }
   const f = path.join(ROOT, path.normalize(p));
   if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end('not found: ' + p); }
   const headers = { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' };
