@@ -158,9 +158,10 @@ const STATEMENT = {
     const iR = await lineOf(page, 'RESTAURANT LUMIERE PARIS');
     await showLine(page, iR);
     const m = await page.$eval('.cm-line[data-line="' + iR + '"] .cm-match', el => ({ cls: el.className, cand: el.dataset.cand, text: el.textContent }));
-    assert.strictEqual(m.cand, 'multi:m1,m2', JSON.stringify(m)); assert.match(m.cls, /best/); assert.match(m.text, /2件の合計/); assert.match(m.text, /Restaurant Lumière ＋ Restaurant Lumière/);
-    await page.check('#ci-pick-' + iR);
-    await bulk(page, 'cm-do-apply');
+    assert.strictEqual(m.cand, 'multi:m1,m2', JSON.stringify(m)); assert.match(m.cls, /sugg/); assert.match(m.text, /候補（未選択）/); assert.match(m.text, /2件の合計/); assert.match(m.text, /Restaurant Lumière ＋ Restaurant Lumière/);
+    await page.click('#ci-use-' + iR); // 本人が選ぶ → 確定の対象にチェックが入る
+    assert.ok(await page.isChecked('#ci-pick-' + iR));
+    await page.click('#cm-confirm');
     await okDlg(page);
     const [a, b] = [await tx(page, 'm1'), await tx(page, 'm2')];
     assert.strictEqual(a.billed + b.billed, 8650); assert.deepStrictEqual([a.billed, b.billed, a.fee, b.fee], [5190, 3460, 150, 100]);
@@ -213,8 +214,8 @@ const STATEMENT = {
     const nu = await page.evaluate(() => Store.txs().find(t => t.payee === 'UBER TRIP'));
     assert.ok(nu && nu.src === 'card-import' && nu.billed === 2400 && nu.card === 'cdB' && nu.tripId === 'T1', JSON.stringify(nu));
     await showLine(page, iM);
-    await page.check('#ci-pick-' + iM);
-    await bulk(page, 'cm-do-apply');
+    if (await page.$('#ci-use-' + iM)) await page.click('#ci-use-' + iM); else await page.check('#ci-pick-' + iM);
+    await page.click('#cm-confirm');
     await okDlg(page);
     const e1 = await tx(page, 'e1');
     assert.deepStrictEqual([e1.billed, e1.fee], [3300, 100]);

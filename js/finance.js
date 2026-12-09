@@ -277,10 +277,14 @@ const Fin = (() => {
     else if (fxT && rc && rc.cls === 'off' && ps >= 0.5) { how = 'rate'; base = 0; } // 店名は近いがレートが現実的でない → 通常は表示しない
     if (!how) return null;
     const off = !!(rc && rc.cls === 'off');
+    // 登録済みの支払い方法がカード以外（現金など）の支出は、カード明細の相手として不自然（v2.14.0）
+    const nonCard = !!(t.method && /現金|cash|振込|振替|口座/i.test(t.method) && !/カード|クレジット|card/i.test(t.method) && !(opt.cardNames && opt.cardNames.has(t.method)) && !t.card); /* 電子決済はカード経由のことがあるので対象外にしない */
+    // 確信度が低い候補（v2.14.0）: 店名が似ておらず利用日も離れている／現金などで払った支出。表示はするが最有力にしない
+    const weak = nonCard || (ps < 0.35 && dd >= 2) || (how === 'rate' && ps < 0.2 && dd >= 1);
     // 外貨の金額が一致しても、逆算レートが現実的でなければ（通貨の読み違い等）確実とはしない
     const penalty = how === 'foreign' && off ? 30 : 0;
-    const score = off && how === 'rate' ? 0 : base - penalty + (DAY_WINDOW - dd) * 3 + Math.round(ps * 25) + (tc && opt.card && tc.id === opt.card.id ? 5 : 0);
-    return Object.assign({ id: t.id, score, how, dd, ps: Math.round(ps * 100) / 100, diff: line.amount - eff }, rate ? { rate, rc } : {}, off ? { off: true } : {});
+    const score = off && how === 'rate' ? 0 : Math.max(0, base - penalty + (DAY_WINDOW - dd) * 3 + Math.round(ps * 25) + (tc && opt.card && tc.id === opt.card.id ? 5 : 0) - (nonCard ? 25 : 0) - (weak ? 10 : 0));
+    return Object.assign({ id: t.id, score, how, dd, ps: Math.round(ps * 100) / 100, diff: line.amount - eff }, rate ? { rate, rc } : {}, off ? { off: true } : {}, weak ? { weak: true } : {}, nonCard ? { nonCard: true } : {});
   }
   /* 返金・取消（マイナスの行）の元になった支出の候補: 同じカード・店名が近い・返金額が支払額以下・180日以内 */
   function refundCands(line, txs, opt) {
@@ -393,7 +397,8 @@ const Fin = (() => {
     const open = res.filter(r => r.status === 'none');
     // 全体の割り当て: 明細全体と支出全体の組み合わせで点数の合計が最大になるように決める（同じ店・同じ日の複数の利用でも、
     // 1行ずつ高い順に取ると別の行の正解を奪うことがあるため）。1つの支出は1行だけ
-    const bestIds = assignMax(open.map(r => r.cands));
+    // 確信度が低い候補（weak）は割り当てに使わない＝最有力にしない（一覧には出す）
+    const bestIds = assignMax(open.map(r => r.cands.filter(c => !c.weak)));
     open.forEach((r, i) => { const id = bestIds[i]; if (id) { r.best = id; r.bestScore = r.cands.find(c => c.id === id).score; } });
     // 確実な一致
     // 同じ日・同じ店・同じ金額の行どうし（どちらに割り当てても同じ）は競合とみなさない
@@ -439,7 +444,7 @@ const Fin = (() => {
       const bests = new Set(open.map(r => r.best).filter(Boolean));
       for (const r of open) {
         if (!r.best || String(r.best).startsWith('multi:') || !inMulti.has(r.best)) continue;
-        const c = r.cands.find(x => !inMulti.has(x.id) && !bests.has(x.id));
+        const c = r.cands.find(x => !x.weak && !inMulti.has(x.id) && !bests.has(x.id));
         r.best = c ? c.id : null; r.bestScore = c ? c.score : 0; if (c) bests.add(c.id);
       }
     }

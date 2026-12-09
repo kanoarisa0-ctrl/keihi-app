@@ -146,7 +146,11 @@ const STATEMENT = {
 
   await step('K4. 確実な一致をまとめて確定: 手数料込みの確定請求額・実質レート、外貨の金額はそのまま、暫定額と変更履歴を記録', async () => {
     await tab(page, 'sure');
-    await page.click('#cm-sure');
+    assert.ok(await page.isDisabled('#cm-confirm'), 'チェック前から確定できる');
+    await page.click('#cm-sure'); // 確実な一致にチェック（まだ反映しない）
+    assert.strictEqual(await page.evaluate(() => Store.st.tx.get('u1').billed), undefined, 'チェックだけで反映した');
+    assert.match(await page.textContent('#cm-dock-n'), /確定対象 1件/);
+    await page.click('#cm-confirm');
     await okDlg(page);
     const u1 = await tx(page, 'u1');
     assert.deepStrictEqual([u1.billed, u1.amount, u1.cur, u1.fee], [24912, 150, 'EUR', 400]);
@@ -167,18 +171,18 @@ const STATEMENT = {
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForSelector('#cm-session');
     assert.strictEqual(await page.getAttribute('#cm-body', 'data-tab'), 'review', '要確認が最初に開かない');
-    // 逆算レート（2010円 ÷ 12 EUR = 167.50円）を表示し、最有力として強調・選択済み。レートが不自然な u2b（67円）・u2c（502円）は通常表示しない
-    const row = page.locator('.cm-match.best[data-cand="u2"]');
-    assert.ok(await row.isVisible(), '最有力が強調されていない');
+    // 逆算レート（2010円 ÷ 12 EUR = 167.50円）を表示し、有力な候補として見せるが選択はしない（v2.14.0）。レートが不自然な u2b（67円）・u2c（502円）は通常表示しない
+    const row = page.locator('.cm-match.sugg[data-cand="u2"]');
+    assert.ok(await row.isVisible(), '有力な候補が表示されていない');
     assert.match(await row.textContent(), /167\.50円/);
-    assert.match(await row.textContent(), /最有力/);
-    assert.ok(await page.isChecked('[id^="ci-c-"][id$="-u2"]'), '最有力が選ばれていない');
+    assert.match(await row.textContent(), /候補（未選択）/);
+    assert.ok(!(await page.isChecked('[id^="ci-c-"][id$="-u2"]')), '候補が表示されているだけで選択済みになっている');
     assert.ok(!(await page.isVisible('[data-cand="u2b"]')), 'レートが不自然な候補が通常表示に出ている');
     // 除外した候補も必要なら確認できる
     const ln = page.locator('.cm-line:has(.cm-match[data-cand="u2"])');
     assert.ok(!(await page.isVisible('[data-cand="u2x"]')), 'レートが合わない候補が通常表示に出ている');
     await ln.locator('details.cm-more > summary').click();
-    assert.ok(await page.isVisible('.cm-row.best[data-cand="u2"]') && await page.isVisible('[id^="ci-new-"]'), '候補・ほかの選択肢が開かない');
+    assert.ok(await page.isVisible('.cm-row.best[data-cand="u2"]') && await page.isVisible('[id^="ci-norc-"]'), '候補・ほかの選択肢が開かない');
     await ln.locator('details.cm-hidden > summary').click();
     assert.ok(await page.isVisible('.cm-row[data-cand="u2x"]'), 'レートが合わない候補を開いて確認できない');
     await ln.locator('details.cm-more > summary').click();
@@ -201,11 +205,16 @@ const STATEMENT = {
   });
 
   await step('K6. 要確認の行をまとめて選んで最有力・返金の元の支出で確定、領収書がない明細をまとめて登録（返金は実際の支払額から差し引く）', async () => {
-    for (const p of ['CB*SQ PARIS 75011', 'TAXI G7']) await pick(page, await lineOf(page, p));
+    // 候補にチェックしただけでは確定しない → 「この領収書にする」で選ぶと確定の対象になる
+    const iS = await lineOf(page, 'CB*SQ PARIS 75011');
+    await pick(page, iS);
+    assert.ok(await page.isDisabled('#cm-confirm'), '未選択の候補が確定の対象になった');
+    for (const p of ['CB*SQ PARIS 75011', 'TAXI G7']) await page.click('#ci-use-' + await lineOf(page, p));
     const rf = await page.evaluate(() => CardUI.imp.lines.find(l => l.amount < 0).idx);
-    await pick(page, rf);
+    await page.click('#ci-use-' + rf);
     assert.match(await page.textContent('#bulk-sum'), /3件選択/);
-    await bulk(page, 'cm-do-apply');
+    assert.match(await page.textContent('#cm-dock-n'), /確定対象 3件/);
+    await page.click('#cm-confirm');
     await okDlg(page);
     await tab(page, 'norc');
     await page.click('#cm-new-all');

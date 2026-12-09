@@ -22,6 +22,7 @@ function openCardImport(cardId) {
   if (cardId) { CardUI.card = cardId; const c = cardById(cardId); if (c && cardMethods().includes(c.name)) CardUI.method = c.name; }
   CardUI.goImport = true;
   const cur = (location.hash || '').slice(1).split('?')[0];
+  if (cur && cur !== 'card') CardUI.from = cur;
   if (cur === 'card' && typeof refreshFn === 'function' && refreshFn) refreshFn(); else location.hash = 'card';
 }
 /* 照合の条件: 取り込むカード・取引のカード・覚えた表記ゆれ・前回までに取り込んだ行（別形式の同じ明細の重複防止） */
@@ -31,16 +32,17 @@ function cardMatchOpts(cardId) {
   // 参考レートの補助: 端末に記録した直近の取得レートと、通貨ごとの直近の入力レート
   const S = Store.st.settings, hints = {};
   for (const cur of S.currencies || []) { const r = (typeof FX !== 'undefined' && FX.cachedRate(cur)) || (S.rates && S.rates[cur]); if (cur !== 'JPY' && r > 0) hints[cur] = r; }
-  return { card: cardById(cardId), cardOf: t => (t.card ? cardById(t.card) : null), alias: S.cardAlias || {}, prior, rateHints: hints };
+  return { card: cardById(cardId), cardOf: t => (t.card ? cardById(t.card) : null), alias: S.cardAlias || {}, prior, rateHints: hints, cardNames: new Set(Fin.cards(S).map(c => c.name)) };
 }
 
 App.views.card = root => {
+  const topBox = h('div', { class: 'cm-top', id: 'cm-top' }), dockBox = h('div', { class: 'cm-dock', id: 'cm-dock' });
   const cardsBox = h('div', { class: 'stack' }), overBox = h('div', { class: 'stack', id: 'cm-over' }), billedBox = h('div', { class: 'stack' }), impBox = h('div', { class: 'stack' }), histBox = h('div');
   if (!CardUI.imp) { const s = CardSession.load(); if (s) { CardUI.imp = s; runMatch(); } } // 取り込み途中の明細を、今の登録内容で照合し直して続きから
   const refresh = () => {
     // 入力中に他の保存で再描画されて、入力途中の値やカーソル位置を失わないようにする
     if (document.activeElement && root.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
-    drawCards(); drawOver(); drawBilled(); drawImport(); drawHist();
+    drawTop(); drawCards(); drawOver(); drawBilled(); drawImport(); drawHist();
     // ホームの「カード明細取り込み」などから開いたとき: 取り込みの方法へ（取り込み途中なら照合状況へ）
     if (CardUI.goImport) { CardUI.goImport = false; goTo(CardUI.imp ? '#cm-over' : '#ci-start'); }
   };
@@ -99,17 +101,22 @@ App.views.card = root => {
   };
   // 返金の元の支出がはっきりしていれば（候補が1件、または全額一致で次点より明らかに高い）それを初期の選択にする
   const refundDefault = r => r.cands.length && (r.cands.length === 1 || (r.cands[0].full && r.cands[0].score - r.cands[1].score >= 20)) ? 'refund:' + r.cands[0].id : null;
-  /* 各行で今選ばれているもの: 本人が選んだもの → 確実な一致 → 最有力（全体の割り当て）。本人の選択と重なる初期値は外す（同じ支出を2行に紐付けない） */
+  /* 各行で選ばれているもの（v2.14.0）: 本人が選んだもの、または確実な一致（確定候補）だけ。最有力の候補は「候補（未選択）」として見せるだけで、
+     選んだことにはしない（間違った候補をまとめて反映しないため）。st.sel の値 '' は「選択解除」（候補も出さない）。保留中の行は確定しない */
   function choices(st) {
-    const R = (st.results || []).filter(r => r.status !== 'done' && r.status !== 'outside'), out = new Map(), owner = new Map();
-    for (const r of R) { const v = st.sel.get(r.line.idx); if (v != null) { out.set(r.line.idx, v); selIds(v).forEach(id => owner.set(id, r.line.idx)); } }
+    const R = (st.results || []).filter(r => r.status !== 'done' && r.status !== 'outside'), out = new Map(), owner = new Map(), sugg = new Map();
+    for (const r of R) { const v = st.sel.get(r.line.idx); if (v != null) { out.set(r.line.idx, v || null); selIds(v).forEach(id => owner.set(id, r.line.idx)); } }
     for (const r of R) {
       if (out.has(r.line.idx)) continue;
-      const d = r.status === 'matched' ? r.pick : r.status === 'cands' ? r.best : r.status === 'refund' ? refundDefault(r) : null;
-      const ids = selIds(d);
+      const d = lineCat(st, r) === 'sure' ? r.pick : null, ids = selIds(d);
       if (d && !ids.some(id => owner.has(id))) { out.set(r.line.idx, d); ids.forEach(id => owner.set(id, r.line.idx)); } else out.set(r.line.idx, null);
     }
-    return { get: idx => out.has(idx) ? out.get(idx) : null, owner };
+    for (const r of R) {
+      if (out.get(r.line.idx) || st.sel.get(r.line.idx) === '') continue;
+      const d = r.status === 'cands' ? r.best : r.status === 'refund' ? refundDefault(r) : r.status === 'matched' ? r.pick : null, ids = selIds(d);
+      if (d && !ids.some(id => owner.has(id))) sugg.set(r.line.idx, d);
+    }
+    return { get: idx => out.has(idx) ? out.get(idx) : null, sugg: idx => sugg.get(idx) || null, owner };
   }
   const tripName = id => { const tr = id && Store.all('trip').find(x => x.id === id); return tr ? tr.name : ''; };
   const lineMeta = (st, r, ch) => {
@@ -149,7 +156,7 @@ App.views.card = root => {
     Store.txs().forEach(t => { if (t.kind === 'exp' && (t.cardMatched || Fin.isCard(t))) months.add(String(t.date || '').slice(0, 7)); });
     ((CardUI.imp && CardUI.imp.lines) || []).forEach(l => months.add(String(l.date || '').slice(0, 7)));
     const ms = [...months].filter(m => /^\d{4}-\d{2}$/.test(m)).sort().reverse();
-    const set = (k, v) => { f[k] = v; CardUI.picked.clear(); drawOver(); };
+    const set = (k, v) => { f[k] = v; drawOver(); };
     const label = [f.card && cardById(f.card) ? cardById(f.card).name : '', f.trip ? (f.trip === '-' ? '遠征なし' : tripName(f.trip)) : '', f.month ? ymLabel(f.month) : ''].filter(Boolean);
     const d = h('details', { class: 'cm-filters', id: 'cm-filters', open: !!CardUI.fOpen },
       h('summary', {}, h('span', { text: '絞り込み' }), h('b', { id: 'cm-f-now', text: label.length ? label.join('・') : 'すべて' })),
@@ -177,10 +184,12 @@ App.views.card = root => {
   const txAmt = t => t.cur !== 'JPY' ? money(t.amount, t.cur) : yen(Calc.eff(t));
   const candTags = (r, c, t) => {
     const out = [];
-    if (c && (r.best === c.id || r.pick === c.id)) out.push(pill(r.status === 'matched' ? '確実' : '最有力', 'ok'));
+    if (c && (r.best === c.id || r.pick === c.id)) out.push(pill(r.status === 'matched' ? '確実' : '有力', 'ok'));
     if (t && Fin.locked(t)) out.push(pill('申請済み', 'warn'));
     if (c && c.how === 'payee') out.push(pill('店名と日付だけ', 'warn'));
     if (c && c.off) out.push(pill('レートが不自然', 'warn'));
+    if (c && c.nonCard) out.push(pill('カード以外の支払い', 'warn'));
+    else if (c && c.weak) out.push(pill('店名・日付が離れている', 'warn'));
     if (t && t.cur === 'JPY' && c && c.diff) out.push(pill('差 ' + (c.diff > 0 ? '+' : '−') + yen(Math.abs(c.diff)), 'warn'));
     return out.length ? h('span', { class: 'cm-tags' }, out) : null;
   };
@@ -201,19 +210,24 @@ App.views.card = root => {
   const ST_TONE = { sure: 'ok', review: 'warn', norc: '', hold: '' };
   /* 明細の1行（iPhone はカード型、Mac は表の1行） */
   function lineItem(st, r, ch, cat) {
-    const l = r.line, idx = l.idx, v = ch.get(idx), isRf = r.status === 'refund', isMulti = !!v && String(v).startsWith('multi:');
+    const l = r.line, idx = l.idx, chosen = ch.get(idx), sug = chosen ? null : ch.sugg(idx), v = chosen || sug, isRf = r.status === 'refund', isMulti = !!v && String(v).startsWith('multi:');
+    const held = !!(st.hold && st.hold.has(idx));
     const vid = v && !/^(new|skip)$/.test(v) && !isMulti ? String(v).replace(/^refund:/, '') : null, t = vid ? Store.st.tx.get(vid) : null;
     const c = t ? (r.cands.find(x => x.id === vid) || r.hidden.find(x => x.id === vid)) : null;
     const mts = isMulti ? selIds(v).map(id => Store.st.tx.get(id)).filter(Boolean) : [], mc = isMulti ? (r.multi || []).find(x => x.id === v) || null : null;
-    const choose = val => { st.sel.set(idx, val); CardSession.save(st); drawOver(); };
-    const match = mts.length ? h('div', { class: 'cm-match multi' + (v === r.best ? ' best' : ''), 'data-cand': v }, ...multiCells(r, mc, mts))
-      : t ? h('div', { class: 'cm-match' + (vid === r.best || vid === r.pick ? ' best' : ''), 'data-cand': t.id }, ...candCells(r, c, t))
-      : h('div', { class: 'cm-match none' }, h('span', { class: 'muted', text: v === 'new' ? '新規の支出として登録' : v === 'skip' ? '私的利用・対象外（経費にしない）' : isRf ? (r.cands.length ? '元の支出を選んでください' : '元の支出が見つかりません') : r.cands.length ? '候補から選んでください' : '支出の候補なし（領収書なし）' }));
+    // 本人が選ぶと確定の対象にチェックが入る（確定は下の「確定」ボタン）。保留は外れる
+    const choose = val => { st.sel.set(idx, val); st.hold.delete(idx); CardUI.picked.add(idx); CardSession.save(st); drawOver(); };
+    const cls = chosen ? ' chosen' : sug ? ' sugg' : '';
+    const head = sug ? h('div', { class: 'cm-mhead' }, pill('候補（未選択）', ''), btn('この領収書にする', { cls: 'sm primary', id: 'ci-use-' + idx, onclick: () => choose(sug) }))
+      : chosen && (t || mts.length) ? h('div', { class: 'cm-mhead' }, pill(isRf ? '返金の元に選択中' : '選択中', 'ok')) : null;
+    const match = mts.length ? h('div', { class: 'cm-match multi' + cls, 'data-cand': v }, head, ...multiCells(r, mc, mts))
+      : t ? h('div', { class: 'cm-match' + cls, 'data-cand': t.id }, head, ...candCells(r, c, t))
+      : h('div', { class: 'cm-match none' + (chosen ? ' chosen' : '') }, h('span', { class: chosen ? '' : 'muted', text: chosen === 'new' ? '選択中：該当なし（領収書なしで新規登録）' : chosen === 'skip' ? '選択中：私的利用・経費対象外' : held ? '保留中（あとで確認）' : st.sel.get(idx) === '' ? '未選択（下から選んでください）' : isRf ? (r.cands.length ? '元の支出を選んでください' : '元の支出が見つかりません') : r.cands.length ? '確かな候補なし（「領収書を選ぶ」から選べます）' : '領収書の候補なし' }));
     // ほかの候補・選択肢（一致度の高い順。レートが不自然な候補は奥に）
     const name = 'ci-c-' + idx;
     // 行は <label> にしない（中の領収書ボタンをタップしたとき、iPhone の Safari で選択に回されないように）。行のどこを押しても選べる
     const radio = (val, kids, attrs) => {
-      const inp = h('input', { type: 'radio', name, id: attrs && attrs.rid, checked: v === val, disabled: !!(attrs && attrs.taken), 'aria-label': '選ぶ', onchange: () => choose(val) });
+      const inp = h('input', { type: 'radio', name, id: attrs && attrs.rid, checked: chosen === val, disabled: !!(attrs && attrs.taken), 'aria-label': '選ぶ', onchange: () => choose(val) });
       const a = Object.assign({ class: 'cm-row' }, attrs || {}); delete a.rid; delete a.taken;
       return h('div', Object.assign(a, { onclick: e => { if (e.target === inp || e.target.closest('.cm-rcbtn') || inp.disabled) return; inp.click(); } }), inp, ...kids);
     };
@@ -226,16 +240,22 @@ App.views.card = root => {
       return radio(m.id, multiCells(r, m.score != null ? m : null, ts), { 'data-cand': m.id, rid: 'ci-m-' + idx + '-' + k, taken, class: 'cm-row cm-multi' + (m.id === r.best ? ' best' : '') + (taken ? ' taken' : ''), title: taken ? 'ほかの明細で選択中の支出を含む' : '' }); };
     const nC = r.cands.length + r.hidden.length + multiList.length;
     const more = h('details', { class: 'cm-more', open: CardUI.open.has(idx) },
-      h('summary', { text: isRf ? '元の支出を選ぶ（候補 ' + r.cands.length + '件）' : nC ? '候補 ' + r.cands.length + '件' + (multiList.length ? '・組み合わせ ' + multiList.length + '件' : '') + (r.hidden.length ? '（レートが合わない ' + r.hidden.length + '件）' : '') + '・ほかの選択肢' : 'ほかの選択肢' }),
+      h('summary', { id: 'ci-choose-' + idx, text: (isRf ? '元の支出を選ぶ' : '領収書を選ぶ') + '（候補 ' + r.cands.length + '件' + (multiList.length ? '・組み合わせ ' + multiList.length + '件' : '') + (r.hidden.length ? '・レートが合わない ' + r.hidden.length + '件' : '') + '）' }),
+      nC ? null : h('p', { class: 'note cm-nocand', text: '候補がありません。' }),
       ...r.cands.slice(0, 8).map(x => candRow(x, isRf ? 'refund:' : '')),
       r.hidden.length ? h('details', { class: 'cm-hidden' }, h('summary', { text: 'レートが合わない候補 ' + r.hidden.length + '件（参考レートから大きく外れる）' }), ...r.hidden.slice(0, 5).map(x => candRow(x))) : null,
       ...multiList.map((m, k) => multiRow(m, k)),
       isRf || !(l.amount > 0) ? null : h('div', { class: 'cm-row opt cm-combine' }, h('span'), btn('複数の支出（領収書）をまとめて1件の決済にする', { cls: 'sm', id: 'ci-combine-' + idx, onclick: () => openCombine(st, r) })),
-      isRf ? null : radio('new', [h('span', { text: '新規の支出として登録（領収書なし）' })], { rid: 'ci-new-' + idx, class: 'cm-row opt' }),
-      isRf ? null : radio('skip', [h('span', { text: '私的利用・対象外（経費にしない・登録しない）' })], { rid: 'ci-skip-' + idx, class: 'cm-row opt' }),
-      radio(null, [h('span', { text: 'あとで決める' })], { class: 'cm-row opt' }));
+      null);
     more.addEventListener('toggle', () => { if (more.open) CardUI.open.add(idx); else CardUI.open.delete(idx); });
-    const pk = h('input', { type: 'checkbox', class: 'chk cm-pick', id: 'ci-pick-' + idx, 'aria-label': '選択', checked: CardUI.picked.has(idx), onchange: e => { const was = CardUI.picked.size; if (e.target.checked) CardUI.picked.add(idx); else CardUI.picked.delete(idx); e.target.closest('.cm-line').classList.toggle('on', e.target.checked); if (!was !== !CardUI.picked.size) { const d = CardUI.barEl && CardUI.barEl.parentNode; if (d) d.className = CardUI.picked.size ? 'bulk-dock' : 'cm-bar-idle'; } if (CardUI.barEl) CardUI.barEl.redraw(); } });
+    // この明細の選択肢（ボタン）: 該当なし（領収書なし）・保留・私的利用・選択解除。選んでいるものは濃く表示
+    const act = (id, label, on, f, dis) => h('button', { type: 'button', class: 'cm-act' + (on ? ' on' : ''), id: id + idx, 'aria-pressed': String(!!on), disabled: !!dis, text: label, onclick: f });
+    const acts = h('div', { class: 'cm-acts', role: 'group', 'aria-label': 'この明細の処理' },
+      isRf ? null : act('ci-norc-', '該当なし（領収書なし）', chosen === 'new', () => choose('new'), !(l.amount > 0)),
+      act('ci-hold-', held ? '保留を解除' : '保留', held, () => { if (held) st.hold.delete(idx); else { st.hold.add(idx); CardUI.picked.delete(idx); } CardSession.save(st); drawOver(); }),
+      isRf ? null : act('ci-skip-', '私的利用・対象外', chosen === 'skip', () => choose('skip')),
+      act('ci-clear-', '選択解除', false, () => { st.sel.set(idx, ''); CardUI.picked.delete(idx); CardSession.save(st); toast('選択を解除しました（反映していません）', 'ok'); drawOver(); }, !chosen && st.sel.get(idx) !== '' && !sug));
+    const pk = h('input', { type: 'checkbox', class: 'chk cm-pick', id: 'ci-pick-' + idx, 'aria-label': '選択', checked: CardUI.picked.has(idx), onchange: e => { const was = CardUI.picked.size; if (e.target.checked) CardUI.picked.add(idx); else CardUI.picked.delete(idx); e.target.closest('.cm-line').classList.toggle('on', e.target.checked); if (CardUI.barEl) CardUI.barEl.redraw(); drawDock(); } });
     return h('div', { class: 'cm-line' + (CardUI.picked.has(idx) ? ' on' : ''), 'data-line': idx, 'data-cat': cat },
       h('label', { class: 'cm-pk' }, pk),
       h('span', { class: 'cm-date', text: shortDate(l.date) }),
@@ -243,7 +263,7 @@ App.views.card = root => {
       h('span', { class: 'cm-fx' }, l.foreign ? h('span', { text: money(l.foreign, l.cur || '外貨') }) : null, l.foreign > 0 && l.amount > 0 ? h('small', { class: 'cm-lrate', text: '@' + fmtRate(Math.round((l.amount - (l.fee > 0 ? l.fee : 0)) / l.foreign * 100) / 100) + '円' }) : null),
       h('span', { class: 'cm-jpy' }, h('span', { text: (l.amount < 0 ? '−' : '') + yen(Math.abs(l.amount)) }), l.fee > 0 ? h('small', { class: 'cm-fee', text: 'うち手数料 ' + yen(l.fee) }) : null),
       h('span', { class: 'cm-st' }, pill(isRf ? '返金' : ST_LABEL[cat] || '', isRf ? 'warn' : ST_TONE[cat]), h('button', { type: 'button', class: 'btn sm cm-edit', id: 'ci-edit-' + idx, text: '修正', 'aria-label': '明細の行を修正', onclick: () => editLine(st, l) })),
-      match, more);
+      match, more, acts);
   }
   /* 支出の1行（照合済み・領収書なし・未確定・要確認） */
   const txRow = (t, extra, actions) => h('div', { class: 'tx-row static cm-tx', 'data-id': t.id },
@@ -309,7 +329,7 @@ App.views.card = root => {
         h('span', { class: 'cm-cdate', text: shortDate(t.date) + (t.card && cardById(t.card) ? ' · ' + cardById(t.card).name : '') }), h('span', { class: 'cm-cstore', text: t.payee || '（支払先未入力）' }), h('span', { class: 'cm-camt', text: txAmt(t) })); });
     const okBtn = btn('この組み合わせにする', { cls: 'primary', id: 'cmb-ok', onclick: () => {
       const ids = list.filter(t => picked.has(t.id)).map(t => t.id); if (!ids.length) return;
-      st.sel.set(l.idx, ids.length === 1 ? ids[0] : 'multi:' + ids.join(',')); st.hold && st.hold.delete(l.idx);
+      st.sel.set(l.idx, ids.length === 1 ? ids[0] : 'multi:' + ids.join(',')); st.hold && st.hold.delete(l.idx); CardUI.picked && CardUI.picked.add(l.idx);
       CardSession.save(st); s.close(); toast(ids.length > 1 ? ids.length + '件の支出を1件の決済として選びました。「確定」で反映します' : '支出を選びました', 'ok'); drawOver();
     } });
     const s = Sheet.open({ title: '1件の決済にまとめる支出を選ぶ', body: h('div', { class: 'stack' },
@@ -322,18 +342,19 @@ App.views.card = root => {
   function lineActions(ids) {
     const st = CardUI.imp; if (!st) return;
     const ch = choices(st), R = st.results.filter(r => ids.includes(r.line.idx));
-    const withC = R.filter(r => { const v = ch.get(r.line.idx); return v && v !== 'skip'; }), canNew = R.filter(r => r.line.amount > 0 && r.status !== 'refund');
+    const withC = R.filter(r => ch.get(r.line.idx) && !st.hold.has(r.line.idx)), canNew = R.filter(r => r.line.amount > 0 && r.status !== 'refund');
     const held = R.filter(r => st.hold.has(r.line.idx));
     const s = Sheet.open({ title: ids.length + '件の明細をまとめて処理', body: h('div', { class: 'stack' },
-      h('p', { class: 'note', text: '「確定」は各行で選ばれている候補（強調表示の最有力、または選び直したもの）で反映します。候補の無い行・未定の行は確定しません。' }),
-      btn('選ばれている候補で確定（' + withC.length + '件）', { cls: 'primary big', id: 'cm-do-apply', disabled: !withC.length, onclick: () => { s.close(); applyLines(withC.map(r => [r.line.idx, ch.get(r.line.idx)]), '確定'); } }),
+      h('p', { class: 'note', text: '確定するのは、選択中の明細だけです（候補（未選択）・保留は確定しません）。' }),
+      btn('選択中の内容で確定（' + withC.length + '件）', { cls: 'primary big', id: 'cm-do-apply', disabled: !withC.length, onclick: () => { s.close(); applyLines(withC.map(r => [r.line.idx, ch.get(r.line.idx)]), '確定'); } }),
       btn('新規の支出として登録（' + canNew.length + '件）', { cls: 'big', id: 'cm-do-new', disabled: !canNew.length, onclick: () => { s.close(); applyLines(canNew.map(r => [r.line.idx, 'new']), '新規登録'); } }),
       btn('私的利用・対象外にする（' + R.length + '件・経費にしない）', { cls: 'big', id: 'cm-do-skip', onclick: () => { s.close(); applyLines(R.map(r => [r.line.idx, 'skip']), '私的利用・対象外'); } }),
       held.length === R.length ? btn('保留を解除（' + R.length + '件）', { cls: 'big', id: 'cm-do-unhold', onclick: () => { R.forEach(r => st.hold.delete(r.line.idx)); CardSession.save(st); CardUI.picked.clear(); s.close(); toast('保留を解除しました', 'ok'); drawOver(); } })
-        : btn('保留にする（' + R.length + '件）', { cls: 'big', id: 'cm-do-hold', onclick: () => { R.forEach(r => st.hold.add(r.line.idx)); CardSession.save(st); CardUI.picked.clear(); s.close(); toast(R.length + '件を保留にしました（「保留」から再開できます）', 'ok'); drawOver(); } })) });
+        : btn('保留にする（' + R.length + '件）', { cls: 'big', id: 'cm-do-hold', onclick: () => { R.forEach(r => st.hold.add(r.line.idx)); CardSession.save(st); CardUI.picked.clear(); s.close(); toast(R.length + '件を保留にしました（「保留」から再開できます）', 'ok'); drawOver(); } }),
+      btn('選択解除（' + R.length + '件・反映しない）', { cls: 'big', id: 'cm-do-clear', onclick: () => { R.forEach(r => st.sel.set(r.line.idx, '')); CardSession.save(st); CardUI.picked.clear(); s.close(); toast('選択を解除しました（反映していません）', 'ok'); drawOver(); } })) });
   }
   /* 決めた内容で反映する（同じ支出を2つの行に紐付けない） */
-  function applyLines(pairs, label) {
+  function applyLines(pairs, label, extra) {
     const used = new Set(), sel = new Map(); let dup = 0;
     for (const [idx, v] of pairs) {
       const ids = String(v).startsWith('refund:') ? [] : selIds(v);
@@ -342,7 +363,48 @@ App.views.card = root => {
       sel.set(idx, v);
     }
     CardUI.picked.clear();
-    return applyImport(sel, { label, dup });
+    return applyImport(sel, Object.assign({ label, dup }, extra || {}));
+  }
+  /* 確定の対象（v2.14.0）: チェックした明細のうち、選択中（本人が選んだ・確実な一致）で保留でないものだけ */
+  function confirmTargets() {
+    const st = CardUI.imp; if (!st || !st.results || !CardUI.picked) return { ok: [], skip: 0, ch: null };
+    const ch = choices(st), R = [...CardUI.picked].map(i => st.results.find(r => r.line.idx === i)).filter(r => r && r.status !== 'done' && r.status !== 'outside');
+    const ok = R.filter(r => ch.get(r.line.idx) && !st.hold.has(r.line.idx));
+    return { ok, ch, skip: R.length - ok.length };
+  }
+  function confirmPicked() {
+    const t = confirmTargets();
+    if (!t.ok.length) { toast('確定できる明細がありません。明細で領収書・該当なし・私的利用のどれかを選んでください', 'warn'); return; }
+    return applyLines(t.ok.map(r => [r.line.idx, t.ch.get(r.line.idx)]), '確定', { excluded: t.skip });
+  }
+  /* 戻る（選んだ内容は自動保存のまま）／反映せず戻る（選んだ内容を取り消す）。どちらも経費のデータは変えず、取り込んだ明細と保留は残す */
+  async function goBack(discard) {
+    const st = CardUI.imp;
+    if (discard && st) {
+      if (!(await confirmDlg('反映せずに戻りますか？', { detail: '選んだ内容を取り消します。経費のデータは変わりません。取り込んだ明細と保留は残ります。', ok: '反映せず戻る' }))) return;
+      st.sel = new Map(); CardSession.save(st);
+    }
+    if (CardUI.picked) CardUI.picked.clear();
+    const to = CardUI.from && CardUI.from !== 'card' ? CardUI.from : 'home'; CardUI.from = null;
+    location.hash = to;
+  }
+  function drawTop() {
+    clear(topBox);
+    const open = CardUI.imp && (CardUI.imp.results || []).some(r => r.status !== 'done' && r.status !== 'outside');
+    topBox.append(btn('← 戻る', { cls: 'sm', id: 'cm-top-back', onclick: () => goBack(false) }), open ? btn('反映せず戻る', { cls: 'sm', id: 'cm-top-discard', onclick: () => goBack(true) }) : null);
+  }
+  /* 画面の下に固定する操作の欄（スクロール中も使える）: 戻る・保留・確定 */
+  function drawDock() {
+    clear(dockBox);
+    const st = CardUI.imp, open = st && (st.results || []).some(r => r.status !== 'done' && r.status !== 'outside');
+    dockBox.hidden = !open; if (!open) return;
+    const t = confirmTargets(), np = CardUI.picked ? CardUI.picked.size : 0;
+    dockBox.append(h('div', { class: 'cm-dock-in' },
+      h('span', { class: 'cm-dock-n', id: 'cm-dock-n', text: '確定対象 ' + t.ok.length + '件' + (t.skip ? '（未選択・保留 ' + t.skip + '件は除く）' : '') }),
+      h('div', { class: 'cm-dock-btns' },
+        btn('戻る', { cls: 'sm', id: 'cm-back', onclick: () => goBack(false) }),
+        btn('保留', { cls: 'sm', id: 'cm-hold-sel', disabled: !np, onclick: () => { [...CardUI.picked].forEach(i => st.hold.add(i)); toast(np + '件を保留にしました（「保留」から再開できます）', 'ok'); CardUI.picked.clear(); CardSession.save(st); drawOver(); } }),
+        btn('確定（' + t.ok.length + '件）', { cls: 'primary', id: 'cm-confirm', disabled: !t.ok.length, onclick: () => confirmPicked() }))));
   }
   function drawOver() {
     clear(overBox);
@@ -353,7 +415,7 @@ App.views.card = root => {
     let tab = CardUI.tab;
     if (!tab || !n[tab] && !CardUI.tabFixed) tab = ['sure', 'review', 'norc', 'hold', 'unbilled', 'matched', 'skip'].find(k => n[k]) || 'matched';
     const tabs = h('div', { class: 'cm-cats', id: 'cm-tab', role: 'tablist' }, CATS.map(([k, label]) => h('button', { type: 'button', role: 'tab', class: 'cm-cat' + (k === tab ? ' on' : '') + (n[k] ? '' : ' zero'), 'data-v': k, 'aria-selected': String(k === tab),
-      onclick: () => { CardUI.tab = k; CardUI.tabFixed = true; CardUI.picked.clear(); drawOver(); const el = $('#cm-body'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); } },
+      onclick: () => { CardUI.tab = k; CardUI.tabFixed = true; drawOver(); const el = $('#cm-body'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); } },
       h('span', { class: 'cm-cat-n', text: String(n[k]) }), h('span', { class: 'cm-cat-l', text: label }))));
     const body = h('div', { class: 'stack', id: 'cm-body', 'data-tab': tab });
     const lines = o.lines[tab] || [], txs = o.tx[tab] || [];
@@ -361,16 +423,15 @@ App.views.card = root => {
     if (st && lines.length) {
       const ch = o.ch;
       const quick = h('div', { class: 'btn-row cm-quick' });
-      if (tab === 'sure') quick.append(btn('確実な一致をまとめて確定（' + lines.length + '件）', { cls: 'primary', id: 'cm-sure', onclick: () => applyLines(lines.map(r => [r.line.idx, ch.get(r.line.idx)]).filter(p => p[1]), '確定') }));
-      if (tab === 'review') { const b = lines.filter(r => ch.get(r.line.idx)); /* 返金は元の支出がはっきりしているものだけ選ばれている */ if (b.length) quick.append(btn('選ばれている候補でまとめて確定（' + b.length + '件）', { cls: 'primary', id: 'ci-all-best', onclick: () => applyLines(b.map(r => [r.line.idx, ch.get(r.line.idx)]), '最有力で確定') })); }
+      // 確実な一致も、チェックを入れて下の「確定」で反映する（候補が出ているだけでは反映しない）
+      if (tab === 'sure') { const b = lines.filter(r => ch.get(r.line.idx)); if (b.length) quick.append(btn('確実な一致をすべてチェック（' + b.length + '件）', { cls: 'primary', id: 'cm-sure', onclick: () => { b.forEach(r => CardUI.picked.add(r.line.idx)); drawOver(); } })); }
       if (tab === 'norc') { const b = lines.filter(r => r.line.amount > 0); if (b.length) quick.append(btn('領収書がない明細をまとめて登録（' + b.length + '件）', { cls: 'primary', id: 'cm-new-all', onclick: () => applyLines(b.map(r => [r.line.idx, 'new']), '新規登録') })); }
       const vis = () => lines.map(r => ({ id: r.line.idx }));
       const bar = CardUI.barEl = Bulk.bar({ id: 'cm-bar', picked: CardUI.picked, visible: vis, unit: '件', summary: ids => h('span', { class: 'muted', text: '明細の行' }), actions: ids => lineActions(ids), onChange: () => drawOver() });
-      body.append(quick.children.length ? quick : null,
+      body.append(quick.children.length ? quick : null, h('div', { class: 'cm-bar-idle' }, bar),
         h('div', { class: 'cm-colh', 'aria-hidden': 'true' }, h('span'), h('span', { text: '利用日' }), h('span', { text: '店名（明細）' }), h('span', { text: '現地通貨' }), h('span', { text: '円の請求額' }), h('span', { text: '状態' }), h('span', { text: '照合先（領収書・日付・店名・金額・逆算レート）' })),
         h('div', { class: 'cm-list', id: 'ci-results' }, lines.slice(0, CardUI.more || 150).map(r => lineItem(st, r, ch, tab))),
-        lines.length > (CardUI.more || 150) ? btn('さらに表示（残り ' + (lines.length - (CardUI.more || 150)) + '件）', { cls: 'sm', onclick: () => { CardUI.more = (CardUI.more || 150) + 150; drawOver(); } }) : null,
-        h('div', { class: CardUI.picked.size ? 'bulk-dock' : 'cm-bar-idle' }, bar)); // 選んでいないときは下に固定しない（一覧を隠さない）
+        lines.length > (CardUI.more || 150) ? btn('さらに表示（残り ' + (lines.length - (CardUI.more || 150)) + '件）', { cls: 'sm', onclick: () => { CardUI.more = (CardUI.more || 150) + 150; drawOver(); } }) : null); // 戻る・保留・確定は画面下の固定の欄（drawDock）
     }
     if (tab === 'matched') {
       if (txs.length) body.append(bulkTx(txs, 'cm-bulk-matched'), h('div', { class: 'tx-list' }, txs.slice(0, 200).map(t => txRow(t, t.fxSource && t.fxSource.spread != null ? '実質レート ' + t.rate + '円（暫定比 ' + (t.fxSource.spread > 0 ? '+' : '') + t.fxSource.spread + '%）' : '',
@@ -395,8 +456,9 @@ App.views.card = root => {
     if (!lines.length && !txs.length && !(tab === 'skip' && o.skip.length)) body.append(empty(CATS.find(x => x[0] === tab)[1] + 'はありません', tab === 'sure' || tab === 'review' ? 'カード明細を取り込むと、ここに並びます。' : ''));
     const f = CardUI.f || {};
     overBox.append(section('照合状況', null,
-      st ? h('p', { class: 'note cm-session', id: 'cm-session', text: '取り込み途中: ' + st.file + '（自動保存 ' + (st.saved ? hm(st.saved) : '') + '）。途中でやめても、次に開いたときに続きから再開できます。' }) : null,
+      st ? h('p', { class: 'note cm-session', id: 'cm-session', text: '取り込み途中: ' + st.file + '（自動保存 ' + (st.saved ? hm(st.saved) : '') + '）' }) : null,
       tabs, filterBox(), (f.card || f.trip || f.month) ? h('p', { class: 'note', id: 'cm-f-note', text: '絞り込み中の件数です。' }) : null, body));
+    drawDock();
   }
   /* 対象外にした行を戻す: 処理済みの印を外し、取り込み途中の明細に戻して照合し直す */
   function unskip(x) {
@@ -536,7 +598,7 @@ App.views.card = root => {
       Clip.zone('ci-paste-zone', d => trayAdd(d)),
       drawTray());
     impBox.append(h('div', { id: 'ci-start', class: 'ci-start' }), section(st ? 'カード明細の取り込み（取り込み途中）' : 'カード明細の取り込み', null, focusNote,
-      h('p', { class: 'note', text: '取り込んだ明細は登録済みの支出・領収書と自動で照合し、外貨の支出には実際の円の請求額（手数料込み）を反映します。反映する前に、利用日・店名・金額を一覧で確認できます。同じ利用を二重に登録することはありません。明細の下4桁が登録したカードと一致すれば、そのカードの明細として扱います。' }),
+      h('p', { class: 'note', text: '取り込んだ明細は、登録済みの経費・領収書と自動で照合します。反映するのは、あなたが選んで「確定」したものだけです。' }),
       cardPick ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'どのカードの明細ですか' }), cardPick) : null,
       h('div', { class: 'field' }, h('span', { class: 'field-label', text: cardPick ? '支払い方法（新規登録するときの区分）' : 'どのカードの明細ですか' }), methodPick),
       srcBox,
@@ -594,7 +656,7 @@ App.views.card = root => {
     const nNew = chosen.filter(r => sel.get(r.line.idx) === 'new').length, nSkip = chosen.filter(r => sel.get(r.line.idx) === 'skip').length, nRef = chosen.filter(r => String(sel.get(r.line.idx)).startsWith('refund:')).length;
     const nLock = chosen.filter(r => selIds(sel.get(r.line.idx)).some(id => { const t = Store.st.tx.get(id); return t && Fin.locked(t); })).length;
     const nMulti = chosen.filter(r => String(sel.get(r.line.idx)).startsWith('multi:')).length;
-    if (!(await confirmDlg((opts.label ? opts.label + ': ' : '') + chosen.length + '件を反映しますか？', { detail: '照合 ' + (chosen.length - nNew - nRef - nSkip) + '件・新規登録 ' + nNew + '件' + (nRef ? '・返金 ' + nRef + '件' : '') + (nMulti ? '（うち複数の支出をまとめた決済 ' + nMulti + '件・請求額は金額の割合で分けます）' : '') + (nSkip ? '・私的利用・対象外 ' + nSkip + '件（経費に登録しない。「私的利用・対象外」から戻せます）' : '') + '。' + (nLock ? '申請済み・精算済みの ' + nLock + '件は金額を変えず「要確認」に入れます。' : '') + (opts.dup ? '同じ支出を選んだ ' + opts.dup + '件は外しました（1つの支出は1つの明細だけ）。' : '') + 'あとから取り込み履歴の「取り消す」で元に戻せます。', ok: '反映する' }))) return;
+    if (!(await confirmDlg((opts.label ? opts.label + ': ' : '') + chosen.length + '件を反映しますか？', { detail: '照合 ' + (chosen.length - nNew - nRef - nSkip) + '件・新規登録 ' + nNew + '件' + (nRef ? '・返金 ' + nRef + '件' : '') + (nMulti ? '（うち複数の支出をまとめた決済 ' + nMulti + '件・請求額は金額の割合で分けます）' : '') + (nSkip ? '・私的利用・対象外 ' + nSkip + '件（経費に登録しない。「私的利用・対象外」から戻せます）' : '') + '。' + (nLock ? '申請済み・精算済みの ' + nLock + '件は金額を変えず「要確認」に入れます。' : '') + (opts.dup ? '同じ支出を選んだ ' + opts.dup + '件は外しました（1つの支出は1つの明細だけ）。' : '') + (opts.excluded ? '未選択・保留の ' + opts.excluded + '件は反映しません。' : '') + 'あとから取り込み履歴の「取り消す」で元に戻せます。', ok: '反映する' }))) return;
     const impId = uid('m'), at = nowIso();
     const card = cardById(st.card);
     const plan = Fin.buildApply(st.results.filter(r => r.status !== 'done'), sel, id => Store.st.tx.get(id), { at, impId, method: st.method, card, newId: i => uid('t') + 'c' + i,
@@ -826,7 +888,7 @@ App.views.card = root => {
     toast(n + '件を取り消しました', 'ok');
   }
 
-  root.append(impBox, overBox, cardsBox, billedBox, histBox); // 取り込み → 照合状況 → カードごとの管理（v2.13.0）
+  root.append(topBox, impBox, overBox, cardsBox, billedBox, histBox, dockBox); // 取り込み → 照合状況 → カードごとの管理（v2.13.0）
   // ⌘V（Mac）・貼り付けで、画像・テキストを読み取る明細に追加する（取り込み中は回答の JSON だけ受け付ける）
   Clip.on('card', d => { if (CardUI.imp && !(d.text && AiPrompt.classifyAnswer(d.text).type !== 'unknown')) return false; trayAdd(d); return true; });
   // 領収書の取り込み画面に貼り付けられたカード利用明細の回答を、ここで取り込む

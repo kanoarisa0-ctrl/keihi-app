@@ -21,13 +21,16 @@ function startServer() {
     setTimeout(resolve, 1500);
   });
 }
-/* 照合状況のまとめて確定（v2.12.0）: 確定候補 → 要確認（選ばれている候補）→ 必要なら領収書なしを新規登録 */
+/* 照合状況のまとめて確定（v2.14.0）: 確定候補をすべてチェック → 要確認は候補を本人が「この領収書にする」で選ぶ → 下の「確定」。必要なら領収書なしを新規登録 */
 const applyAll = async (page, withNew) => {
-  for (const [tab, b] of [['sure', '#cm-sure'], ['review', '#ci-all-best']].concat(withNew ? [['norc', '#cm-new-all']] : [])) {
+  for (const tab of ['sure', 'review'].concat(withNew ? ['norc'] : [])) {
     if (!(await page.$('#cm-tab [data-v="' + tab + '"]:not(.zero)'))) continue;
     await page.click('#cm-tab [data-v="' + tab + '"]');
-    if (!(await page.$(b))) continue;
-    await page.click(b); await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok'); await page.waitForTimeout(500);
+    if (tab === 'norc') { if (!(await page.$('#cm-new-all'))) continue; await page.click('#cm-new-all'); await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok'); await page.waitForTimeout(500); continue; }
+    if (tab === 'sure') { if (!(await page.$('#cm-sure'))) continue; await page.click('#cm-sure'); }
+    else { const n = await page.evaluate(() => { let k = 0, b; while ((b = document.querySelector('#ci-results [id^="ci-use-"]')) && k < 500) { b.click(); k++; } return k; }); if (!n) continue; }
+    if (await page.$('#cm-confirm:disabled')) continue;
+    await page.click('#cm-confirm'); await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok'); await page.waitForTimeout(500);
   }
 };
 const lineTab = async (page, idx) => { for (const tab of ['sure', 'review', 'norc', 'hold']) { if (!(await page.$('#cm-tab [data-v="' + tab + '"]:not(.zero)'))) continue; await page.click('#cm-tab [data-v="' + tab + '"]'); if (await page.$('#ci-pick-' + idx)) return true; } return false; };

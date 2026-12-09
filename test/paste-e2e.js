@@ -203,7 +203,7 @@ async function run(viewport, tag) {
     await page.waitForSelector('#ci-sum');
     const r = await page.evaluate(() => ({ n: CardUI.imp.lines.length, card: CardUI.imp.card, st: CardUI.imp.results.map(x => x.status) }));
     assert.deepStrictEqual(r, { n: 2, card: 'cdT', st: ['matched', 'matched'] });
-    await page.click('#cm-sure'); await page.click('#dlg-ok'); await page.waitForTimeout(600);
+    await page.click('#cm-sure'); await page.click('#cm-confirm'); await page.click('#dlg-ok'); await page.waitForTimeout(600);
     assert.deepStrictEqual(await page.evaluate(() => [Store.txs().length, !!Store.st.tx.get('txK1').cardMatched, !!Store.st.tx.get('txK2').cardMatched]), [3, true, true]);
     await page.evaluate(() => { CardUI.imp = null; CardSession.clear(); route(true); });
     await page.waitForSelector('#ci-paste');

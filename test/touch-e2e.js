@@ -198,9 +198,9 @@ function webkitAvailable() { try { return fs.existsSync(pw.webkit.executablePath
       await page.evaluate(() => Sheet.closeAll());
       assert.strictEqual(await page.evaluate(() => CardUI.imp.sel.get(CardUI.imp.results[0].line.idx)), other, '領収書の画像のタップが行の選択に回された');
       // 行を選んで保留
-      await page.locator('.cm-line[data-cat="review"] .cm-pk').first().tap();
-      await page.locator('#bulk-actions').tap();
-      await page.locator('#cm-do-hold').tap();
+      // v2.14.0: 候補を選ぶと確定対象にチェックが入る → 下部の「保留」で保留に
+      assert.strictEqual(await page.evaluate(() => CardUI.picked.size), 1, '選んだ行が確定対象にならない');
+      await page.locator('#cm-hold-sel').tap();
       assert.strictEqual(await page.evaluate(() => CardUI.imp.hold.size), 1, '保留にならない');
       assert.strictEqual(await page.textContent('#cm-tab [data-v="hold"] .cm-cat-n'), '1');
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, '横にはみ出す');

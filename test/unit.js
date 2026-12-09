@@ -940,4 +940,18 @@ t('1件のカード決済に複数の支出（v2.13.0）: 組み合わせの候�
   const p2 = Fin.buildApply(r, new Map([[0, 'multi:m1,m2'], [1, 'multi:m1,k1']]), id => txs.find(t => t.id === id), { at: 'now', impId: 'm', newId: i => 'n' + i });
   assert.deepStrictEqual(p2.updates.map(x => x.id).sort(), ['m1', 'm2']);
 });
+t('照合の確信度（v2.14.0）: 金額・レートが近いだけで店名・日付が離れた支出や、現金・振込の支出を「有力」にしない。電子決済は除外しない', () => {
+  const E = o => Object.assign({ kind: 'exp', method: 'クレジットカード', receiptIds: [], cur: 'HKD', rate: 0, jpy: 0, rateMissing: true }, o);
+  const dis = E({ id: 'dis', date: '2026-12-05', payee: 'Hong Kong Disneyland', amount: 100 });
+  const L1 = [{ idx: 0, fp: 'a', date: '2026-12-01', payee: 'CIRCLE K', amount: 2000, foreign: 100, cur: 'HKD' }];
+  const r1 = Fin.matchStatement(L1, [dis], {}, { rateHints: { HKD: 20 } });
+  assert.strictEqual(r1[0].best == null, true, '店名・日付が離れた支出を有力にした');
+  const c = (r1[0].cands || []).find(x => x.id === 'dis'); assert.ok(!c || c.weak, '弱い候補の印がない');
+  const cash = E({ id: 'cs', date: '2026-12-01', payee: 'Circle K', amount: 100, method: '現金' });
+  const r2 = Fin.matchStatement(L1, [cash], {}, { rateHints: { HKD: 20 } });
+  assert.strictEqual(r2[0].best == null, true, '現金の支出を有力にした'); assert.ok(r2[0].cands[0].nonCard);
+  const ep = E({ id: 'ep', date: '2026-12-01', payee: 'Circle K', amount: 100, method: '電子決済' });
+  const r3 = Fin.matchStatement(L1, [ep], {}, { rateHints: { HKD: 20 } });
+  assert.strictEqual(r3[0].best, 'ep', '電子決済の支出を除外した');
+});
 console.log('\n' + n + ' unit tests passed');
