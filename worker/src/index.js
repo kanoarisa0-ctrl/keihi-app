@@ -35,6 +35,16 @@ function corsHeaders(request, env) {
   return { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'authorization, content-type', 'access-control-max-age': '600', vary: 'origin' };
 }
 
+/* 課金側の理由で止まったか（公式資料 2026-12: 残高不足・支払い情報の問題＝402 billing_error、本人が設定した上限＝400「You have reached your specified … API usage limits」、
+   利用段階の月上限＝429 error_code enforced_spend_limit_reached、残高不足＝400「credit balance is too low」） */
+function isBillingStop(e) {
+  if (!(e instanceof Anthropic.APIError) || !e.status) return false;
+  if (e.status === 402) return true;
+  if (e.errorCode === 'enforced_spend_limit_reached') return true;
+  if (e.status === 400) return /credit balance|specified (workspace )?API usage limits/i.test(String(e.apiMessage || e.message || ''));
+  return false;
+}
+
 function priceOf(model) { return AiPrompt.PRICES[model] || null; }
 const costUsd = (p, inTok, outTok) => (inTok * p.in + outTok * p.out) / 1e6;
 
@@ -104,6 +114,8 @@ async function handleExtract(request, env, cfg, deps) {
   } catch (e) {
     // API が要求を処理しなかった場合（認証・混雑・接続エラー等）は課金されないため、予約を0円で確定する
     await guard(env, 'settle', { reservation, actualUsd: 0 }).catch(() => {});
+    // クレジット残高の不足・Console で本人が設定した月の上限・利用段階の月上限：続けて送っても失敗するので、アプリに止めてもらう
+    if (isBillingStop(e)) return json({ error: 'upstream_billing', message: 'Anthropic のクレジット残高が不足しているか、Console の月の利用上限に達しました（Console の Billing・Spend limits を確認）。画像は端末に保存されています' }, 402);
     if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return json({ error: 'upstream_auth', message: 'Claude API のキーが無効か、権限がありません（中継サーバーの ANTHROPIC_API_KEY を確認）' }, 502);
     if (e instanceof Anthropic.RateLimitError) return json({ error: 'upstream_rate_limit', message: 'Claude API が混み合っています。しばらくしてから再度お試しください' }, 503);
     if (e instanceof Anthropic.BadRequestError) return json({ error: 'upstream_bad_request', message: 'Claude API が要求を受け付けませんでした: ' + String(e.message || '').slice(0, 200) }, 502);
