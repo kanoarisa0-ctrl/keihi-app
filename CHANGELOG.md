@@ -1,9 +1,9 @@
 # 変更履歴（CHANGELOG）— MY FINANCE（旧称: アスリート収支ノート）
 
-新しい版が上。日付はコミット日。状態の **公開済み** は `main`（＝ https://kanoarisa0-ctrl.github.io/keihi-app/ ）に反映済み、**未公開** は開発ブランチ `feature/update-management` にだけあるもの。
+新しい版が上。日付はコミット日。状態の **公開済み** は `main`（＝ https://kanoarisa0-ctrl.github.io/keihi-app/ ）に反映済み、**未公開** は開発ブランチ（2026-12-09 まで `feature/update-management`、2026-12-10 から統合ブランチ `develop`）にだけあるもの。
 
 - 根拠: `git log`（`main` と `feature/update-management`）、旧 DEVELOPMENT_STATUS.md・旧 HANDOFF_REPORT.md（現在は HANDOFF.md に統合）、MASTER_BRIEF.md、README.md、TODO.md
-- 「実機確認」はまだどの版も済んでいない（クラウド環境の Chromium での自動テストのみ。詳細は HANDOFF.md）
+- 「実機確認」はほとんどの版で済んでいない（クラウド環境の Chromium・WebKit での自動テストのみ）。確認済みは v2.14.1 の版数・ビルド（2026-12-09）と、本人が使った v2.5.1・v2.6.1・v2.8.0 の一部。一覧は DEVICE_CHECK.md（2026-12-10 に「まだどの版も済んでいない」から訂正）
 - 版数表記について: v2.2.0 以前はコード内の表記がそろっていなかった（`js/core.js` APP_VERSION は 1.0.0 のまま、`package.json`・Service Worker の `CACHE_VERSION` は 2.1.0）。v2.0.0〜v2.2.0 の区切りは MASTER_BRIEF.md の「要望 Timeline」と資料上の呼び方による。**v2.3.0 で3か所（core.js・service-worker.js・package.json）を統一** し、以後は単体テストで一致を検査している
 
 ---
@@ -82,6 +82,13 @@
 **解決（v2.5.0）**: real-e2e の 3（支出の登録）がまれに失敗（支払先が空）していた原因は上表 33（入力画面を開いた直後のカーソル移動）。
 
 ---
+
+## 未公開（`develop`）— 2026-12-10 — 引き継ぎ資料の整備（資料のみ・コードの変更なし。MASTER_BRIEF K-35）
+
+- 統合ブランチ `develop` を `main` から作成。以後の作業は `develop` 宛てのプルリクエストにし、本番公開（`main` への反映）は本人の暗号化バックアップの確認と明示的な指示の後だけ
+- 資料を新設：PROGRESS.md（優先順位・作業ごとの進捗と依存関係・ブランチ運用）、DECISIONS.md（決定事項の記録）、DEVICE_CHECK.md（実機確認の一覧）
+- 古い記述を現在の状況（本番 v2.14.1）に合わせて訂正：HANDOFF.md（冒頭の日付・0章・2章の見出し・3章の「v2.4.0 の公開待ち」・4章 #7 の返金・7章・8章・9章のブランチ）、TODO.md（冒頭・済んだ項目・チェックリストの「全9ファイル」）、CHANGELOG.md 冒頭、MASTER_BRIEF.md L節の前置き、README.md・DEPLOYMENT_GUIDE.md・TEST_GUIDE.md のブランチと版数。過去の記述は取り消し線や「経緯」として残した
+- 版数（2.14.1）は変えていない（アプリのファイルは変更なし）
 
 ## 2.14.1 — 2026-12-09 — ホーム画面のアプリが新しい版に自動で切り替わらない不具合の修正（MASTER_BRIEF K-34）
 

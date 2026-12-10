@@ -3,7 +3,7 @@
 個人の経費・収入・確定申告・遠征費などを管理する、ブラウザだけで完結する財務管理アプリです。
 **外部サービス・アカウント登録は一切不要**。Safari で URL を開いてホーム画面に追加するだけで使い始められます。
 
-> **開発者へ**: 現状と次の作業は [HANDOFF.md](HANDOFF.md)、ルールは [CLAUDE.md](CLAUDE.md)。最新の開発ブランチは `feature/update-management`（`main` は本番＝v2.2.0）。
+> **開発者へ**: 現状と次の作業は [HANDOFF.md](HANDOFF.md)、ルールは [CLAUDE.md](CLAUDE.md)。本番は `main`（v2.14.1）、統合ブランチは `develop`（2026-12-10〜。進め方は [PROGRESS.md](PROGRESS.md)）。
 > 資料: [USER_GUIDE](USER_GUIDE.md)（使い方）／[DATA_SCHEMA](DATA_SCHEMA.md)／[BACKUP_GUIDE](BACKUP_GUIDE.md)／[TEST_GUIDE](TEST_GUIDE.md)／[DEPLOYMENT_GUIDE](DEPLOYMENT_GUIDE.md)／[SECURITY](SECURITY.md)／[CHANGELOG](CHANGELOG.md)
 
 
@@ -234,10 +234,10 @@ keihi-app/
 2. **新しいセッションを開始**: Claude Code（Web/アプリ）で、リポジトリ `kanoarisa0-ctrl/keihi-app` を選んで開始
 3. **最初の指示**: HANDOFF.md 9章「コピペ用の引き継ぎ指示文」をそのまま入力
 4. Claude は `CLAUDE.md → HANDOFF.md → MASTER_BRIEF.md → TODO.md` を読み、`npm install && npm test` で状態を確認してから作業する
-5. 開発は最新の開発ブランチ（2026-12-02 時点 `feature/update-management`。HANDOFF.md 0章）から行う。`main` は本番
+5. 開発は統合ブランチ `develop`（2026-12-10〜。以前は `feature/update-management`）から作業用ブランチを作って行い、`develop` 宛てのプルリクエストにする。`main` は本番（PROGRESS.md 3章）
 
 アプリ利用者側（iPhone）は何もする必要はない。Claude のアカウントを切り替えてもアプリ・URL・データには影響しない。
 
 ## バージョン
 
-- アプリバージョン: 2.4.0（開発ブランチ・未公開。本番 `main` は 2.2.0）/ データ形式: v1 / IndexedDB version 3。変更履歴は [CHANGELOG.md](CHANGELOG.md)
+- アプリバージョン: 2.14.1（本番 `main`、2026-12-09 公開）/ データ形式: v1 / IndexedDB version 3。変更履歴は [CHANGELOG.md](CHANGELOG.md)
