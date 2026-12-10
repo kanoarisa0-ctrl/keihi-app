@@ -21,14 +21,14 @@ MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホ�
 
 ## 2. 公開の手順（毎回）
 
-1. 開発ブランチで変更 → `node --check js/*.js` → `npm test`（全ファイル合格）。`worker/` を変えたら `npm run test:worker`
+1. 作業用ブランチ（`develop` から作成）で変更 → `develop` 宛てのプルリクエスト → `develop` に集める（2026-12-10〜、PROGRESS.md 3章）。公開する内容は `develop` で `node --check js/*.js` → `npm test`（全ファイル合格）。`worker/` を変えたら `npm run test:worker`
 2. 版数を上げる（機能追加時）：`js/core.js` の `APP_VERSION`、`service-worker.js` の `APP_VERSION`、`package.json` の `version` を**同じ値**に（単体テストで検査）
 3. CHANGELOG.md・HANDOFF.md ほか関連資料を更新
-4. **ユーザーに暗号化バックアップの作成を依頼し、完了の連絡を受ける**（USER_GUIDE.md / BACKUP_GUIDE.md）
+4. **ユーザーに暗号化バックアップの作成を依頼し、完了の連絡と明示的な「公開して」の指示を受ける**（USER_GUIDE.md / BACKUP_GUIDE.md）。並行作業の都合で無断で `main` に反映しない
 5. `main` に反映（fast-forward またはマージコミット。**force push 禁止**）
    ```bash
    git checkout main && git pull
-   git merge --no-ff feature/xxxx      # またはプルリクエストでマージ
+   git merge --no-ff develop           # またはプルリクエストでマージ（2026-12-09 までは feature/update-management から）
    git push origin main
    ```
 6. GitHub の Actions タブで「Deploy to GitHub Pages」が成功したことを確認
