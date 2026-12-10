@@ -9,6 +9,7 @@
     "dev": "node test/real-server.js 8766 /keihi-app",
     "test": "node test/unit.js && node test/real-e2e.js && node test/backup-e2e.js && node test/ai-e2e.js && node test/card-e2e.js && node test/card2-e2e.js && node test/perf-e2e.js && node test/sync-e2e.js && node test/ux-e2e.js && node test/preview-e2e.js && node test/touch-e2e.js && node test/migrate-e2e.js && node test/quick-e2e.js && node test/gptrun-e2e.js && GPTRUN_BROWSER=webkit node test/gptrun-e2e.js && node test/bulk-e2e.js && BULK_BROWSER=webkit node test/bulk-e2e.js && node test/scenario-e2e.js && node test/route-e2e.js && node test/paste-e2e.js && PASTE_BROWSER=webkit node test/paste-e2e.js && node test/kb-e2e.js && KB_BROWSER=webkit KB_DARK=1 node test/kb-e2e.js && node test/cardimp-e2e.js && CI_BROWSER=webkit node test/cardimp-e2e.js && node test/cmsafe-e2e.js && CS_BROWSER=webkit node test/cmsafe-e2e.js && node test/update-e2e.js && UP_BROWSER=webkit node test/update-e2e.js",
     "package": "node scripts/make-dist-zip.js",
+    "test:schema": "node test/supabase-schema.js",
     "test:worker": "cd worker && npm install --no-audit --no-fund && npm test"
   },
   "devDependencies": {

@@ -605,6 +605,16 @@ t('同期: 送信内容・画像の保管場所の引き継ぎ・競合コピー
   assert.strictEqual(L.carry({ id: 'r1', _sync: { r: 9, u: 'U', f: 8 } }, { id: 'r1', _sync: { r: 7, u: 'U' } })._sync.r, 7);
   assert.strictEqual(L.backoff(0), 0); assert.ok(L.backoff(2) > L.backoff(1)); assert.strictEqual(L.backoff(30), 30 * 60 * 1000);
 });
+t('同期: 秘密のキー（secret / service_role）は端末に入れさせない', () => {
+  const { SyncLogic: L } = require('../js/cloud.js');
+  const jwt = role => 'eyJhbGciOiJIUzI1NiJ9.' + Buffer.from(JSON.stringify({ iss: 'supabase', role })).toString('base64url') + '.sig';
+  assert.strictEqual(L.secretKey('sb_secret_abc123'), true);
+  assert.strictEqual(L.secretKey(jwt('service_role')), true);
+  assert.strictEqual(L.secretKey(jwt('anon')), false);
+  assert.strictEqual(L.secretKey('sb_publishable_abc123'), false);
+  assert.strictEqual(L.secretKey('test-anon-key'), false);
+  assert.strictEqual(L.secretKey('a.b.c'), false);
+});
 /* ---------- v2.8.0 カード明細の照合強化 ---------- */
 t('カード: 下4桁だけを保存（番号全体・記号は捨てる）・カードの一覧と表示名', () => {
   assert.strictEqual(Fin.last4('**** **** **** 1234'), '1234');

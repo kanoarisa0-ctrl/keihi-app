@@ -312,6 +312,37 @@ let fake;
     assert.notStrictEqual(del.status, 200);
   });
 
+  await step('S13. 保存容量の上限で画像を送れなくても、取引などの内容は同期を続け、画像は端末に残り、空きができたら自動で送る', async () => {
+    await fetch(SB_URL + '/__test/quota?on=1');
+    await evalp(a, async () => {
+      for (const id of ['rc-quota-1', 'rc-quota-2']) {
+        const blob = new Blob(['%PDF-1.4\n% quota ' + id + '\n%%EOF\n'], { type: 'application/pdf' });
+        const ref = await Store.saveImage(id, blob);
+        Store.put('rc', Object.assign({ id, status: 'new', name: id + '.pdf', size: blob.size, txId: null }, ref));
+      }
+    });
+    await putTx(a, { id: 'quota-tx', payee: '容量いっぱいの間の登録', amount: 3, jpy: 3 });
+    const st = await sync(a);
+    assert.strictEqual(st.lastErrorCode, 'quota', '容量の上限が分かるエラーになっていない: ' + st.lastError);
+    assert.ok(/容量/.test(st.lastError));
+    assert.strictEqual(st.pending, 0, '内容の送信が止まった');
+    assert.ok([...fake.S.rows.values()].some(r => r.id === 'quota-tx'), '取引が送られていない');
+    const rc1 = await evalp(a, () => Store.st.rc.get('rc-quota-1'));
+    assert.ok(!rc1.cloud, '送れなかった画像に「送らない」印が付いた: ' + JSON.stringify(rc1.cloud));
+    assert.ok(await evalp(a, async () => !!(await DB.get('images', 'rc-quota-1'))), '端末の画像が失われた');
+    assert.ok(![...fake.S.objects.keys()].some(k => k.includes('rc-quota')));
+    // 容量に空きができた → 次の同期で自動的に送り直す
+    await fetch(SB_URL + '/__test/quota?on=0');
+    const st2 = await sync(a); await idle(a);
+    assert.strictEqual(st2.lastError, null, st2.lastError);
+    assert.ok((await evalp(a, () => Store.st.rc.get('rc-quota-1'))).cloud.path, '画像が送り直されていない');
+    const objs = [...fake.S.objects.keys()];
+    assert.ok(objs.some(k => k.endsWith('/rc-quota-1')) && objs.some(k => k.endsWith('/rc-quota-2')), '画像がサーバーに無い: ' + objs);
+    await sync(b); await idle(b);
+    const blob = await evalp(b, async () => { const b = await Store.imageBlob(Store.st.rc.get('rc-quota-2')); return b && b.size; });
+    assert.ok(blob > 10, 'Mac で画像を表示できない');
+  });
+
   await step('S12. 最終確認: 両方の端末のデータが一致し、どちらにも欠けが無い', async () => {
     await sync(a); await idle(a); await sync(b); await idle(b); await sync(a); await idle(a);
     const snap = p => evalp(p, () => [...Store.st.tx.values()].map(t => t.id + ':' + (t.payee || '') + ':' + (t.amount || 0) + ':' + (t.del ? 'D' : '')).sort());

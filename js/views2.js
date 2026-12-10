@@ -413,10 +413,10 @@ function cloudSyncSection(refresh) {
   const intro = h('p', { class: 'note', text: '取引・領収書の画像/PDF・各種設定を、ご自身の Supabase（無料枠）を通じて iPhone と Mac で同じ内容にします。この端末のデータが常に正本で、同期できない間もこれまでどおり使えます。同じデータを両方の端末で変更した場合は新しい方を残し、もう一方も「競合」として保存します（上書きで消えることはありません）。' });
   if (!cs.configured) {
     const u = inp('cs-url', 'url', '', { placeholder: 'https://xxxx.supabase.co', inputmode: 'url' });
-    const k = inp('cs-key', 'text', '', { placeholder: 'eyJ...（anon / publishable key）' });
+    const k = inp('cs-key', 'text', '', { placeholder: 'sb_publishable_…（または eyJ… の anon key）' });
     const b = btn('保存', { cls: 'sm primary', id: 'cs-save' });
     b.onclick = run(b, () => { CloudSync.configure({ url: u.value, anonKey: k.value }); toast('同期先を保存しました。続けてメールアドレスでログインしてください', 'ok'); });
-    return section(title, null, intro, field('Supabase の URL', u), field('公開用キー（anon key）', k, 'Supabase の Project Settings → API に表示されます。公開しても問題のないキーです（データは本人のログインで保護されます）。'), h('div', { class: 'btn-row' }, b),
+    return section(title, null, intro, field('Supabase の URL', u), field('公開用キー（publishable key）', k, 'Supabase の Project Settings → API Keys に表示されます。公開しても問題のないキーです（データは本人のログインで保護されます）。secret / service_role のキーは入れないでください。'), h('div', { class: 'btn-row' }, b),
       h('p', { class: 'note', text: '準備の手順はリポジトリの docs/supabase/SETUP.md にあります。設定しなくても、この端末だけでそのまま使えます。' }));
   }
   const kids = [intro];
