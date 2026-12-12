@@ -59,7 +59,7 @@ main（本番。push ＝ 本人の iPhone に配信）
 | ② 実機確認・カード明細の照合 | 本人の報告待ち | 未作成 | 本人の報告（DEVICE_CHECK.md） | — |
 | ③ 実際の利用で発見した不具合の修正 | 報告待ち | 未作成 | ②の報告 | — |
 | ④ Supabase 同期の導入 | **準備完了・本人の承認待ち**（実装とセキュリティの再確認、`schema.sql` を本物の PostgreSQL で検査、容量の上限での画像の扱いと秘密のキーの拒否を修正、開始手順 docs/supabase/ROLLOUT.md） | `claude/project-thread-wdl7lk` → `develop`（PR） | 本人のアカウント作成・外部送信の承認 | 2026-12-10 |
-| ⑤ Claude API の導入 | **準備完了・本人の承認待ち**（料金の再確認・試算・上限の動作・手順を worker/README.md に。上限到達時の停止・二重送信の防止を追加。未公開） | `claude/project-thread-v0mlgq` → `develop` | 本人の費用の承認・アカウント作成・設定 | 2026-12-10 |
+| ⑤ Claude API の導入 | **承認済み（2026-12-12）・設定待ち**（料金の再確認・試算・上限の動作・手順を worker/README.md に。上限到達時の停止・二重送信の防止を追加。未公開） | `claude/project-thread-v0mlgq` → `develop` | 本人の費用の承認・アカウント作成・設定 | 2026-12-10 |
 | ⑥ 精算書の書式調整 | 未着手 | 未作成 | 本人から提出先の書式 | — |
 | ⑦ PRIVATE STUDIO・総合ダッシュボード連携 | 未着手 | 未作成 | 相手側の準備 | — |
 
