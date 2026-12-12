@@ -104,13 +104,26 @@ const SyncLogic = (() => {
     }
     return o;
   }
-  return { syncable, strip, same, stable, baseRev, carry, rowDoc, withSync, resolve, pushItem, queueKey, backoff, LOCAL_ONLY_PREFIX };
+  /* 秘密のキー（sb_secret_… や service_role の JWT）か。端末に入れると本人以外のデータまで読み書きできてしまうため受け付けない */
+  function secretKey(k) {
+    const s = String(k || '').trim();
+    if (/^sb_secret_/i.test(s)) return true;
+    const p = s.split('.');
+    if (p.length !== 3) return false;
+    try {
+      const b = p[1].replace(/-/g, '+').replace(/_/g, '/');
+      const txt = typeof atob === 'function' ? atob(b + '==='.slice((b.length + 3) % 4)) : Buffer.from(b, 'base64').toString('utf8');
+      return /service_role/.test(JSON.parse(txt).role || '');
+    } catch (e) { return false; }
+  }
+  return { syncable, strip, same, stable, baseRev, carry, rowDoc, withSync, resolve, pushItem, queueKey, backoff, secretKey, LOCAL_ONLY_PREFIX };
 })();
 
 const CloudSync = (() => {
   const L = SyncLogic;
   const K_CFG = 'kh_cloud_cfg', K_SES = 'kh_cloud_session', K_STATE = 'kh_cloud_state', K_DEV = 'kh_device_id', K_PURGED = 'kh_cloud_purged';
   const BUCKET = 'receipts', PAGE = 500, BATCH = 50;
+  const MAX_FILE = 50 * 1024 * 1024; // バケットの1ファイルの上限（schema.sql の file_size_limit＝無料プランの上限）
   const ls = {
     get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } },
     set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 容量不足など。同期は次回やり直せる */ } },
@@ -148,7 +161,8 @@ const CloudSync = (() => {
   function configure({ url, anonKey }) {
     const u = normUrl(url), k = String(anonKey || '').trim();
     if (!u) throw new Error('URL の形式が正しくありません（https://xxxx.supabase.co の形式）');
-    if (!k) throw new Error('公開用キー（anon key）を入力してください');
+    if (!k) throw new Error('公開用キー（publishable key または anon key）を入力してください');
+    if (L.secretKey(k)) throw new Error('これは秘密のキー（secret / service_role）です。アプリには入れないでください。Supabase の API Keys にある publishable key（sb_publishable_…）を入れてください');
     const prev = cfg();
     ls.set(K_CFG, { url: u, anonKey: k });
     if (prev && prev.url !== u) { ls.set(K_SES, null); setState({ cursor: 0, uid: null, lastError: null }); }
@@ -165,6 +179,7 @@ const CloudSync = (() => {
     auth: 'ログインの有効期限が切れました。もう一度ログインしてください（未送信のデータは保持されています）。',
     schema: 'サーバーの準備が完了していません（Supabase で schema.sql を実行してください）。',
     config: 'URL または公開用キーが正しくありません。',
+    quota: 'Supabase の保存容量が上限に達したため、一部の画像を送れませんでした。取引などの内容は同期しています。画像はこの端末に残っており、容量に空きができれば自動で送ります。',
     client: '同期に失敗しました。',
   };
   async function rawFetch(path, opts, timeoutMs) {
@@ -369,7 +384,11 @@ const CloudSync = (() => {
         return { path, size: rec.blob.size, at: new Date().toISOString() };
       } catch (e) {
         lastErr = e;
-        if (e.status === 413 || (e.detail && /too large|exceeded/i.test(e.detail))) return { path: null, skipped: 'too_large', size: rec.blob.size, at: new Date().toISOString() };
+        if (e.status === 413 || (e.detail && /too large|exceeded|quota/i.test(e.detail))) {
+          // 1ファイルの上限を超える画像だけは送らない印を付ける。それ以外（容量の上限など）は印を付けず、後で送り直す
+          if (rec.blob.size > MAX_FILE) return { path: null, skipped: 'too_large', size: rec.blob.size, at: new Date().toISOString() };
+          throw new SyncError('quota', MSG.quota, e.status);
+        }
         if (e.code === 'auth' || e.code === 'offline' || e.code === 'schema' || e.code === 'client') throw e;
         await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));
       }
@@ -420,9 +439,10 @@ const CloudSync = (() => {
   /* ---- 送信 ---- */
   async function push(uid) {
     const dev = deviceId();
+    let imgBlocked = false; // 容量の上限で画像を送れなかった → この回は画像を送らず、内容だけ送る
     for (let round = 0; round < 20; round++) {
       const entries = [...outbox.values()].sort((a, b) => a.seq - b.seq);
-      if (!entries.length) return;
+      if (!entries.length) break;
       const batch = [], sent = [];
       for (const e of entries) {
         if (batch.length >= BATCH) break;
@@ -438,8 +458,10 @@ const CloudSync = (() => {
         }
         if (!L.syncable(e.kind, doc)) { dequeue(e); continue; }
         let d = doc;
-        if (e.kind === 'rc' && !d.del && !d.cloud) {
-          const cloud = await uploadImage(d, uid); // 失敗したら例外 → この回の同期は中断（送信待ちはそのまま）
+        if (e.kind === 'rc' && !d.del && !d.cloud && !imgBlocked) {
+          let cloud = null;
+          try { cloud = await uploadImage(d, uid); } // 通信などの失敗は例外 → この回の同期は中断（送信待ちはそのまま）
+          catch (err) { if (err.code !== 'quota') throw err; imgBlocked = true; setState({ imgRetry: true }); }
           if (cloud) {
             const cur = Store.st.rc.get(d.id);
             if (cur) { d = Object.assign({}, cur, { cloud }); await Store.applyRemote('rc', d); }
@@ -473,6 +495,13 @@ const CloudSync = (() => {
       await Promise.all(ps);
       if (!progress) throw new SyncError('client', MSG.client);
     }
+    if (imgBlocked) throw new SyncError('quota', MSG.quota);
+  }
+  /* 容量の上限で送れなかった画像を、次の同期で送り直す（画像の保管場所 cloud が無い領収書を送信待ちに戻す） */
+  function requeueImages() {
+    if (!state().imgRetry || typeof Store === 'undefined') return;
+    setState({ imgRetry: false });
+    for (const rc of Store.st.rc.values()) if (!rc.del && !rc.cloud && L.syncable('rc', rc) && !outbox.has(L.queueKey('rc', rc.id))) enqueue('rc', rc.id, false);
   }
   /* 完全削除の直前にこの端末が知っていたサーバーの rev（完全削除の印を送るために必要） */
   function rememberPurgeBase(kind, doc) {
@@ -491,6 +520,7 @@ const CloudSync = (() => {
       try {
         const uid = session().user.id;
         if (state().uid !== uid) setState({ uid, cursor: 0 });
+        requeueImages();
         await pull(uid);
         await push(uid);
         failures = 0; nextAt = 0;

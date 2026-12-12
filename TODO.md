@@ -69,8 +69,12 @@
 - [ ] （v2.11.0）領収書の「貼り付け」でコピーした画像を保存できる
 
 ### 3. iPhone と Mac の同期を使う（無料）
-- [ ] Supabase（個人アカウント・無料）でプロジェクト作成 → `docs/supabase/SETUP.md` の手順で SQL を実行・メールのコード設定
-- [ ] アプリの「設定 → iPhone と Mac の同期」に URL と anon key を入力 → iPhone と Mac で同じメールアドレスにログイン
+- 順番と詳しい手順は **`docs/supabase/ROLLOUT.md` 3章**（2026-12-10 準備完了。開始＝外部送信は本人の承認後）
+- [ ] 承認：同期を始めてよいか（取引・領収書の画像が本人の Supabase に送られる）
+- [ ] iPhone で暗号化バックアップを作り、取引・領収書の件数を控える。Mac でアプリを使ったことがあるか確認
+- [ ] Supabase（個人アカウント・無料）でプロジェクト作成 → `docs/supabase/SETUP.md` の手順で SQL を実行・メールのテンプレート2つにコード
+- [ ] アプリの「設定 → iPhone と Mac の同期」に URL と publishable key を入力 → **iPhone を先に**ログインして送信完了を確認 → Mac で同じメールアドレスにログイン
+- [ ] Supabase で「Allow new users to sign up」を OFF
 - [ ] Claude に結果を伝える（実際の Supabase で動作確認・調整）
 
 ### 4. Claude API（完全自動読み取り）を使う（任意・少額）
