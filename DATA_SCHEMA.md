@@ -246,7 +246,7 @@
 | `kh_ocrspace_key` | OCR.space の APIキー | ocr.js | ✕ |
 | `kh_cloud_cfg` | 同期先 `{url, anonKey}` | cloud.js | ✕ |
 | `kh_cloud_session` | 同期のログイン情報 `{access_token, refresh_token, expires_at, user:{id,email}, expired?}` | cloud.js | ✕ |
-| `kh_cloud_state` | 同期状態 `{cursor（受信済みrev）, uid, email, pendingEmail, lastSyncAt, lastError, lastErrorCode, lastErrorAt, purgedBase:{種類:ID → rev}}` | cloud.js | ✕ |
+| `kh_cloud_state` | 同期状態 `{cursor（受信済みrev）, uid, email, pendingEmail, lastSyncAt, lastError, lastErrorCode, lastErrorAt, purgedBase:{種類:ID → rev}, imgRetry（容量の上限で送れなかった画像を次の同期で送り直す印、2026-12-10）}` | cloud.js | ✕ |
 | `kh_device_id` | 端末ID `d_<時刻>_<乱数>` | cloud.js | ✕ |
 | `kh_cloud_purged` | 完全削除した `種類:ID` の一覧（最大3000件。同期で戻ってこないように） | cloud.js | ✕ |
 | `kh_backup_status` | 最後のバックアップ記録（設定の `lastBackup` と同じ形） | backup.js | ✕ |
