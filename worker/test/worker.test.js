@@ -224,6 +224,26 @@ await t('API が失敗した（課金されない）場合は予約を取り消�
   const st = await (await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).json();
   assert.strictEqual(st.spentUsd, 0); assert.strictEqual(st.reservedUsd, 0);
 });
+await t('Anthropic 側の残高不足・月の上限は upstream_billing で返し、上限枠を消費しない', async () => {
+  const env = makeEnv();
+  const { token } = await registerAndLogin(env);
+  const cases = [
+    { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.' } } },
+    { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.' } } },
+    { status: 429, body: { type: 'error', error: { type: 'rate_limit_error', message: 'You have reached your API usage limits', details: { error_code: 'enforced_spend_limit_reached' } } } },
+    { status: 402, body: { type: 'error', error: { type: 'billing_error', message: 'billing issue' } } },
+  ];
+  for (const c of cases) {
+    upstreamReply = c;
+    const r = await post(env, '/v1/extract', extractBody([item('R1')]), token);
+    assert.strictEqual(r.status, 402, JSON.stringify(c.body)); assert.strictEqual((await r.json()).error, 'upstream_billing');
+  }
+  upstreamReply = { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Could not process image' } } };
+  const r2 = await post(env, '/v1/extract', extractBody([item('R1')]), token);
+  assert.strictEqual((await r2.json()).error, 'upstream_bad_request', '画像の問題は課金の停止と区別する');
+  const st = await (await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).json();
+  assert.strictEqual(st.spentUsd, 0); assert.strictEqual(st.reservedUsd, 0);
+});
 await t('設定が欠けていれば使えない（安全側に倒す）', async () => {
   for (const over of [{ GUARD: undefined }, { MONTHLY_BUDGET_USD: '' }, { MODEL: 'unknown-model' }, { ANTHROPIC_API_KEY: '' }, { SETUP_CODE: '' }]) {
     const r = await post(makeEnv(over), '/v1/extract', extractBody([item('R1')]), 'x');

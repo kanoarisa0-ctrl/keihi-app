@@ -119,10 +119,13 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
   const { handle } = await import('../worker/src/index.js');
   const { Guard } = await import('../worker/src/guard.js');
   const upstreamCalls = [];
+  let upstreamDelay = 0, upstreamError = null; // 応答の遅れ（読み取り中の二重送信の確認）・Anthropic 側のエラー（残高不足など）の再現
   const upstream = http.createServer((req, res) => {
     let body = ''; req.on('data', c => { body += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
       const b = JSON.parse(body || '{}'); upstreamCalls.push(b);
+      if (upstreamDelay) await new Promise(r => setTimeout(r, upstreamDelay));
+      if (upstreamError) { res.writeHead(upstreamError.status, { 'content-type': 'application/json' }); res.end(JSON.stringify(upstreamError.body)); return; }
       const labels = b.messages[0].content.filter(c => c.type === 'text' && /^R\d+$/.test(c.text)).map(c => c.text);
       const k = upstreamCalls.length;
       const receipts = labels.map((l, i) => ({ label: l, is_receipt: true, date: '2026-11-' + String(10 + k).padStart(2, '0'), date_certain: true, total: 1000 + k * 100 + i, currency: 'JPY', tax: null, payee: 'API見本店' + k, payment_method: 'emoney', category: '交通費', description: null, receipt_number: null, invoice_reg_no: null, notes: null }));
@@ -254,6 +257,56 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     assert.ok(rc && rc.aiErr && /上限/.test(rc.aiErr), 'AIの失敗理由（上限）が記録されていない: ' + (rc && rc.aiErr));
     assert.strictEqual(upstreamCalls.length, before, '上限超過なのに Claude API を呼んだ');
     assert.ok(await page.evaluate(id => Store.imageBlob(Store.st.rc.get(id)).then(b => !!b && b.size > 0), rc.id), '画像が保存されていない');
+    await closeSheets(page);
+    await ctx.close(); proxy.srv.close();
+  });
+  await step('25. Claude API: 撮影直後の自動読み取り中に「AI自動読み取り」を押しても二重に送らない（費用の二重払い防止）', async () => {
+    const proxy = await startProxy();
+    const { ctx, page } = await launch('ai-api-dup');
+    await setupApi(page, proxy.url);
+    await page.click('#ai-device-register'); await page.fill('#ai-setup-code', SETUP); await page.click('#ai-code-login');
+    await page.waitForFunction(() => AI.loggedIn(), null, { timeout: 10000 });
+    upstreamDelay = 2500;
+    const before = upstreamCalls.length;
+    const f = await makePng(ctx, 'Dup test receipt 1,300', 'api_dup.png');
+    await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-camera');
+    const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-camera')]);
+    await ch.setFiles(f);
+    await page.waitForSelector('#rc-choice-api', { timeout: 15000 });
+    assert.ok(/\bon\b/.test(await page.getAttribute('#rc-choice-api', 'class')), '自動読み取り中なのに「AI自動読み取り」が選択済みになっていない');
+    await page.waitForFunction(() => Store.rcs().some(r => AI.isReading(r.id)), null, { timeout: 10000 });
+    await page.click('#rc-choice-api'); await page.click('#rc-ai-read');
+    await page.waitForFunction(() => /AI（Claude）で読み取りました/.test((document.getElementById('ocr-state') || {}).textContent || ''), null, { timeout: 30000 });
+    assert.ok(+(await page.inputValue('#f-amount')) > 0, '読み取り結果が入力されていない');
+    await page.waitForTimeout(500);
+    assert.strictEqual(upstreamCalls.length - before, 1, '同じ領収書を二重に送った');
+    upstreamDelay = 0;
+    await closeSheets(page);
+    await ctx.close(); proxy.srv.close();
+  });
+
+  await step('26. Claude API: Anthropic のクレジット残高不足では1回で止め、残りは未処理のまま（画像は保存済み）', async () => {
+    const proxy = await startProxy();
+    const { ctx, page } = await launch('ai-api-billing');
+    await setupApi(page, proxy.url);
+    await page.click('#ai-device-register'); await page.fill('#ai-setup-code', SETUP); await page.click('#ai-code-login');
+    await page.waitForFunction(() => AI.loggedIn(), null, { timeout: 10000 });
+    await ctx.setOffline(true);
+    const files = [];
+    for (const k of [1, 2, 3]) files.push(await makePng(ctx, 'Billing test receipt ' + k, 'api_bill' + k + '.png'));
+    await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-file');
+    const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-file')]);
+    await ch.setFiles(files);
+    await page.waitForFunction(() => AI.pending().length === 3, null, { timeout: 15000 });
+    await ctx.setOffline(false);
+    upstreamError = { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } } };
+    const before = upstreamCalls.length;
+    await page.evaluate(() => AI.readWithApi(AI.pending().map(r => r.id)));
+    assert.strictEqual(upstreamCalls.length - before, 1, '残高不足なのに続けて送った');
+    const st = await page.evaluate(() => ({ n: AI.pending().length, err: Store.rcs().map(r => r.aiErr || '').join('|') }));
+    assert.strictEqual(st.n, 3, '未処理から外れた');
+    assert.ok(/クレジット残高/.test(st.err), '失敗の理由が分からない: ' + st.err);
+    upstreamError = null;
     await closeSheets(page);
     await ctx.close(); proxy.srv.close();
   });

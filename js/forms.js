@@ -66,7 +66,7 @@ const Receipts = {
       if (rc0.ai && rc0.ai.at) return;
       // AI（Claude API）が設定済み・オンライン・本人の同意済みなら先にAIで読み取る
       if (!opts.device && typeof AI !== 'undefined' && AI.shouldAutoRead()) {
-        try { const r = await AI.readWithApi([id]); if (r.done) return; } catch (e) { console.warn('[Receipts] AI読み取りに失敗', e); }
+        try { const r = await AI.readWithApi([id]); if (r.done || r.busy) return; } catch (e) { console.warn('[Receipts] AI読み取りに失敗', e); }
       }
       // 端末内OCRは任意の補助機能。初期設定では自動実行しない（画像は保存済みで「未処理」に残り、後でAIでまとめて読み取れる）
       if (!opts.device && !(typeof AI !== 'undefined' && AI.deviceOcrAuto())) { notify(Store.st.rc.get(id)); return; }
@@ -460,7 +460,7 @@ function openTxForm(kind, existing, pre) {
     const on = navigator.onLine !== false, api = typeof AI !== 'undefined' && AI.apiConfigured();
     const opt = {
       gpt: ['rc-choice-gpt', 'ChatGPTで読み取る', on ? '追加費用なし。結果をこの画面に入力' : 'オフライン中は使えません', !on, () => { chosen = 'gpt'; drawChoice(); readVia('gpt', rid); }],
-      api: ['rc-choice-api', 'AI自動読み取り（API）', !api ? '未設定（設定すると撮るだけで自動入力）' : on ? 'Claude で自動入力' : 'オフライン中は使えません', api && !on, () => { chosen = 'api'; drawChoice(); readVia('api', rid); }],
+      api: ['rc-choice-api', 'AI自動読み取り（API）', !api ? '未設定（設定すると撮るだけで自動入力）' : !on ? 'オフライン中は使えません' : AI.isReading(rid) ? '読み取り中…（結果はこの画面に入力）' : AI.loggedIn() ? 'Claude で自動入力' : 'ログインの期限切れ。押すと Face ID で確認して読み取り', api && !on, () => { chosen = 'api'; drawChoice(); readVia('api', rid); }],
       manual: ['rc-choice-manual', '手入力', '金額・通貨・利用日・カテゴリー・負担区分だけで登録', false, () => { chosen = 'manual'; drawChoice(); ocrState.textContent = QUICK_NOTE; fAmount.focus(); }],
       image: ['tx-image-only', '画像だけ保存', '取引は作らず「未処理」に残す。後で入力・まとめて読み取り', false, () => {
         // 領収書の画像は撮影時に保存済み。取引は作らず「未処理」に残し、後で入力・AIでまとめて読み取る
@@ -506,7 +506,7 @@ function openTxForm(kind, existing, pre) {
   if (pre.fromReceipt) {
     const rc = Store.st.rc.get(pre.fromReceipt.id) || pre.fromReceipt;
     if (rc.ocr || rc.ocrErr) applyOcr(rc);
-    else if (autoReading()) { ocrState.textContent = '読み取り中…（先に手入力しても構いません）'; Receipts.onOcr(rc.id, applyOcr); }
+    else if (autoReading()) { ocrState.textContent = '読み取り中…（先に手入力しても構いません）'; if (AI.shouldAutoRead()) { chosen = 'api'; drawChoice(); } Receipts.onOcr(rc.id, r => { applyOcr(r); drawChoice(); }); }
     else { applyOcr(rc); Receipts.onOcr(rc.id, applyOcr); }
   }
 

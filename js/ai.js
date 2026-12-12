@@ -244,7 +244,16 @@ const AI = (() => {
   async function readWithApi0(rcIds, opts) {
     opts = opts || {};
     const out = { done: 0, failed: 0, notReceipt: 0, errors: [], costUsd: 0, spentUsd: null, budgetUsd: null };
-    const ids = rcIds.filter(id => Store.st.rc.get(id));
+    // 同じ領収書を同時に2回送らない（撮影直後の自動読み取り中に「AI自動読み取り」を押した場合など。二重の費用を防ぐ）
+    out.busy = rcIds.filter(id => inflight.has(id)).length;
+    const ids = rcIds.filter(id => Store.st.rc.get(id) && !inflight.has(id));
+    ids.forEach(id => inflight.add(id));
+    try { await readChunks(ids, opts, out); } finally { ids.forEach(id => inflight.delete(id)); }
+    return out;
+  }
+  const inflight = new Set();
+  const isReading = id => inflight.has(id);
+  async function readChunks(ids, opts, out) {
     for (let i = 0; i < ids.length; i += API_CHUNK) {
       const chunk = ids.slice(i, i + API_CHUNK), labels = chunk.map((_, k) => 'R' + (k + 1));
       if (opts.onProgress) opts.onProgress(i, ids.length);
@@ -268,10 +277,9 @@ const AI = (() => {
       } catch (e) {
         out.failed += chunk.length; out.errors.push(e.message);
         chunk.forEach(id => markErr(id, e.message));
-        if (['budget_exceeded', 'daily_limit', 'login_required', 'locked', 'rate_limited', 'not_configured', 'upstream_auth', 'forbidden_origin'].includes(e.code)) break; // 続けても失敗するので止める
+        if (['budget_exceeded', 'daily_limit', 'login_required', 'locked', 'rate_limited', 'not_configured', 'upstream_auth', 'upstream_billing', 'upstream_rate_limit', 'forbidden_origin'].includes(e.code)) break; // 続けても失敗するので止める（残りは未処理のまま）
       }
     }
-    return out;
   }
   function markErr(id, msg) { const rc = Store.st.rc.get(id); if (rc) Store.put('rc', Object.assign({}, rc, { aiErr: String(msg || '').slice(0, 200) })); }
 
@@ -301,6 +309,7 @@ const AI = (() => {
     }
     if (!online()) { toast('オフラインです。通信が回復してから読み取れます（画像は保存されています）', 'warn'); return { done: 0 }; }
     if (!loggedIn()) { const ok = await openLogin(); if (!ok) return { done: 0 }; }
+    if (isReading(rcId)) { toast('AIで読み取り中です。結果はこの画面に入力されます'); return { done: 0, busy: true }; }
     toast('AIで読み取っています…');
     const r = await readWithApi([rcId]);
     if (!r.done) toast('読み取れませんでした: ' + (r.errors[0] || '不明なエラー') + '（画像は保存されています）', 'err');
@@ -1187,5 +1196,5 @@ const AI = (() => {
     return section('領収書の読み取り方法（AI）', null, box);
   }
 
-  return { waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
+  return { isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
 })();
