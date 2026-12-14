@@ -1,0 +1,282 @@
+/* iPhone と Mac の同期（Cloudflare 版）の E2E テスト（2026-12-14〜）。
+   本物の中継サーバーのコード（worker/src/index.js・guard.js・sync.js）を Node で動かし、Durable Object の SQLite は node:sqlite で代役にする。
+   Chromium の別々のプロファイル2つ（= iPhone と Mac）で、実際の画面・保存処理・同期（js/cloud.js）を動かして確かめる。外部には接続しない。
+   実行: node test/cfsync-e2e.js（ポートは CFSYNC_E2E_PORT で変更可） */
+const { chromium } = require('playwright');
+const { spawn } = require('child_process');
+const http = require('http'), fs = require('fs'), path = require('path'), assert = require('assert');
+const OUT = path.join(__dirname, 'out-real');
+const PORT = +process.env.CFSYNC_E2E_PORT || 8923;
+const PREFIX = '/keihi-app', BASE = `http://localhost:${PORT}${PREFIX}/`;
+const SETUP = 'cfsync-e2e-setup-code-0123456789';
+const results = [];
+let serverProc;
+
+function startServer() {
+  return new Promise(resolve => {
+    serverProc = spawn(process.execPath, [path.join(__dirname, 'real-server.js'), String(PORT), PREFIX], { stdio: 'pipe' });
+    serverProc.stdout.on('data', d => { if (/static server/.test(String(d))) resolve(); });
+    setTimeout(resolve, 1500);
+  });
+}
+async function step(name, f) {
+  try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
+  catch (e) { results.push(['FAIL', name, e.message]); console.log('FAIL', name, '\n    ', String(e.stack || e.message).split('\n').slice(0, 14).join('\n     ')); }
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  process.removeAllListeners('warning'); // node:sqlite の「実験的機能」の警告を出さない
+  const { handle } = await import('../worker/src/index.js');
+  const { Guard } = await import('../worker/src/guard.js');
+  const { syncNs } = await import('../worker/test/sqlite-do.js');
+  const env = { SETUP_CODE: SETUP, ALLOW_CODE_LOGIN: 'true', ALLOWED_ORIGINS: 'http://localhost:' + PORT, RP_ID: 'localhost', SYNC_STORAGE_LIMIT_MB: '512' };
+  const store = new Map(), g = new Guard({ storage: { get: async k => (store.has(k) ? structuredClone(store.get(k)) : undefined), put: async (k, v) => { store.set(k, structuredClone(v)); } } }, env);
+  env.GUARD = { idFromName: x => x, get: () => ({ fetch: (u, i) => g.fetch(new Request(u, i)) }) };
+  const ns = syncNs(env);
+  env.SYNC = ns;
+  const S = { down: 0, requests: 0, log: [] };
+  const proxy = http.createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    S.requests++; S.log.push(req.method + ' ' + req.url);
+    if (S.down && req.method !== 'OPTIONS') { res.writeHead(500, { 'access-control-allow-origin': req.headers.origin || '*', 'content-type': 'application/json' }); return res.end('{"error":"down"}'); }
+    const body = chunks.length ? Buffer.concat(chunks) : undefined;
+    const r = await handle(new Request('http://localhost' + req.url, { method: req.method, headers: req.headers, body: ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? undefined : body }), env);
+    res.writeHead(r.status, Object.fromEntries(r.headers)); res.end(Buffer.from(await r.arrayBuffer()));
+  });
+  await new Promise(r => proxy.listen(0, r));
+  const PROXY = 'http://localhost:' + proxy.address().port;
+  const serverRows = () => ns.db.prepare('SELECT kind, id, data, deleted, rev FROM records ORDER BY rev').all();
+  const serverBlobs = () => ns.db.prepare('SELECT path, size FROM blob_meta').all();
+
+  await startServer();
+  async function launch(name) {
+    const dir = path.join(OUT, 'profile-cfsync-' + name);
+    fs.rmSync(dir, { recursive: true, force: true });
+    const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 420, height: 860 }, executablePath: '/opt/pw-browsers/chromium' });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => console.log('    [pageerror ' + name + ']', e.message));
+    await page.goto(BASE, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#app:not([hidden])', { timeout: 15000 });
+    return { ctx, page };
+  }
+  const evalp = (page, f, arg) => page.evaluate(f, arg);
+  const sync = page => evalp(page, () => CloudSync.syncNow());
+  const status = page => evalp(page, () => CloudSync.status());
+  const tx = (page, id) => evalp(page, id => Store.st.tx.get(id) || null, id);
+  const putTx = (page, t) => evalp(page, t => Store.put('tx', Object.assign({ kind: 'exp', date: '2026-11-20', cur: 'JPY', rate: 1, cat: '消耗品費' }, t)), t);
+  async function idle(page) { await page.waitForFunction(() => { const s = CloudSync.status(); return !s.busy && s.pending === 0; }, null, { timeout: 30000 }); }
+  async function saveImg(page, id, kind) {
+    return evalp(page, async ([id, kind]) => {
+      let blob;
+      if (kind === 'pdf') blob = new Blob(['%PDF-1.4\n% ' + id + '\n%%EOF\n'], { type: 'application/pdf' });
+      else {
+        const c = document.createElement('canvas'); c.width = 400; c.height = 300;
+        const g2 = c.getContext('2d'); g2.fillStyle = '#fff'; g2.fillRect(0, 0, 400, 300); g2.fillStyle = '#000'; g2.font = '24px sans-serif'; g2.fillText('RECEIPT ' + id + ' 2026-11-20', 10, 150);
+        blob = await new Promise(r => c.toBlob(r, 'image/png'));
+      }
+      const ref = await Store.saveImage(id, blob);
+      Store.put('rc', Object.assign({ id, status: 'new', name: id + (kind === 'pdf' ? '.pdf' : '.png'), size: blob.size, txId: null }, ref));
+      return blob.size;
+    }, [id, kind]);
+  }
+  /* 設定画面から：同期先（Cloudflare）を保存 → 本人確認（予備の登録コード）→ 送る内容を確認して同期を始める */
+  async function connect(page, { first }) {
+    await page.goto(BASE + '#config');
+    if (first) {
+      await page.waitForSelector('#cs-cf-url');
+      await page.fill('#cs-cf-url', PROXY);
+      await page.click('#cs-cf-save');
+    }
+    await page.waitForSelector('#cs-cf-login');
+    await page.click('#cs-cf-login');
+    await page.waitForSelector('#ai-login-code');
+    await page.click('#ai-login-code');
+    await page.waitForSelector('#ai-setup-code');
+    await page.fill('#ai-setup-code', SETUP);
+    await page.click('#ai-code-login');
+    if (first) {
+      await page.waitForSelector('#dlg-ok');
+      assert.ok(/同期サーバーに送りますか/.test(await page.textContent('.dlg')), '送る前の確認が出ない');
+      await page.click('#dlg-ok');
+    }
+    await page.waitForFunction(() => CloudSync.status().signedIn, null, { timeout: 10000 });
+    await page.waitForFunction(() => CloudSync.status().lastSyncAt, null, { timeout: 30000 });
+    await idle(page);
+  }
+
+  const A = await launch('iphone'), B = await launch('mac');
+  const a = A.page, b = B.page;
+
+  await step('C1. 同期を設定していない間は中継サーバーへ一切通信しない', async () => {
+    await putTx(a, { id: 'pre-a1', payee: 'iPhone の既存データ', amount: 1000, jpy: 1000 });
+    await putTx(a, { id: 'shared1', payee: '両方にある（古い）', amount: 1, jpy: 1, updated: '2026-11-01T00:00:00.000Z' });
+    await saveImg(a, 'rc-pre-a', 'png');
+    await putTx(b, { id: 'pre-b1', payee: 'Mac の既存データ', amount: 2000, jpy: 2000 });
+    await a.waitForTimeout(500);
+    assert.strictEqual(S.requests, 0, '未設定なのに通信した: ' + S.log.join(', '));
+    assert.strictEqual((await status(a)).configured, false);
+  });
+
+  await step('C2. 本人確認しないと同期サーバーは読めない・書けない。別のサイトからは呼べない', async () => {
+    let r = await fetch(PROXY + '/v1/sync/pull?after=0', { headers: { origin: 'http://localhost:' + PORT } });
+    assert.strictEqual(r.status, 401);
+    r = await fetch(PROXY + '/v1/sync/push', { method: 'POST', headers: { origin: 'http://localhost:' + PORT, 'content-type': 'application/json', authorization: 'Bearer forged' }, body: '{"items":[{"kind":"tx","id":"x","data":{}}]}' });
+    assert.strictEqual(r.status, 401);
+    r = await fetch(PROXY + '/v1/sync/pull?after=0', { headers: { origin: 'https://evil.example' } });
+    assert.strictEqual(r.status, 403);
+    assert.strictEqual(serverRows().length, 0);
+  });
+
+  await step('C3. 初回の接続：iPhone → Mac の順。両方の端末のデータを消さずに合わせ、同じデータが2件にならない', async () => {
+    await connect(a, { first: true });
+    const rows = serverRows();
+    assert.ok(rows.some(r => r.id === 'pre-a1') && rows.some(r => r.id === 'rc-pre-a'), 'iPhone のデータが届いていない');
+    assert.ok(serverBlobs().some(x => x.path.endsWith('/rc-pre-a')), 'iPhone の画像が届いていない');
+    // Mac にも同じ ID の古いデータがある（以前に同じバックアップを復元した場合など）
+    const same = await evalp(a, () => { const d = Object.assign({}, Store.st.tx.get('shared1')); delete d._sync; return d; });
+    await evalp(b, d => Store.applyRemote('tx', d), same); // 全く同じ内容（同じバックアップから復元した場合と同じ）
+    await connect(b, { first: true });
+    await sync(a); await idle(a);
+    for (const p of [a, b]) {
+      const ids = await evalp(p, () => [...Store.st.tx.values()].map(t => t.id));
+      for (const id of ['pre-a1', 'pre-b1', 'shared1']) assert.ok(ids.includes(id), id + ' が無い');
+      assert.strictEqual(ids.length, new Set(ids).size, '同じ取引が2件ある');
+    }
+    const n = serverRows().filter(r => r.id === 'shared1').length;
+    assert.strictEqual(n, 1, 'サーバーに同じデータが2行ある');
+    // 内容が同じデータは競合にしない（設定など、両方の端末で内容が違うものは新しい方を残し、古い方を競合として残すのが正しい）
+    assert.strictEqual((await evalp(b, () => CloudSync.conflicts().filter(c => c.rid === 'shared1').length)), 0, '内容が同じなのに競合扱いになった');
+  });
+
+  await step('C4. iPhone で撮った画像・PDF が Mac で表示でき、Mac の画像も iPhone に届く（同じ内容）', async () => {
+    const sz = await saveImg(a, 'rc-a-img', 'png');
+    await saveImg(a, 'rc-a-pdf', 'pdf');
+    await saveImg(b, 'rc-b-img', 'png');
+    await sync(a); await idle(a); await sync(b); await idle(b); await sync(a); await idle(a);
+    const got = await evalp(b, async () => { const b1 = await Store.imageBlob(Store.st.rc.get('rc-a-img')); const p = await Store.imageBlob(Store.st.rc.get('rc-a-pdf')); return { s: b1 && b1.size, pt: p && p.type, cached: !!(await DB.get('images', 'rc-a-img')) }; });
+    assert.strictEqual(got.s, sz, 'Mac で画像の大きさが違う'); assert.strictEqual(got.pt, 'application/pdf'); assert.ok(got.cached, '取得した画像が Mac に保存されていない');
+    const back = await evalp(a, async () => { const x = await Store.imageBlob(Store.st.rc.get('rc-b-img')); return x && x.size; });
+    assert.ok(back > 100, 'Mac の画像が iPhone で見られない');
+    // 画像の送信で送り直しのループにならない
+    const before = serverBlobs().length;
+    await sync(a); await sync(b);
+    assert.strictEqual((await status(a)).pending + (await status(b)).pending, 0);
+    assert.strictEqual(serverBlobs().length, before);
+  });
+
+  await step('C5. 両方で同時に編集 → 新しい方を残し、古い方も競合として保持。古いデータで新しいデータを上書きしない', async () => {
+    await putTx(a, { id: 'c1', payee: '競合', amount: 100, jpy: 100 });
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    await evalp(b, () => Store.put('tx', Object.assign({}, Store.st.tx.get('c1'), { amount: 200, jpy: 200 })));
+    await b.waitForTimeout(30);
+    await evalp(a, () => Store.put('tx', Object.assign({}, Store.st.tx.get('c1'), { amount: 300, jpy: 300 })));
+    await sync(b); await idle(b);   // 古い編集が先に届く
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    assert.strictEqual((await tx(a, 'c1')).amount, 300); assert.strictEqual((await tx(b, 'c1')).amount, 300, '古いデータで上書きされた');
+    const all = [...await evalp(a, () => CloudSync.conflicts()), ...await evalp(b, () => CloudSync.conflicts())];
+    assert.ok(all.some(c => c.rid === 'c1' && [c.local.amount, c.remote.amount].includes(200)), '古い方の編集が競合として残っていない');
+  });
+
+  await step('C6. 削除は論理削除として伝わる（サーバーの内容は残る）', async () => {
+    await putTx(a, { id: 'del1', payee: '削除', amount: 5, jpy: 5 });
+    await sync(a); await idle(a);
+    await evalp(a, () => Store.softDelete ? Store.softDelete('tx', 'del1') : Store.put('tx', Object.assign({}, Store.st.tx.get('del1'), { del: new Date().toISOString() })));
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    assert.ok((await tx(b, 'del1')).del, 'Mac で削除になっていない');
+    const r = serverRows().find(x => x.id === 'del1');
+    assert.ok(r && JSON.parse(r.data).payee === '削除', 'サーバーの内容が消えた');
+  });
+
+  await step('C7. オフライン中の変更は送信待ちに残り、再読み込みしても消えず、通信回復後に自動で送信される', async () => {
+    await a.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 });
+    await A.ctx.setOffline(true);
+    await putTx(a, { id: 'off1', payee: 'オフライン1', amount: 11, jpy: 11 });
+    await saveImg(a, 'rc-off', 'png');
+    await sync(a);
+    assert.strictEqual((await status(a)).pending, 2);
+    await a.reload({ waitUntil: 'domcontentloaded' });
+    await a.waitForSelector('#app:not([hidden])', { timeout: 15000 });
+    await a.waitForFunction(() => CloudSync.status().pending === 2, null, { timeout: 10000 });
+    await A.ctx.setOffline(false);
+    await a.waitForFunction(() => { const s = CloudSync.status(); return s.pending === 0 && !s.busy; }, null, { timeout: 30000 });
+    await sync(b); await idle(b);
+    assert.ok(await tx(b, 'off1'), 'オフライン中の変更が届いていない');
+    assert.ok(serverBlobs().some(x => x.path.endsWith('/rc-off')), 'オフライン中の画像が届いていない');
+  });
+
+  await step('C8. サーバーの障害でもアプリは普通に使え、変更は失われず、復旧後に送信される', async () => {
+    S.down = 1;
+    await putTx(a, { id: 'down1', payee: '障害中', amount: 9, jpy: 9 });
+    const st = await sync(a);
+    assert.ok(st.lastError && /サーバー/.test(st.lastError), st.lastError);
+    assert.ok(st.pending >= 1);
+    S.down = 0;
+    const st2 = await sync(a);
+    assert.strictEqual(st2.lastError, null); assert.strictEqual(st2.pending, 0);
+    await sync(b); await idle(b); assert.ok(await tx(b, 'down1'));
+  });
+
+  await step('C9. 本人確認の期限切れ・全端末のログアウト：送信待ちは失わず、もう一度本人確認すると送られる', async () => {
+    await evalp(a, async url => { const c = AI.cfg(); await fetch(url + '/v1/auth/logout-all', { method: 'POST', headers: { authorization: 'Bearer ' + c.session.token, 'content-type': 'application/json' }, body: '{}' }); }, PROXY);
+    await putTx(a, { id: 'auth1', payee: '期限切れ中', amount: 3, jpy: 3 });
+    const st = await sync(a);
+    assert.strictEqual(st.signedIn, false); assert.strictEqual(st.needLogin, true);
+    assert.ok(/本人確認/.test(st.lastError || ''), st.lastError);
+    assert.strictEqual(st.pending, 1, '送信待ちが失われた');
+    await connect(a, { first: false });
+    assert.ok(serverRows().some(r => r.id === 'auth1'), '本人確認の後に送られていない');
+    await connect(b, { first: false });
+    assert.ok(await tx(b, 'auth1'));
+  });
+
+  await step('C10. 保存容量の上限：内容の同期は続き、画像は端末に残り、上限を上げると自動で送り直す', async () => {
+    const used = serverBlobs().reduce((s, x) => s + x.size, 0) + serverRows().reduce((s, x) => s + x.data.length, 0);
+    env.SYNC_STORAGE_LIMIT_MB = String((used + 3000) / 1048576); // 画像は上限の手前（10%）で止まり、取引などの内容には余りがある
+    await saveImg(a, 'rc-quota', 'png');
+    await putTx(a, { id: 'quota-tx', payee: '容量いっぱい', amount: 4, jpy: 4 });
+    const st = await sync(a);
+    assert.strictEqual(st.lastErrorCode, 'quota', st.lastError);
+    assert.ok(serverRows().some(r => r.id === 'quota-tx'), '内容の同期が止まった');
+    assert.ok(!(await evalp(a, () => Store.st.rc.get('rc-quota'))).cloud, '送れなかった画像に印が付いた');
+    assert.ok(await evalp(a, async () => !!(await DB.get('images', 'rc-quota'))), '端末の画像が失われた');
+    env.SYNC_STORAGE_LIMIT_MB = '512';
+    const st2 = await sync(a); await idle(a);
+    assert.strictEqual(st2.lastError, null, st2.lastError);
+    assert.ok(serverBlobs().some(x => x.path.endsWith('/rc-quota')), '画像が送り直されていない');
+  });
+
+  await step('C11. 1日の回数の上限（無料枠を超えない）に達しても、データは失わず、エラーを分かりやすく出す', async () => {
+    env.SYNC_DAILY_MAX = '1';
+    await putTx(a, { id: 'lim1', payee: '上限', amount: 1, jpy: 1 });
+    const st = await sync(a);
+    assert.ok(/上限/.test(st.lastError || ''), st.lastError);
+    assert.ok(st.pending >= 1);
+    delete env.SYNC_DAILY_MAX;
+    // 日付が変わった扱い（上限の数え直し）は Guard の日付で行う。ここでは上限を戻して再送されることを確かめる
+    const gs = await g.core.load(); gs.syncDay = { day: '', n: 0 };
+    const st2 = await sync(a); await idle(a);
+    assert.strictEqual(st2.lastError, null, st2.lastError);
+    assert.ok(serverRows().some(r => r.id === 'lim1'));
+  });
+
+  await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {
+    await sync(a); await idle(a); await sync(b); await idle(b); await sync(a); await idle(a);
+    const snap = p => evalp(p, () => [...Store.st.tx.values()].map(t => t.id + ':' + (t.payee || '') + ':' + (t.amount || 0) + ':' + (t.del ? 'D' : '')).sort());
+    assert.deepStrictEqual(await snap(a), await snap(b));
+    const rcs = p => evalp(p, () => [...Store.st.rc.values()].map(r => r.id).sort());
+    assert.deepStrictEqual(await rcs(a), await rcs(b));
+    const ids = serverRows().map(r => r.kind + ':' + r.id);
+    assert.strictEqual(ids.length, new Set(ids).size, 'サーバーに重複した行がある');
+    await b.goto(BASE + '#config'); await b.waitForSelector('#cs-now');
+    const txt = await b.textContent('#view');
+    assert.ok(/Cloudflare/.test(txt) && /使用量/.test(txt), '同期先・使用量が表示されない');
+    assert.strictEqual((await a.textContent('#sync')).trim(), '同期済み');
+  });
+
+  await A.ctx.close(); await B.ctx.close();
+  proxy.close(); serverProc.kill();
+  const fails = results.filter(r => r[0] === 'FAIL');
+  console.log('\n' + (results.length - fails.length) + '/' + results.length + ' Cloudflare sync E2E passed');
+  process.exit(fails.length ? 1 : 0);
+})().catch(e => { console.error('FATAL', e); try { serverProc && serverProc.kill(); } catch (x) { /* ignore */ } process.exit(1); });
