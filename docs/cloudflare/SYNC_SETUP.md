@@ -1,7 +1,7 @@
 # iPhone と Mac の同期（Cloudflare 版）— 仕組み・安全性・無料枠・始め方
 
 **最終更新**: 2026年12月14日（本人が「Cloudflare に同期サーバーを作る」案を選択。docs/supabase/ROLLOUT.md 0章）
-**状態**: 実装済み・自動テスト済み（`worker/test/worker.test.js` の同期6件、`test/cfsync-e2e.js` 12件）。**実際の Cloudflare・実機では未確認**（中継サーバーの公開は本人の承認後）
+**状態**: 実装済み・自動テスト済み（`worker/test/worker.test.js` の同期6件（全23件）、`test/cfsync-e2e.js` 12件）。**実際の Cloudflare・実機では未確認**（中継サーバーの公開は本人の承認後）
 
 > 同期を始めると、取引・領収書の画像/PDF・設定が **本人の Cloudflare（外部のサービス）に送られます**。最初の送信の直前に、アプリが件数を表示して確認を求めます。本人の最終承認の後に行います。
 
@@ -13,7 +13,8 @@ iPhone / Mac のアプリ（端末の IndexedDB が常に正本）
    ▼
 中継サーバー keihi-ai-proxy（Cloudflare Workers・無料。AI読み取りと同じもの）
    ├─ Guard（Durable Object）… 本人確認（パスキー＝Face ID / Touch ID、予備に登録コード）・回数の上限
-   └─ SyncStore（Durable Object の SQLite）… 取引・領収書・設定の行（records）と画像・PDF（1MB ずつ）
+   ├─ SyncStore「owner」（Durable Object の SQLite）… 取引・領収書・設定の行（records）と、画像の使用量の台帳
+   └─ SyncStore「blob-0〜7」… 画像・PDF の中身（1MB ずつ）。パスのハッシュで8つに分け、1つあたり 900MB まで
 ```
 
 - **PRIVATE STUDIO の Supabase（private-studio・private-studio-test）には一切触れない**
@@ -45,7 +46,7 @@ iPhone / Mac のアプリ（端末の IndexedDB が常に正本）
 
 - **無料プランのまま（カードを登録しない）なので、上限を超えても請求は発生しない**（エラーで止まるだけ）。有料プラン（Workers Paid 月 $5）には切り替えない
 - R2（ファイル置き場）は使わない（「購読」の手続きでカードの登録を求められる見込みのため）。画像は Durable Object の SQLite に保存する
-- 1GB / オブジェクトの制限が実際にある場合は、画像の保存先を複数のオブジェクトに分ける対応が必要（使用量が 800MB に近づいたら対応。設定画面の使用量で分かる）
+- 「1オブジェクト 1GB」の制限が実際にあっても困らないよう、**画像の中身は最初から8つのオブジェクト（blob-0〜7）に分けて保存**し、1つあたり 900MB で止める（2026-12-14 実装。`shardOf()`）。送る前に owner が全体の上限を確かめて予約し、その後で保存先に書く
 - 出典：Durable Objects の料金・上限（https://developers.cloudflare.com/durable-objects/platform/pricing/ ・ https://developers.cloudflare.com/durable-objects/platform/limits/）、Workers の無料枠（https://freetier.co/cloudflare-free-tier）
 
 ## 4. 始め方（本人の操作。中継サーバーの公開の後）
