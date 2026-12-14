@@ -87,6 +87,11 @@
 
 ---
 
+## 未公開（`develop`）— 2026-12-14 — 中継サーバーを iPhone だけで公開する仕組み
+
+- `.github/workflows/deploy-worker.yml`：`deploy/worker` ブランチへの push でだけ、中継サーバー（`worker/`）のテスト → Cloudflare Workers への公開を行う（`main`・GitHub Pages とは別。アプリ本体は変わらない）。Cloudflare の認証はリポジトリのシークレット `CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`。Claude API のキー・登録コードは Cloudflare の画面で本人が Secret として登録（GitHub には置かない）
+- worker/README.md に「iPhone だけで公開する」手順（2a）を追加
+
 ## 未公開（`develop`）— 2026-12-10 — Claude API 導入の準備（料金の再確認・上限時の動作・二重送信の防止）
 
 - 料金を公式資料で再確認（Claude Haiku 5.5：入力 $0.10・出力 $0.50／100万トークン、変更なし）。1枚 約0.11〜0.18円、月50枚 約6〜9円・100枚 約11〜18円・200枚 約23〜37円（worker/README.md）

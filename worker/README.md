@@ -97,7 +97,21 @@ iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サー
 3. Console の Spend limits（`platform.claude.com/spending/spend-limits`）で **Monthly spend limit を $1** に設定（上の②）
 4. API Keys でキーを発行（名前は例：`keihi-ai-proxy`）→ **どこにも貼らず**、次の手順の `wrangler secret put` の入力にだけ使う
 
-### 2. 中継サーバー（Cloudflare Workers・無料）
+### 2a. 中継サーバー：iPhone だけで公開する（Mac が無いとき。2026-12-14〜）
+GitHub Actions（`.github/workflows/deploy-worker.yml`）が公開する。`deploy/worker` ブランチに push したときだけ動き、アプリ本体（`main`・GitHub Pages）には影響しない。
+1. **Cloudflare の個人アカウント**を作る（https://dash.cloudflare.com/sign-up 、無料。**カードは登録しない**＝Workers Free のまま）。メールの確認を済ませる
+2. 「Workers & Pages」を一度開き、workers.dev のサブドメイン（URL の一部になる名前）を決める
+3. **API トークン**：右上の人のアイコン → My Profile → API Tokens → Create Token → テンプレート「**Edit Cloudflare Workers**」→ Account Resources は自分のアカウント、Zone Resources は All zones → Continue → Create Token。表示されたトークンは一度しか見られないので、そのまま次の手順の入力欄に貼る（メモ・チャットに貼らない）
+4. **アカウント ID**：「Workers & Pages」の画面右側（または アカウントのホーム）に表示される英数字
+5. **GitHub に登録**：Safari で github.com → keihi-app → Settings → Secrets and variables → Actions → New repository secret で、`CLOUDFLARE_API_TOKEN`（3 のトークン）と `CLOUDFLARE_ACCOUNT_ID`（4）を登録
+6. **公開**：本人の最終確認の後、Claude が `develop` の内容を `deploy/worker` ブランチに push → Actions の「Deploy relay server」でテスト → 公開。ログに `https://keihi-ai-proxy.<サブドメイン>.workers.dev` が出る
+7. **秘密の値の登録**（Cloudflare の画面）：Workers & Pages → keihi-ai-proxy → Settings → Variables and Secrets → Add → 種類 **Secret** で
+   - `SETUP_CODE`：iPhone の「パスワード」アプリで新規 → 強力なパスワードを自動生成して保存し、その値を貼る
+   - `ANTHROPIC_API_KEY`：Console で発行したキー（発行した画面から直接貼る）
+   - 保存すると新しい版として自動で反映される。以後の公開（6）でもシークレットは消えない
+8. 2 回目以降の公開（修正の反映）は 6 だけ
+
+### 2. 中継サーバー（Cloudflare Workers・無料。Mac から公開する場合）
 ```bash
 cd keihi-app/worker
 npm install

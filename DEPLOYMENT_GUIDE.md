@@ -77,7 +77,7 @@ GitHub Actions が使えない場合の一時対応：リポジトリの Setting
 | サービス | 用途 | 設定場所 | 手順 | 費用 |
 |---|---|---|---|---|
 | Supabase | iPhone と Mac の同期（画像・PDF含む） | アプリの設定画面（URL・公開キーを端末に保存） | `docs/supabase/SETUP.md` | 無料プラン |
-| Cloudflare Workers | Claude API の中継サーバー（APIキーはここだけに保存） | `worker/`（`wrangler secret`） | `worker/README.md` | 無料プラン |
+| Cloudflare Workers | Claude API の中継サーバー（APIキーはここだけに保存） | `worker/`（`wrangler secret` または Cloudflare の画面の Secret）。公開は Mac の `npx wrangler deploy` か、`deploy/worker` ブランチへの push で GitHub Actions（`.github/workflows/deploy-worker.yml`、リポジトリのシークレット `CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`。2026-12-14〜） | `worker/README.md` | 無料プラン |
 | Anthropic（Claude API） | 領収書のAI読み取り | Cloudflare の暗号化シークレット | `worker/README.md` | 1枚 約0.1〜0.2円、月上限1ドル（上位プランのAPIクレジット利用可） |
 | OCR.space | 予備の読み取り（任意） | アプリの設定画面 | — | 無料枠 |
 | frankfurter.app | 為替レート（キー不要） | 不要 | — | 無料 |
