@@ -4,7 +4,9 @@
    - rev：行が追加・更新されるたびに付く、単調に増える番号。各端末は「前回どこまで受け取ったか」を rev で覚える
    - 送信（push）は「前回受け取った rev（base_rev）」付き。サーバーの rev と一致する場合だけ書き込み、違えば書き込まずに競合と現在の行を返す
    - 削除は論理削除だけ（deleted・data.del）。行や画像を消す操作そのものを用意しない（誤操作・不具合で消えないように）
-   - 画像・PDF は blobs に 1MB ずつ分けて保存（1行の上限 8MB より十分小さくする）
+   - 画像・PDF は blobs に 1MB ずつ分けて保存（1行の上限 8MB より十分小さくする）。
+     無料プランは「1オブジェクト 1GB」との記載もあるため、画像の本体は8つのオブジェクト（blob-0〜7）に分けて置く。
+     容量の合計の確認と記録は records と同じオブジェクト（owner）で行う（reserveBlob → 各オブジェクトの storeBlob）
    - すべての要求はこの1つのオブジェクトで順番に処理される（同時の送信でも rev の順番が崩れない・取りこぼしが無い）
    - 容量の上限（既定 4GB。無料プランの Durable Objects の保存は全体で 5GB）を超える画像は受け付けない（エラーで止まり、課金されない）
    本人確認は index.js が Guard（guard.js）のセッションで行ってから、ここを呼ぶ */
@@ -14,6 +16,10 @@ export const PART = 1024 * 1024;
 export const MAX_ITEMS = 100;
 export const MAX_PAGE = 200;
 export const MAX_FILE = 25 * 1024 * 1024;
+export const SHARDS = 8;
+const SHARD_LIMIT = 900 * 1024 * 1024; // 1つのオブジェクトに置く画像の上限（1GB の手前）
+/* 画像の置き場所（0〜7）。パスから決まる（後から変えない） */
+export function shardOf(path) { let h = 2166136261; for (let i = 0; i < path.length; i++) { h ^= path.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h % SHARDS; }
 const DEFAULT_LIMIT_MB = 4096;
 const ID_RE = /^[\w.:@+-]{1,200}$/;            // アプリが作る ID（英数字・記号の一部）
 const PATH_RE = /^[\w-]{1,64}\/[\w.%:@+-]{1,300}$/; // <利用者ID>/<領収書ID>（ID は encodeURIComponent 済み）
@@ -31,6 +37,7 @@ export class SyncCore {
     this.sql.exec('CREATE TABLE IF NOT EXISTS blobs (path TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (path, part))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS blob_meta (path TEXT PRIMARY KEY, mime TEXT, size INTEGER NOT NULL, parts INTEGER NOT NULL, updated INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS blob_acct (path TEXT PRIMARY KEY, size INTEGER NOT NULL, updated INTEGER NOT NULL)');
   }
   rows(q, ...b) { return this.sql.exec(q, ...b).toArray(); }
   one(q, ...b) { return this.rows(q, ...b)[0] || null; }
@@ -93,28 +100,43 @@ export class SyncCore {
     return { results: out };
   }
 
-  /* 画像・PDF を保存（同じ場所への保存は上書き＝送り直し）。uid のフォルダ以外には置けない */
-  putBlob(uid, path, bytes, mime) { return this.tx(() => this.putBlobTx(uid, path, bytes, mime)); }
-  putBlobTx(uid, path, bytes, mime) {
-    if (!PATH_RE.test(path) || path.split('/')[0] !== uid) throw new Fail(403, 'forbidden', 'この場所には保存できません');
-    const size = bytes.byteLength;
+  checkPath(uid, path) { if (!PATH_RE.test(path) || path.split('/')[0] !== uid) throw new Fail(403, 'forbidden', 'この場所には保存・取得できません'); }
+  /* owner：画像を置く前に、合計の容量を確認して記録する（同じ場所への送り直しは二重に数えない） */
+  reserveBlob(uid, path, size) { return this.tx(() => this.reserveBlobTx(uid, path, size)); }
+  reserveBlobTx(uid, path, size) {
+    this.checkPath(uid, path);
+    size = Number(size);
+    if (!(size >= 0)) throw new Fail(400, 'bad_request', 'ファイルの大きさが不明です');
     if (size > MAX_FILE) throw new Fail(413, 'too_large', 'ファイルが大きすぎます（payload too large、1ファイル ' + (MAX_FILE / 1048576) + 'MB まで）');
-    const old = this.one('SELECT size FROM blob_meta WHERE path = ?', path);
+    const old = this.one('SELECT size FROM blob_acct WHERE path = ?', path);
     const u = this.usage();
     if (u.totalBytes - (old ? Number(old.size) : 0) + size > u.limitBytes - this.reserveBytes()) throw new Fail(413, 'quota_exceeded', '同期サーバーの保存容量の上限（quota）に達しました');
+    this.set('fbytes', this.get('fbytes') + size - (old ? Number(old.size) : 0));
+    if (!old) this.set('fcount', this.get('fcount') + 1);
+    this.sql.exec('INSERT INTO blob_acct (path, size, updated) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET size = excluded.size, updated = excluded.updated', path, size, Date.now());
+    return { ok: true };
+  }
+  /* blob-N：画像の本体を保存（同じ場所への保存は上書き＝送り直し） */
+  storeBlob(uid, path, bytes, mime) { return this.tx(() => this.storeBlobTx(uid, path, bytes, mime)); }
+  storeBlobTx(uid, path, bytes, mime) {
+    this.checkPath(uid, path);
+    const size = bytes.byteLength;
+    if (size > MAX_FILE) throw new Fail(413, 'too_large', 'ファイルが大きすぎます（payload too large）');
+    const old = this.one('SELECT size FROM blob_meta WHERE path = ?', path);
+    const here = this.get('sbytes') - (old ? Number(old.size) : 0) + size;
+    if (here > SHARD_LIMIT) throw new Fail(413, 'quota_exceeded', '同期サーバーの保存容量の上限（quota）に達しました（保存先の1つがいっぱいです）');
     const parts = Math.max(1, Math.ceil(size / PART));
     this.sql.exec('DELETE FROM blobs WHERE path = ? AND part >= ?', path, parts); // 送り直しで小さくなった場合の余りだけ（同じ画像の古い断片）
     for (let i = 0; i < parts; i++) {
       this.sql.exec('INSERT INTO blobs (path, part, data) VALUES (?, ?, ?) ON CONFLICT(path, part) DO UPDATE SET data = excluded.data', path, i, bytes.slice(i * PART, Math.min(size, (i + 1) * PART)));
     }
-    this.set('fbytes', this.get('fbytes') + size - (old ? Number(old.size) : 0));
-    if (!old) this.set('fcount', this.get('fcount') + 1);
+    this.set('sbytes', here);
     this.sql.exec('INSERT INTO blob_meta (path, mime, size, parts, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET mime = excluded.mime, size = excluded.size, parts = excluded.parts, updated = excluded.updated',
       path, String(mime || 'application/octet-stream').slice(0, 100), size, parts, Date.now());
     return { path, size };
   }
   getBlob(uid, path) {
-    if (!PATH_RE.test(path) || path.split('/')[0] !== uid) throw new Fail(403, 'forbidden', 'この画像は取得できません');
+    this.checkPath(uid, path);
     const m = this.one('SELECT mime, size, parts FROM blob_meta WHERE path = ?', path);
     if (!m) throw new Fail(404, 'not_found', '画像が見つかりません');
     const out = new Uint8Array(Number(m.size));
@@ -138,7 +160,8 @@ export class SyncStore {
       if (op === 'pull') return Response.json(this.core.pull(url.searchParams.get('after'), url.searchParams.get('limit')));
       if (op === 'push') return Response.json(this.core.push((await request.json()).items));
       if (op === 'usage') return Response.json(this.core.usage());
-      if (op === 'put') return Response.json(this.core.putBlob(uid, url.searchParams.get('path') || '', new Uint8Array(await request.arrayBuffer()), request.headers.get('content-type')));
+      if (op === 'reserve') return Response.json(this.core.reserveBlob(uid, url.searchParams.get('path') || '', url.searchParams.get('size')));
+      if (op === 'put') return Response.json(this.core.storeBlob(uid, url.searchParams.get('path') || '', new Uint8Array(await request.arrayBuffer()), request.headers.get('content-type')));
       if (op === 'get') { const b = this.core.getBlob(uid, url.searchParams.get('path') || ''); return new Response(b.bytes, { headers: { 'content-type': b.mime } }); }
       throw new Fail(404, 'not_found', '不明な操作です');
     } catch (e) {

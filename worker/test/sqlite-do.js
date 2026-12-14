@@ -14,9 +14,10 @@ export function sqliteStorage(file) {
     },
   };
 }
-/* env.SYNC の代わり（idFromName / get → fetch） */
-export function syncNs(env, file) {
-  const { storage, db } = sqliteStorage(file);
-  const obj = new SyncStore({ storage }, env);
-  return { db, idFromName: n => n, get: () => ({ fetch: (url, init) => obj.fetch(new Request(url, init)) }) };
+/* env.SYNC の代わり（idFromName / get → fetch）。名前ごとに別のオブジェクト（別の SQLite）を作る＝本番と同じ */
+export function syncNs(env) {
+  const objs = new Map(), dbs = new Map();
+  const of = name => { if (!objs.has(name)) { const { storage, db } = sqliteStorage(); objs.set(name, new SyncStore({ storage }, env)); dbs.set(name, db); } return objs.get(name); };
+  of('owner');
+  return { db: dbs.get('owner'), dbs, idFromName: n => n, get: name => { const o = of(name); return { fetch: (url, init) => o.fetch(new Request(url, init)) }; } };
 }

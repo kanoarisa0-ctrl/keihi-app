@@ -47,7 +47,8 @@ async function step(name, f) {
   await new Promise(r => proxy.listen(0, r));
   const PROXY = 'http://localhost:' + proxy.address().port;
   const serverRows = () => ns.db.prepare('SELECT kind, id, data, deleted, rev FROM records ORDER BY rev').all();
-  const serverBlobs = () => ns.db.prepare('SELECT path, size FROM blob_meta').all();
+  // 画像の本体は blob-0〜7 に分けて置かれる。合計の記録は owner の blob_acct
+  const serverBlobs = () => [...ns.dbs.entries()].filter(([n]) => n.startsWith('blob-')).flatMap(([, d]) => d.prepare('SELECT path, size FROM blob_meta').all());
 
   await startServer();
   async function launch(name) {

@@ -27,6 +27,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import AiPrompt from '../../js/ai-prompt.js';
 export { Guard } from './guard.js';
 export { SyncStore } from './sync.js';
+import { shardOf } from './sync.js';
 
 const MAX_ITEMS = 5;
 const MAX_ITEM_B64 = 5 * 1024 * 1024 * 4 / 3;
@@ -158,8 +159,9 @@ async function handleSync(request, env, url) {
   if (!env.SYNC) return json({ error: 'sync_not_configured', message: '同期サーバーの設定（Durable Object: SYNC）がありません' }, 503);
   const m = request.method, p = url.pathname;
   const { uid } = await guard(env, 'syncAuth', { token: bearer(request) });
-  const stub = env.SYNC.get(env.SYNC.idFromName('owner'));
-  const call = (op, init, qs) => stub.fetch('https://sync/' + op + (qs ? '?' + new URLSearchParams(qs) : ''), Object.assign({ headers: { 'x-uid': uid } }, init || {}));
+  const stubOf = name => env.SYNC.get(env.SYNC.idFromName(name));
+  const stub = stubOf('owner');
+  const call = (op, init, qs, st) => (st || stub).fetch('https://sync/' + op + (qs ? '?' + new URLSearchParams(qs) : ''), Object.assign({ headers: { 'x-uid': uid } }, init || {}));
   const pass = async r => { if (r.ok && (r.headers.get('content-type') || '').includes('json')) return json(await r.json()); if (!r.ok) return json(await r.json().catch(() => ({ error: 'internal' })), r.status); return new Response(r.body, { status: 200, headers: { 'content-type': r.headers.get('content-type') || 'application/octet-stream', 'cache-control': 'no-store' } }); };
   if (m === 'GET' && p === '/v1/sync/me') { const u = await (await call('usage')).json(); return json({ uid, usage: u }); }
   if (m === 'GET' && p === '/v1/sync/pull') return pass(await call('pull', null, { after: url.searchParams.get('after') || '0', limit: url.searchParams.get('limit') || '' }));
@@ -171,12 +173,15 @@ async function handleSync(request, env, url) {
   const bm = /^\/v1\/sync\/blob\/(.+)$/.exec(p);
   if (bm && (m === 'PUT' || m === 'GET')) {
     const path = bm[1];
-    if (m === 'GET') return pass(await call('get', null, { path }));
+    const shard = stubOf('blob-' + shardOf(path)); // 画像の本体は8つに分けて置く（sync.js）
+    if (m === 'GET') return pass(await call('get', null, { path }, shard));
     const len = Number(request.headers.get('content-length') || 0);
     if (len > MAX_BLOB_BYTES) return json({ error: 'too_large', message: 'ファイルが大きすぎます（payload too large）' }, 413);
     const buf = await request.arrayBuffer();
     if (buf.byteLength > MAX_BLOB_BYTES) return json({ error: 'too_large', message: 'ファイルが大きすぎます（payload too large）' }, 413);
-    return pass(await call('put', { method: 'POST', headers: { 'x-uid': uid, 'content-type': request.headers.get('content-type') || 'application/octet-stream' }, body: buf }, { path }));
+    const rsv = await call('reserve', { method: 'POST' }, { path, size: String(buf.byteLength) });
+    if (!rsv.ok) return pass(rsv);
+    return pass(await call('put', { method: 'POST', headers: { 'x-uid': uid, 'content-type': request.headers.get('content-type') || 'application/octet-stream' }, body: buf }, { path }, shard));
   }
   return json({ error: 'not_found' }, 404);
 }
