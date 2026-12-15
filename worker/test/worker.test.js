@@ -7,6 +7,8 @@ import { webcrypto as crypto } from 'node:crypto';
 import { handle } from '../src/index.js';
 import { Guard } from '../src/guard.js';
 import { b64u } from '../src/webauthn.js';
+import { syncNs, sqliteStorage } from './sqlite-do.js';
+import { SyncCore } from '../src/sync.js';
 
 const ORIGIN = 'https://kanoarisa0-ctrl.github.io', RP_ID = 'kanoarisa0-ctrl.github.io', SETUP = 'setup-code-long-random-1234567890';
 let upstreamCalls = [], upstreamReply = null, upstreamDelay = 0;
@@ -257,6 +259,103 @@ await t('不正な入力（形式・枚数）を拒否する', async () => {
   assert.strictEqual((await post(env, '/v1/extract', extractBody([item('R1', 'text/html')]), token)).status, 400);
   assert.strictEqual((await post(env, '/v1/extract', extractBody([1, 2, 3, 4, 5, 6].map(i => item('R' + i))), token)).status, 400);
   assert.strictEqual(upstreamCalls.length, 0);
+});
+
+/* ---------- iPhone と Mac の同期（src/sync.js、2026-12-14） ---------- */
+const getj = async (env, path, token) => { const r = await call(env, path, { method: 'GET', headers: token ? { authorization: 'Bearer ' + token } : {} }); return { status: r.status, j: await r.json().catch(() => null) }; };
+const pushIt = async (env, token, items) => { const r = await post(env, '/v1/sync/push', { items }, token); return { status: r.status, j: await r.json() }; };
+const putBlob = (env, token, path, bytes, type) => call(env, '/v1/sync/blob/' + path, { method: 'PUT', body: bytes, headers: { authorization: 'Bearer ' + token, 'content-type': type || 'image/jpeg' } });
+const syncEnv = over => { const env = makeEnv(over); env.SYNC = syncNs(env); return env; };
+
+await t('同期: 本人確認が無いと読めない・書けない。別のサイトからは呼べない。APIキーが無くても同期は使える', async () => {
+  const env = syncEnv({ ANTHROPIC_API_KEY: '' });
+  assert.strictEqual((await getj(env, '/v1/sync/pull?after=0')).status, 401);
+  assert.strictEqual((await pushIt(env, 'bad-token', [{ kind: 'tx', id: 't1', data: { id: 't1' } }])).status, 401);
+  const { token } = await registerAndLogin(env);
+  const me = await getj(env, '/v1/sync/me', token);
+  assert.strictEqual(me.status, 200); assert.ok(/^[\w-]{10,}$/.test(me.j.uid));
+  const other = await handle(new Request('https://proxy.example/v1/sync/pull?after=0', { headers: { origin: 'https://evil.example', authorization: 'Bearer ' + token } }), env);
+  assert.strictEqual(other.status, 403);
+  // AI 読み取りは API キーが無いので使えない（同期だけが使える）
+  assert.strictEqual((await post(env, '/v1/extract', extractBody([item('R1')]), token)).status, 503);
+});
+await t('同期: rev の順に受信・古い rev では上書きしない・base rev 無しは競合・完全削除の印は内容を残す・行を消す API は無い', async () => {
+  const env = syncEnv();
+  const { token } = await registerAndLogin(env);
+  let r = await pushIt(env, token, [{ kind: 'tx', id: 't1', data: { id: 't1', amount: 1000 }, device_id: 'iphone' }, { kind: 'rc', id: 'r1', data: { id: 'r1' } }]);
+  assert.strictEqual(r.status, 200, JSON.stringify(r.j));
+  const r1 = r.j.results[0].rev; assert.ok(r1 > 0 && r.j.results[1].rev > r1);
+  r = await pushIt(env, token, [{ kind: 'tx', id: 't1', data: { id: 't1', amount: 1200 }, base_rev: r1 }]);
+  const r2 = r.j.results[0].rev; assert.ok(!r.j.results[0].conflict && r2 > r1);
+  r = await pushIt(env, token, [{ kind: 'tx', id: 't1', data: { id: 't1', amount: 9 }, base_rev: r1 }]);
+  assert.ok(r.j.results[0].conflict && r.j.results[0].row.data.amount === 1200, '古い base rev で上書きされた');
+  r = await pushIt(env, token, [{ kind: 'tx', id: 't1', data: { id: 't1', amount: 5 } }]);
+  assert.ok(r.j.results[0].conflict, 'base rev 無しで既存の行を上書きした');
+  r = await pushIt(env, token, [{ kind: 'tx', id: 't1', data: { id: 't1', del: 'x', purged: 'x' }, deleted: true, merge: true, base_rev: r2 }]);
+  assert.ok(!r.j.results[0].conflict);
+  let p = await getj(env, '/v1/sync/pull?after=0', token);
+  const t1 = p.j.rows.find(x => x.id === 't1');
+  assert.ok(t1.deleted && t1.data.amount === 1200 && t1.data.purged, '完全削除の印で内容が消えた');
+  assert.deepStrictEqual(p.j.rows.map(x => x.rev), [...p.j.rows.map(x => x.rev)].sort((a, b) => a - b));
+  p = await getj(env, '/v1/sync/pull?after=' + t1.rev, token); assert.strictEqual(p.j.rows.length, 0);
+  // 不正な入力
+  assert.strictEqual((await pushIt(env, token, [{ kind: 'zz', id: 'a', data: {} }])).status, 400);
+  assert.strictEqual((await pushIt(env, token, [{ kind: 'tx', id: 'a b/../c', data: {} }])).status, 400);
+  assert.strictEqual((await pushIt(env, token, Array.from({ length: 101 }, (_, i) => ({ kind: 'tx', id: 'n' + i, data: {} })))).status, 400);
+  for (const m of ['DELETE', 'PATCH']) assert.ok((await call(env, '/v1/sync/push', { method: m, headers: { authorization: 'Bearer ' + token } })).status >= 400);
+});
+await t('同期: 1回の送信は全部書くか何も書かない（途中で失敗しても半端に残らない）', async () => {
+  const env = syncEnv();
+  const { token } = await registerAndLogin(env);
+  const before = (await getj(env, '/v1/sync/pull?after=0', token)).j.rows.length;
+  const r = await pushIt(env, token, [{ kind: 'tx', id: 'ok1', data: { id: 'ok1' } }, { kind: 'tx', id: 'ok2', data: { id: 'ok2', big: 'x'.repeat(10) } }, null]);
+  assert.strictEqual(r.status, 400);
+  assert.strictEqual((await getj(env, '/v1/sync/pull?after=0', token)).j.rows.length, before, '失敗した送信の一部が書き込まれた');
+});
+await t('同期: 書き込みの途中でストレージの失敗が起きても、その回の送信はすべて取り消される（rev も進まない）', async () => {
+  const { storage } = sqliteStorage();
+  let inserts = 0, failAt = 0;
+  const sql = { exec: (q, ...b) => { if (/^INSERT INTO records/.test(q) && failAt && ++inserts === failAt) throw new Error('disk error (test)'); return storage.sql.exec(q, ...b); } };
+  const core = new SyncCore(sql, {}, f => storage.transactionSync(f));
+  core.push([{ kind: 'tx', id: 'a', data: { id: 'a' } }]);
+  failAt = 2; inserts = 0;
+  assert.throws(() => core.push([{ kind: 'tx', id: 'b', data: { id: 'b' } }, { kind: 'tx', id: 'c', data: { id: 'c' } }]));
+  assert.deepStrictEqual(core.pull(0).rows.map(r => r.id), ['a'], '途中まで書き込まれた');
+  assert.strictEqual(core.get('rev'), 1); assert.strictEqual(core.usage().records, 1);
+});
+await t('同期: 画像は本人のフォルダだけ。1MB ずつに分けて保存し、同じ内容で取り出せる。容量の上限を超えると止まる', async () => {
+  const env = syncEnv({ SYNC_STORAGE_LIMIT_MB: '3' });
+  const { token } = await registerAndLogin(env);
+  const uid = (await getj(env, '/v1/sync/me', token)).j.uid;
+  const big = crypto.getRandomValues(new Uint8Array(65536));
+  const img = new Uint8Array(2.5 * 1024 * 1024); for (let i = 0; i < img.length; i += 65536) img.set(big.subarray(0, Math.min(65536, img.length - i)), i);
+  let r = await putBlob(env, token, uid + '/rc-1', img);
+  assert.strictEqual(r.status, 200, await r.text());
+  const g = await call(env, '/v1/sync/blob/' + uid + '/rc-1', { method: 'GET', headers: { authorization: 'Bearer ' + token } });
+  const back = new Uint8Array(await g.arrayBuffer());
+  assert.strictEqual(g.headers.get('content-type'), 'image/jpeg');
+  assert.ok(back.length === img.length && back.every((v, i) => v === img[i]), '取り出した画像が違う');
+  assert.strictEqual((await putBlob(env, token, 'someone-else/rc-1', new Uint8Array(10))).status, 403);
+  assert.strictEqual((await putBlob(env, token, 'rc-1', new Uint8Array(10))).status, 403);
+  assert.strictEqual((await call(env, '/v1/sync/blob/someone-else/rc-1', { method: 'GET', headers: { authorization: 'Bearer ' + token } })).status, 403);
+  // 送り直し（同じ場所）は上書きで、容量は二重に数えない
+  assert.strictEqual((await putBlob(env, token, uid + '/rc-1', img)).status, 200);
+  r = await putBlob(env, token, uid + '/rc-2', new Uint8Array(1024 * 1024));
+  assert.strictEqual(r.status, 413); assert.ok(/quota/.test((await r.json()).message));
+  const u = (await getj(env, '/v1/sync/me', token)).j.usage;
+  assert.strictEqual(u.files, 1); assert.strictEqual(u.fileBytes, img.length);
+  assert.strictEqual((await putBlob(env, token, uid + '/rc-3', new Uint8Array(26 * 1024 * 1024))).status, 413);
+});
+await t('同期: 無料枠を守る1日の回数の上限（超えたら止まる）・ログアウトすると使えない', async () => {
+  const env = syncEnv({ SYNC_DAILY_MAX: '3' });
+  const { token } = await registerAndLogin(env);
+  for (let i = 0; i < 3; i++) assert.strictEqual((await getj(env, '/v1/sync/pull?after=0', token)).status, 200);
+  const r = await getj(env, '/v1/sync/pull?after=0', token);
+  assert.strictEqual(r.status, 429); assert.strictEqual(r.j.error, 'sync_daily_limit');
+  const env2 = syncEnv();
+  const l = await registerAndLogin(env2);
+  await post(env2, '/v1/auth/logout-all', {}, l.token);
+  assert.strictEqual((await getj(env2, '/v1/sync/pull?after=0', l.token)).status, 401);
 });
 
 server.close();

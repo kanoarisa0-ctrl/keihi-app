@@ -410,16 +410,42 @@ function cloudSyncSection(refresh) {
   if (typeof CloudSync === 'undefined') return section(title, null, h('p', { class: 'note', text: '同期機能を読み込めませんでした。この端末のデータはそのまま使えます。' }));
   const cs = CloudSync.status();
   const run = (b, f) => async () => { if (b) b.disabled = true; try { await f(); } catch (e) { toast((e && e.message) || '失敗しました', 'err'); } finally { if (b) b.disabled = false; refresh(); } };
-  const intro = h('p', { class: 'note', text: '取引・領収書の画像/PDF・各種設定を、ご自身の Supabase（無料枠）を通じて iPhone と Mac で同じ内容にします。この端末のデータが常に正本で、同期できない間もこれまでどおり使えます。同じデータを両方の端末で変更した場合は新しい方を残し、もう一方も「競合」として保存します（上書きで消えることはありません）。' });
+  const cfDesc = 'Cloudflare の中継サーバー（AI読み取りと同じ。無料枠）';
+  const intro = h('p', { class: 'note', text: '取引・領収書の画像/PDF・各種設定を、' + (cs.backend === 'supabase' ? 'ご自身の Supabase（無料枠）' : 'ご自身の ' + cfDesc) + 'を通じて iPhone と Mac で同じ内容にします。この端末のデータが常に正本で、同期できない間もこれまでどおり使えます。同じデータを両方の端末で変更した場合は新しい方を残し、もう一方も「競合」として残します。' });
+  // Cloudflare：本人確認（Face ID / Touch ID）→ 初めての端末は、送る内容を確認してから同期を始める
+  const cfLogin = async () => {
+    if (typeof AI === 'undefined') throw new Error('本人確認の機能を読み込めませんでした');
+    if (!AI.loggedIn() && !(await AI.openLogin())) return;
+    if (!cs.everSignedIn && !(await confirmDlg('この端末のデータを同期サーバーに送りますか？', { detail: '取引 ' + Store.txs().length + '件・領収書 ' + Store.rcs().length + '件（画像/PDF を含む）と設定を、ご自身の同期サーバー（Cloudflare）に送ります。この端末のデータは消えません。送信には時間がかかるので、Wi-Fi で充電しながら、アプリを開いたままにしてください。', ok: '送って同期を始める' }))) return;
+    await CloudSync.signInCf();
+    toast('同期を開始しました', 'ok');
+  };
   if (!cs.configured) {
+    const cu = inp('cs-cf-url', 'url', (typeof AI !== 'undefined' && AI.cfg().proxyUrl) || '', { placeholder: 'https://keihi-ai-proxy.xxxx.workers.dev', inputmode: 'url' });
+    const cb = btn('保存', { cls: 'sm primary', id: 'cs-cf-save' });
+    cb.onclick = run(cb, () => { CloudSync.configure({ type: 'cf', url: cu.value }); toast('同期先を保存しました。続けて本人確認をしてください', 'ok'); });
     const u = inp('cs-url', 'url', '', { placeholder: 'https://xxxx.supabase.co', inputmode: 'url' });
     const k = inp('cs-key', 'text', '', { placeholder: 'sb_publishable_…（または eyJ… の anon key）' });
     const b = btn('保存', { cls: 'sm primary', id: 'cs-save' });
     b.onclick = run(b, () => { CloudSync.configure({ url: u.value, anonKey: k.value }); toast('同期先を保存しました。続けてメールアドレスでログインしてください', 'ok'); });
-    return section(title, null, intro, field('Supabase の URL', u), field('公開用キー（publishable key）', k, 'Supabase の Project Settings → API Keys に表示されます。公開しても問題のないキーです（データは本人のログインで保護されます）。secret / service_role のキーは入れないでください。'), h('div', { class: 'btn-row' }, b),
-      h('p', { class: 'note', text: '準備の手順はリポジトリの docs/supabase/SETUP.md にあります。設定しなくても、この端末だけでそのまま使えます。' }));
+    return section(title, null, intro, field('中継サーバーの URL（Cloudflare）', cu, 'AI読み取りと同じ中継サーバーです。手順はリポジトリの docs/cloudflare/SYNC_SETUP.md にあります。'), h('div', { class: 'btn-row' }, cb),
+      h('details', { class: 'more', id: 'cs-sb-box' }, h('summary', { text: 'Supabase を使う（予備）' }), field('Supabase の URL', u), field('公開用キー（publishable key）', k, 'Supabase の Project Settings → API Keys に表示されます。公開しても問題のないキーです（データは本人のログインで保護されます）。secret / service_role のキーは入れないでください。'), h('div', { class: 'btn-row' }, b),
+      h('p', { class: 'note', text: '準備の手順はリポジトリの docs/supabase/SETUP.md にあります。' })),
+      h('p', { class: 'note', text: '設定しなくても、この端末だけでそのまま使えます。' }));
   }
   const kids = [intro];
+  if (!cs.signedIn && cs.backend === 'cf') {
+    if (cs.needLogin) kids.push(h('div', { class: 'banner err', id: 'cs-relogin' }, h('span', { text: '本人確認の有効期限が切れました。もう一度 Face ID / Touch ID で本人確認してください。未送信の ' + cs.pending + '件はこの端末に保持されています。' })));
+    const lb = btn(cs.everSignedIn ? 'Face ID / Touch ID で本人確認' : '本人確認して同期を始める', { cls: 'primary', id: 'cs-cf-login' });
+    lb.onclick = run(lb, cfLogin);
+    const rg = btn('この端末を登録（初回）', { cls: 'sm', id: 'cs-cf-register' });
+    rg.onclick = run(rg, async () => { if (typeof AI !== 'undefined' && (await AI.openRegister())) await cfLogin(); });
+    const rb = btn('同期先の設定をやり直す', { cls: 'sm', id: 'cs-reset' });
+    rb.onclick = run(rb, async () => { if (await confirmDlg('同期先の設定を削除しますか？', { detail: 'この端末のデータは消えません。同期だけが止まります。', ok: '削除する' })) CloudSync.clearConfig(); });
+    kids.push(h('p', { class: 'note', text: '同期先：' + cs.url }), h('div', { class: 'btn-row' }, lb, rg), h('div', { class: 'btn-row' }, rb));
+    if (cs.lastError && !cs.needLogin) kids.push(h('p', { class: 'note', id: 'cs-error', text: '前回のエラー: ' + cs.lastError }));
+    return section(title, null, ...kids);
+  }
   if (!cs.signedIn) {
     if (cs.needLogin) kids.push(h('div', { class: 'banner err', id: 'cs-relogin' }, h('span', { text: 'ログインの有効期限が切れました。もう一度ログインしてください。未送信の ' + cs.pending + '件はこの端末に保持されています。' })));
     const em = inp('cs-email', 'email', cs.pendingEmail || cs.email || '', { placeholder: 'you@example.com', autocomplete: 'email', inputmode: 'email' });
@@ -439,7 +465,7 @@ function cloudSyncSection(refresh) {
     return section(title, null, ...kids);
   }
   kids.push(h('div', { class: 'stats' },
-    stat('ログイン中', cs.email || '—'),
+    stat(cs.backend === 'cf' ? '同期先' : 'ログイン中', cs.backend === 'cf' ? 'Cloudflare' : (cs.email || '—'), cs.backend === 'cf' && cs.usage ? { sub: '使用量 ' + (cs.usage.totalBytes / 1048576).toFixed(1) + 'MB / ' + Math.round(cs.usage.limitBytes / 1048576) + 'MB' } : undefined),
     stat('未送信', cs.pending + '件', { tone: cs.pending ? 'warn' : 'ok' }),
     stat('最終同期', cs.busy ? '同期中…' : csTime(cs.lastSyncAt)),
     stat('競合', cs.conflicts + '件', { tone: cs.conflicts ? 'warn' : '' })));

@@ -8,6 +8,8 @@
 
 ## 仕組みと安全装置
 
+> 2026-12-14 から、この中継サーバーは **iPhone と Mac の同期**も受け持つ（Durable Object `SyncStore`、`wrangler.toml` の `SYNC`・migration `v2`）。公開すると同期も一緒に有効になり、追加のシークレットは要らない（Anthropic の API キーが無くても同期は動く）。詳細は docs/cloudflare/SYNC_SETUP.md
+
 ```
 iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サーバー（Cloudflare Workers） ──(APIキー)──▶ Claude API
                                                │

@@ -9,7 +9,11 @@
    - 削除は論理削除（del）のみ伝える。サーバーから行を消すことはしない
    - 領収書の画像・PDF は Storage（非公開バケット receipts、パス `${uid}/${領収書ID}`）へ1枚ずつ送る。
      別の端末では、画像が必要になった時点で取得し、この端末の IndexedDB に保存する
-   サーバー側の準備は docs/supabase/schema.sql と docs/supabase/SETUP.md を参照 */
+   同期先は2種類（設定の type）：
+   - 'cf'（2026-12-14〜の推奨）… Cloudflare の中継サーバー（worker/src/sync.js）。本人確認は AI 読み取りと同じパスキー（Face ID / Touch ID）の
+     セッション（js/ai.js の kh_ai_cfg.session）を共有する。手順は docs/cloudflare/SYNC_SETUP.md
+   - 'supabase'（type 無し）… 本人の Supabase。docs/supabase/schema.sql と docs/supabase/SETUP.md。将来の選択肢として残してある
+   どちらも、端末側の仕組み（送信待ち・rev・競合の控え・論理削除・画像の保管場所 cloud）は同じ */
 'use strict';
 
 /* ---- 判定ロジック（純粋関数。node の単体テストから直接呼べる） ---- */
@@ -124,6 +128,8 @@ const CloudSync = (() => {
   const K_CFG = 'kh_cloud_cfg', K_SES = 'kh_cloud_session', K_STATE = 'kh_cloud_state', K_DEV = 'kh_device_id', K_PURGED = 'kh_cloud_purged';
   const BUCKET = 'receipts', PAGE = 500, BATCH = 50;
   const MAX_FILE = 50 * 1024 * 1024; // バケットの1ファイルの上限（schema.sql の file_size_limit＝無料プランの上限）
+  // Cloudflare：無料プランの CPU 時間（1回10ms）に収まるよう、1回の受信・送信の件数を小さくする。1ファイルの上限は worker/src/sync.js の MAX_FILE
+  const PAGE_CF = 200, BATCH_CF = 25, MAX_FILE_CF = 25 * 1024 * 1024;
   const ls = {
     get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } },
     set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 容量不足など。同期は次回やり直せる */ } },
@@ -137,8 +143,13 @@ const CloudSync = (() => {
   function changed() { listeners.forEach(f => { try { f(); } catch (e) { console.error(e); } }); }
   function onChange(f) { listeners.add(f); return () => listeners.delete(f); }
 
-  function cfg() { const c = ls.get(K_CFG); return c && c.url && c.anonKey ? c : null; }
+  function cfg() { const c = ls.get(K_CFG); return c && c.url && (c.type === 'cf' || c.anonKey) ? c : null; }
+  const isCf = () => { const c = cfg(); return !!(c && c.type === 'cf'); };
   function session() { return ls.get(K_SES); }
+  /* Cloudflare：AI 読み取りと共有する本人確認のセッション（30日有効） */
+  function cfSession() {
+    try { if (typeof AI === 'undefined' || !AI.loggedIn()) return null; const c = AI.cfg(); return c.session && c.session.token ? c.session : null; } catch (e) { return null; }
+  }
   function state() { return ls.get(K_STATE) || {}; }
   function setState(p) { ls.set(K_STATE, Object.assign(state(), p)); }
   function deviceId() {
@@ -147,7 +158,10 @@ const CloudSync = (() => {
     return d;
   }
   const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
-  function signedIn() { const s = session(); return !!(cfg() && s && s.refresh_token && s.user && s.user.id && !s.expired); }
+  function signedIn() {
+    if (isCf()) return !!cfSession();
+    const s = session(); return !!(cfg() && s && s.refresh_token && s.user && s.user.id && !s.expired);
+  }
   /* 一度でもログインした端末は、ログアウト中・ログイン切れでも変更を記録しておく（再ログイン後に送るため） */
   function tracking() { return !!(cfg() && (signedIn() || state().uid)); }
 
@@ -158,14 +172,25 @@ const CloudSync = (() => {
     if (x.protocol === 'https:' || (x.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(x.hostname))) return x.origin;
     return null;
   }
-  function configure({ url, anonKey }) {
+  function configure({ url, anonKey, type }) {
+    if (type === 'cf') {
+      const u = normUrl(url);
+      if (!u) throw new Error('中継サーバーの URL の形式が正しくありません（https://….workers.dev の形式）');
+      const prev = cfg();
+      ls.set(K_CFG, { type: 'cf', url: u });
+      if (!prev || prev.url !== u || prev.type !== 'cf') { ls.set(K_SES, null); setState({ cursor: 0, uid: null, lastError: null }); }
+      // 本人確認は AI 読み取りと同じ中継サーバー・同じセッションを使う（AI 読み取りを有効にするわけではない）
+      if (typeof AI !== 'undefined' && AI.cfg().proxyUrl !== u) AI.setCfg({ proxyUrl: u, session: null });
+      changed();
+      return;
+    }
     const u = normUrl(url), k = String(anonKey || '').trim();
     if (!u) throw new Error('URL の形式が正しくありません（https://xxxx.supabase.co の形式）');
     if (!k) throw new Error('公開用キー（publishable key または anon key）を入力してください');
     if (L.secretKey(k)) throw new Error('これは秘密のキー（secret / service_role）です。アプリには入れないでください。Supabase の API Keys にある publishable key（sb_publishable_…）を入れてください');
     const prev = cfg();
     ls.set(K_CFG, { url: u, anonKey: k });
-    if (prev && prev.url !== u) { ls.set(K_SES, null); setState({ cursor: 0, uid: null, lastError: null }); }
+    if (prev && (prev.url !== u || prev.type === 'cf')) { ls.set(K_SES, null); setState({ cursor: 0, uid: null, lastError: null }); }
     changed();
   }
   function clearConfig() { ls.set(K_CFG, null); ls.set(K_SES, null); changed(); }
@@ -178,6 +203,10 @@ const CloudSync = (() => {
     server: 'サーバーで一時的なエラーが発生しました。自動で再試行します。',
     auth: 'ログインの有効期限が切れました。もう一度ログインしてください（未送信のデータは保持されています）。',
     schema: 'サーバーの準備が完了していません（Supabase で schema.sql を実行してください）。',
+    quotaAll: '同期サーバーの保存容量が上限に達したため、同期を止めています。この端末のデータはそのまま使えます（設定画面の使用量を確認し、Claude に相談してください）。',
+    authCf: '本人確認の有効期限が切れました。設定の「iPhone と Mac の同期」で Face ID / Touch ID の本人確認をしてください（未送信のデータは保持されています）。',
+    setupCf: '同期サーバーの準備が完了していません（中継サーバーの設定を確認してください）。',
+    limitCf: '今日の同期の回数の上限に達しました（無料枠を超えないための上限）。明日、自動で再開します。',
     config: 'URL または公開用キーが正しくありません。',
     quota: 'Supabase の保存容量が上限に達したため、一部の画像を送れませんでした。取引などの内容は同期しています。画像はこの端末に残っており、容量に空きができれば自動で送ります。',
     client: '同期に失敗しました。',
@@ -246,6 +275,62 @@ const CloudSync = (() => {
   }
   const json = async res => { const t = await res.text(); return t ? JSON.parse(t) : null; };
 
+  /* ---- Cloudflare の同期サーバー（worker/src/sync.js）への呼び出し ---- */
+  async function cfApi(path, opts, timeoutMs) {
+    const c = cfg(); if (!c) throw new SyncError('config', MSG.config);
+    const s = cfSession(); if (!s) throw new SyncError('auth', MSG.authCf);
+    if (!online()) throw new SyncError('offline', MSG.offline);
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ac ? setTimeout(() => ac.abort(), timeoutMs || 20000) : null;
+    let res;
+    try { res = await fetch(c.url + path, Object.assign({}, opts, { signal: ac ? ac.signal : undefined, headers: Object.assign({ authorization: 'Bearer ' + s.token }, (opts && opts.headers) || {}) })); }
+    catch (e) { throw new SyncError('network', MSG.network); }
+    finally { if (t) clearTimeout(t); }
+    if (res.ok) return res;
+    let j = null; try { j = await res.json(); } catch (e) { /* 本文なし */ }
+    const code = j && j.error, detail = (j && j.message) || '';
+    if (res.status === 401) { try { if (typeof AI !== 'undefined') AI.setCfg({ session: null }); } catch (e) { /* ignore */ } throw new SyncError('auth', MSG.authCf, 401); }
+    if (res.status === 413) { const e = new SyncError(code === 'quota_exceeded' ? 'quota' : 'client', code === 'quota_exceeded' ? MSG.quotaAll : (detail || MSG.client), 413); e.detail = detail; throw e; }
+    if (code === 'sync_daily_limit') throw new SyncError('server', MSG.limitCf, 429);
+    if (res.status === 429 || res.status >= 500 && !/not_configured/.test(code || '')) throw new SyncError('server', res.status === 429 ? '短時間に送信が集中しました。少し待ってから自動で再試行します。' : MSG.server, res.status);
+    if (/not_configured/.test(code || '')) throw new SyncError('schema', MSG.setupCf, res.status);
+    if (code === 'forbidden_origin') throw new SyncError('config', MSG.config, res.status);
+    const e = new SyncError('client', MSG.client + (detail ? '（' + detail + '）' : ''), res.status); e.detail = detail; throw e;
+  }
+  /* 同期先ごとの違い（受信・送信・画像）をここに集める。端末側の判定・保存は共通 */
+  const backend = {
+    async pull(cursor) {
+      if (isCf()) return ((await json(await cfApi('/v1/sync/pull?after=' + cursor + '&limit=' + PAGE_CF, { method: 'GET' }))) || {}).rows;
+      return json(await api('/rest/v1/records?select=kind,id,data,deleted,rev,device_id,client_updated&rev=gt.' + cursor + '&order=rev.asc&limit=' + PAGE, { method: 'GET', headers: { accept: 'application/json' } }));
+    },
+    async push(batch) {
+      if (isCf()) return ((await json(await cfApi('/v1/sync/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: batch }) }, 60000))) || {}).results;
+      return json(await api('/rest/v1/rpc/sync_push', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ p_items: batch }) }, 60000));
+    },
+    upload(path, blob, type) {
+      if (isCf()) return cfApi('/v1/sync/blob/' + path, { method: 'PUT', headers: { 'content-type': type }, body: blob }, 180000);
+      return api('/storage/v1/object/' + BUCKET + '/' + path, { method: 'POST', headers: { 'content-type': type, 'x-upsert': 'true', 'cache-control': '3600' }, body: blob }, 180000);
+    },
+    download(path) {
+      if (isCf()) return cfApi('/v1/sync/blob/' + path, { method: 'GET' }, 180000);
+      return api('/storage/v1/object/authenticated/' + BUCKET + '/' + path, { method: 'GET' }, 180000);
+    },
+    pageSize: () => (isCf() ? PAGE_CF : PAGE),
+    batchSize: () => (isCf() ? BATCH_CF : BATCH),
+    maxFile: () => (isCf() ? MAX_FILE_CF : MAX_FILE),
+  };
+  /* 今の本人の利用者ID。Cloudflare はサーバーに問い合わせて覚えておく */
+  async function currentUid() {
+    if (!isCf()) return session().user.id;
+    if (state().uid && state().cfUidOk) return state().uid;
+    const j = (await json(await cfApi('/v1/sync/me', { method: 'GET' }))) || {};
+    if (!j.uid) throw new SyncError('client', MSG.client);
+    if (state().uid !== j.uid) setState({ uid: j.uid, cursor: 0 });
+    setState({ cfUidOk: true, usage: j.usage || null });
+    return j.uid;
+  }
+  const knownUid = () => (isCf() ? state().uid : (session() && session().user && session().user.id));
+
   /* ---- ログイン（メールに届く6桁のコード） ---- */
   async function signInSendCode(email) {
     const e = String(email || '').trim();
@@ -271,7 +356,22 @@ const CloudSync = (() => {
     syncNow().catch(() => {});
     return { uid, email: j.user.email || e };
   }
+  /* Cloudflare：本人確認（AI.openLogin／openRegister）が済んだ後に呼ぶ。この端末のまだ送っていないデータを送信待ちにして同期を始める */
+  async function signInCf() {
+    if (!isCf() || !cfSession()) throw new Error('本人確認が完了していません');
+    setState({ cfUidOk: false });
+    const prevUid = state().uid;
+    const uid = await currentUid();
+    if (prevUid && prevUid !== uid) setState({ uid, cursor: 0 });
+    setState({ lastError: null });
+    enqueueUnsynced(uid);
+    failures = 0; nextAt = 0;
+    changed();
+    syncNow().catch(() => {});
+    return { uid };
+  }
   async function signOut() {
+    if (isCf()) { try { if (typeof AI !== 'undefined') AI.setCfg({ session: null }); } catch (e) { /* ignore */ } setState({ lastError: null, cfUidOk: false }); changed(); return; }
     const s = session();
     if (s && s.access_token && online()) { try { await rawFetch('/auth/v1/logout', { method: 'POST', headers: { authorization: 'Bearer ' + s.access_token } }, 5000); } catch (e) { /* ログアウトは端末側だけでも完了させる */ } }
     ls.set(K_SES, null);
@@ -357,15 +457,14 @@ const CloudSync = (() => {
   async function pull(uid) {
     for (let guard = 0; guard < 1000; guard++) {
       const cursor = +(state().cursor || 0);
-      const res = await api('/rest/v1/records?select=kind,id,data,deleted,rev,device_id,client_updated&rev=gt.' + cursor + '&order=rev.asc&limit=' + PAGE, { method: 'GET', headers: { accept: 'application/json' } });
-      const rows = (await json(res)) || [];
+      const rows = (await backend.pull(cursor)) || [];
       if (!Array.isArray(rows)) throw new SyncError('client', MSG.client);
       const ps = []; let max = cursor;
       for (const row of rows) { const p = applyRow(row, uid); if (p) ps.push(p); if (+row.rev > max) max = +row.rev; }
       await Promise.all(ps); // この端末への保存が終わってから受信位置を進める
       if (state().uid !== uid) return; // 途中でアカウントが変わった
       setState({ cursor: max });
-      if (rows.length < PAGE) return;
+      if (rows.length < backend.pageSize()) return;
     }
   }
 
@@ -380,13 +479,13 @@ const CloudSync = (() => {
     let lastErr;
     for (let i = 0; i < 3; i++) {
       try {
-        await api('/storage/v1/object/' + BUCKET + '/' + path, { method: 'POST', headers: { 'content-type': rec.blob.type || rec.mime || 'application/octet-stream', 'x-upsert': 'true', 'cache-control': '3600' }, body: rec.blob }, 180000);
+        await backend.upload(path, rec.blob, rec.blob.type || rec.mime || 'application/octet-stream');
         return { path, size: rec.blob.size, at: new Date().toISOString() };
       } catch (e) {
         lastErr = e;
         if (e.status === 413 || (e.detail && /too large|exceeded|quota/i.test(e.detail))) {
           // 1ファイルの上限を超える画像だけは送らない印を付ける。それ以外（容量の上限など）は印を付けず、後で送り直す
-          if (rec.blob.size > MAX_FILE) return { path: null, skipped: 'too_large', size: rec.blob.size, at: new Date().toISOString() };
+          if (rec.blob.size > backend.maxFile()) return { path: null, skipped: 'too_large', size: rec.blob.size, at: new Date().toISOString() };
           throw new SyncError('quota', MSG.quota, e.status);
         }
         if (e.code === 'auth' || e.code === 'offline' || e.code === 'schema' || e.code === 'client') throw e;
@@ -398,8 +497,8 @@ const CloudSync = (() => {
   /* 別の端末で撮った領収書の画像を取得して、この端末に保存する（必要になった時点で1枚ずつ） */
   function fetchImage(rc) {
     if (!rc || !rc.cloud || !rc.cloud.path || isThumb(rc.id) || !signedIn() || !online()) return Promise.resolve(null);
-    const uid = session().user.id;
-    if (!String(rc.cloud.path).startsWith(uid + '/')) return Promise.resolve(null);
+    const uid = knownUid();
+    if (!uid || !String(rc.cloud.path).startsWith(uid + '/')) return Promise.resolve(null);
     if (imgP.has(rc.id)) return imgP.get(rc.id);
     const p = (async () => {
       const have = await localImage(rc.id);
@@ -407,7 +506,7 @@ const CloudSync = (() => {
       let lastErr;
       for (let i = 0; i < 3; i++) {
         try {
-          const res = await api('/storage/v1/object/authenticated/' + BUCKET + '/' + rc.cloud.path, { method: 'GET' }, 180000);
+          const res = await backend.download(rc.cloud.path);
           const b = await res.blob();
           const mime = rc.mime || b.type || 'application/octet-stream';
           const blob = b.type ? b : new Blob([b], { type: mime });
@@ -445,7 +544,7 @@ const CloudSync = (() => {
       if (!entries.length) break;
       const batch = [], sent = [];
       for (const e of entries) {
-        if (batch.length >= BATCH) break;
+        if (batch.length >= backend.batchSize()) break;
         const doc = Store.st[e.kind] && Store.st[e.kind].get(e.rid);
         if (!doc) {
           if (!e.purge) { dequeue(e); continue; }
@@ -471,8 +570,7 @@ const CloudSync = (() => {
         sent.push(e);
       }
       if (!batch.length) continue;
-      const res = await api('/rest/v1/rpc/sync_push', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ p_items: batch }) }, 60000);
-      const out = (await json(res)) || [];
+      const out = (await backend.push(batch)) || [];
       if (!Array.isArray(out)) throw new SyncError('client', MSG.client);
       const ps = []; let progress = false;
       out.forEach((r, i) => {
@@ -518,7 +616,7 @@ const CloudSync = (() => {
     running = (async () => {
       busy = true; changed();
       try {
-        const uid = session().user.id;
+        const uid = await currentUid();
         if (state().uid !== uid) setState({ uid, cursor: 0 });
         requeueImages();
         await pull(uid);
@@ -545,7 +643,7 @@ const CloudSync = (() => {
   function status() {
     const c = cfg(), s = session(), stt = state();
     return {
-      configured: !!c, url: c ? c.url : '', signedIn: signedIn(), everSignedIn: !!stt.uid,
+      configured: !!c, backend: c ? (c.type === 'cf' ? 'cf' : 'supabase') : null, url: c ? c.url : '', signedIn: signedIn(), usage: stt.usage || null, everSignedIn: !!stt.uid,
       needLogin: !!(c && stt.uid && !signedIn()), email: (s && s.user && s.user.email) || stt.email || '', pendingEmail: stt.pendingEmail || '',
       pending: c ? outbox.size : 0, lastSyncAt: stt.lastSyncAt || null, lastError: stt.lastError || null, lastErrorCode: stt.lastErrorCode || null,
       conflicts: typeof Store !== 'undefined' ? conflicts().length : 0, busy, online: online(),
@@ -570,7 +668,7 @@ const CloudSync = (() => {
   function start() {
     if (started || typeof Store === 'undefined') return;
     started = true;
-    loadOutbox().then(() => { changed(); if (signedIn()) { const uid = session().user.id; if (state().uid === uid) enqueueUnsynced(uid); auto(); } });
+    loadOutbox().then(() => { changed(); if (signedIn()) { const uid = knownUid(); if (uid && state().uid === uid) enqueueUnsynced(uid); auto(); } });
     window.addEventListener('online', () => { failures = 0; nextAt = 0; changed(); auto(); });
     window.addEventListener('offline', changed);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') auto(); });
@@ -582,7 +680,7 @@ const CloudSync = (() => {
   }
 
   return {
-    configure, clearConfig, signInSendCode, signInVerify, signOut, syncNow, status, start, onChange,
+    configure, clearConfig, signInSendCode, signInVerify, signInCf, signOut, syncNow, status, start, onChange,
     fetchImage, conflicts, adoptConflict, discardConflict, deviceId, carry: L.carry,
     _outbox: outbox, _logic: L,
   };
