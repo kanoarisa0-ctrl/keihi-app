@@ -95,6 +95,19 @@
 - アプリ：まとめて読み取りの途中で `upstream_billing`・`upstream_rate_limit` になったら1枚目で止め、残りは未処理のまま（ai 26）。撮影直後の自動読み取り中に同じ領収書を二重に送らない（ai 25）。ログインの期限切れを撮影直後の「読み取り方法」に表示
 - 版数（2.14.1）は変えていない（公開時に上げる）。WebKit のテストはこの環境で WebKit を入れられず未実行（Chromium のテストは全件合格）
 
+## 未公開（`develop`）— 2026-12-14 — iPhone と Mac の同期を Cloudflare で（K-36）
+
+- 中継サーバー（`worker/`）に同期サーバーを追加：Durable Object `SyncStore`（SQLite）。取引・領収書・設定の行と、画像・PDF（1MB ずつ、8つのオブジェクトに分散）。API は `/v1/sync/me`・`pull`・`push`・`blob/<path>`（PUT/GET）。消す API は無い（削除は論理削除の印だけ）。1回の送信は全部書くか何も書かない
+- 本人確認は AI 読み取りと同じパスキー（Face ID）のセッション（Guard の `syncAuth`）。1分240回・1日2万回（`SYNC_DAILY_MAX`）・全体 4GB（`SYNC_STORAGE_LIMIT_MB`）の上限。画像は上限の手前で止めて内容の同期を続ける
+- 中継サーバーの設定の確認を「本人確認に必要なもの」と「AI に必要なもの」に分け、API キーが無くても同期は動く（AI 読み取りの動作は変更なし）
+- アプリ（`js/cloud.js`・`js/views2.js`）：同期先に Cloudflare を追加（`kh_cloud_cfg.type:'cf'`）。設定画面は中継サーバーの URL を入れて「本人確認して同期を始める」。初回は送る件数を表示して確認。Supabase の設定は「Supabase を使う（予備）」に折りたたんで残した
+- テスト：`test/cfsync-e2e.js`（12件、本物の中継サーバーのコード＋2端末）を `npm test` に追加。worker テスト 17 → 23件
+- 版数（2.14.1）は変えていない（公開時に上げる）。WebKit のテストはこの環境で実行できず（Chromium は全件合格）
+
+## 未公開（`develop`）— 2026-12-14 — 同期の構成の検討（資料のみ）
+
+- Supabase の無料プロジェクトの枠（2件）が PRIVATE STUDIO で埋まっていたため、同期の構成を比較（docs/supabase/ROLLOUT.md 0章。推奨：Cloudflare の Workers＋D1）。コードの変更なし
+
 ## 未公開（`develop`）— 2026-12-10 — Supabase 同期の導入の準備（優先順位 ④。docs/supabase/ROLLOUT.md）
 
 - **容量の上限での画像の扱いを修正**（`js/cloud.js`）：Storage の容量の上限の応答を「1ファイルが大きすぎる」と同じに扱い、画像に「送らない」印を付けていた → 50MB を超えるファイルだけ印を付け、それ以外は内容（取引など）の同期を続けたうえで、次の同期で画像を自動で送り直す（`kh_cloud_state.imgRetry`）。エラー表示は「保存容量が上限」。送信の最後の回で `return` していたため最後の判定に届かなかった点も直した
