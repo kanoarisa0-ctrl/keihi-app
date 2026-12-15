@@ -9,6 +9,8 @@
    G7. 取り込み前のバッチは件数に関係なく保存され続ける（古い取り込み済みだけを整理）
    G10. 途中で共有が「キャンセル」になっても方式は切り替わらない（送れていた・もう一度共有する）。写真に保存した後でも「共有で送る」に戻して、
        同じ番号のまま続けられる。重複登録・漏れなし（v2.14.2、実機の不具合 K261215-FUI4・CHANGELOG 67）
+   G11. 自動の再開（v2.14.2）：送った後に次の回の画像を先に用意し、取り込んだらすぐ「ChatGPTに送る」。ChatGPT から戻る・アプリが閉じられて起動し直すと
+       一括読み取りの画面が自動で開く。先に用意した回があってもバッチ番号の無い回答を取り込める
    実行: node test/gptrun-e2e.js */
 const { chromium, webkit } = require('playwright');
 const WEBKIT = process.env.GPTRUN_BROWSER === 'webkit'; // GPTRUN_BROWSER=webkit で Safari と同じエンジンでも実行（npm test では両方）
@@ -393,6 +395,69 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     assert.deepStrictEqual(r.imgs, Array(6).fill(true), '領収書の画像が消えた');
     // 写真に保存した記録は「共有できた枚数」に数えない
     assert.strictEqual(await page.evaluate(() => AI.shareDiag([{ result: 'ok', n: 18, bytes: 9e6, mode: 'save' }, { result: 'ok', n: 4, bytes: 2e6, text: true }]).maxN), 4);
+    await page.evaluate(() => Sheet.closeAll());
+  });
+
+  await step('G11. 次の回の先読み・ChatGPT から戻ったときと起動し直したときの自動再開・番号の無い回答', async () => {
+    await page.evaluate(() => Sheet.closeAll());
+    const tx0 = await page.evaluate(() => Store.txs().length);
+    const fs = [];
+    for (let i = 1; i <= 6; i++) fs.push(await makePng(ctx, 'G11 RECEIPT No.' + i + ' TOTAL ' + (i * 30) + ' JPY', 'gptrun11_' + i + '.png'));
+    await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-file');
+    const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-file')]);
+    await ch.setFiles(fs);
+    await page.waitForFunction(() => AI.pending().length === 6, null, { timeout: 30000 });
+    const ids = await page.evaluate(() => AI.pending().map(r => r.id));
+    await page.evaluate(() => AI.setCfg({ gptVia: 'share', gptChunk: 2, gptShareText: true }));
+    await page.evaluate(ids => AI.startRun(ids), ids);
+    await waitReady();
+    const imp = async text => { await page.evaluate(t => navigator.clipboard.writeText(t), text); await page.click('#gpt-paste-run'); };
+    const readIs = n => page.waitForFunction(n => document.querySelector('#gpt-prog [data-k=read] b').textContent === String(n), n);
+    const b1 = await curBatch(page);
+    await page.click('#gpt-share');
+    // 送った直後に次の回（2枚）を作って画像を用意する。次の回は回答待ちに数えない
+    await page.waitForFunction(() => AI.runState(AI.getRun()).open.length === 2, null, { timeout: 20000 });
+    await page.waitForTimeout(1500);
+    assert.deepStrictEqual(await prog(page), { total: 6, queued: 4, waiting: 2, read: 0, registered: 0, remaining: 6 });
+    assert.strictEqual(await page.evaluate(() => AI.waitingBatches().length), 1, '先に用意した回が回答待ちに数えられた');
+    // ChatGPT から戻る（アプリは開いたまま）: 画面が開いていれば何もしない
+    await imp(answerFor(b1)); await readIs(2);
+    assert.strictEqual(await page.locator('#gpt-run #gpt-preparing').count(), 0, '取り込んだ後に画像の準備を待たされた');
+    assert.ok(/^ChatGPTに送る（2枚）/.test((await page.textContent('#gpt-share')).trim()), '次の回をすぐ送れない');
+    const b2 = await curBatch(page);
+    assert.deepStrictEqual(b2.items.map(x => x.rcId), ids.slice(2, 4));
+    await page.click('#gpt-share');
+    await page.waitForFunction(() => AI.runState(AI.getRun()).open.length === 2, null, { timeout: 20000 });
+    // 画面を閉じてホームへ → ChatGPT から戻ると（画面の表示が戻ると）一括読み取りの画面が自動で開く
+    await page.evaluate(() => Sheet.closeAll());
+    await page.goto(BASE + '#home'); await page.waitForTimeout(300);
+    assert.strictEqual(await page.locator('#gpt-run').count(), 0);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForSelector('#gpt-run', { timeout: 5000 });
+    // 先に用意した回があっても、バッチ番号の無い回答は今の回（送った回）に取り込む
+    const noId = JSON.parse(answerFor(b2)); delete noId.batch;
+    await imp(JSON.stringify(noId)); await readIs(4);
+    // 3回目を送った後に iPhone がアプリを閉じていた（起動し直し）→ 起動すると画面が自動で開く
+    const b3 = await curBatch(page);
+    assert.deepStrictEqual(b3.items.map(x => x.rcId), ids.slice(4, 6));
+    await page.click('#gpt-share');
+    await page.waitForFunction(id => { const b = JSON.parse(localStorage.getItem('kh_ai_batches')).find(x => x.id === id); return b && b.sent; }, b3.id);
+    await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+    await page.waitForSelector('#gpt-run', { timeout: 10000 });
+    await waitReady();
+    // 一度開いたら印は消える（閉じた後に勝手に開き直さない）
+    await page.evaluate(() => Sheet.closeAll());
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await page.waitForTimeout(800);
+    assert.strictEqual(await page.locator('#gpt-run').count(), 0, '閉じた後に勝手に開いた');
+    await page.click('#ai-run-continue'); await waitReady();
+    await imp(answerFor(b3)); await readIs(6);
+    await page.click('#gpt-review'); await page.waitForSelector('#ai-review');
+    await page.click('#ai-register');
+    await page.waitForSelector('#gpt-run-done', { timeout: 15000 });
+    const r = await page.evaluate(ids => ({ n: Store.txs().length, linked: ids.map(id => Store.txs().filter(t => t.receiptIds.includes(id)).length), ret: localStorage.getItem('kh_ai_gpt_return') }), ids);
+    assert.strictEqual(r.n, tx0 + 6);
+    assert.deepStrictEqual(r.linked, Array(6).fill(1), '重複または漏れ: ' + JSON.stringify(r.linked));
+    assert.strictEqual(r.ret, null, '終了後も再開の印が残っている');
     await page.evaluate(() => Sheet.closeAll());
   });
 

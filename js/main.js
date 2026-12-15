@@ -93,6 +93,8 @@ function boot() {
         history.replaceState(null, '', location.pathname + (act === 'receipt' ? '#receipts' : location.hash));
         if (act === 'receipt') route(true); else openTxForm('exp');
       }
+      // ChatGPT に送った後で iPhone がアプリを閉じていた場合は、一括読み取りの画面を自動で開き直す（v2.14.2）
+      if (typeof AI !== 'undefined' && AI.resumeRun) setTimeout(() => { try { AI.resumeRun(); } catch (e) { console.warn('[AI] resume', e); } }, 600);
       // OCR・Excel のライブラリは起動後の空き時間に読み込んでおく（撮影・出力のときに待たせないため。起動の表示は待たせない）
       setTimeout(() => (window.requestIdleCallback || setTimeout)(() => { loadLib('tesseract').catch(() => {}); loadLib('xlsx').catch(() => {}); }), 4000);
       // 同期は端末のデータを表示した後に裏で開始する（未設定なら何もしない。失敗しても画面・保存には影響しない）
