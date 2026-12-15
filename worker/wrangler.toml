@@ -15,6 +15,11 @@ MODEL = "claude-haiku-5-5"
 MONTHLY_BUDGET_USD = "1"
 # 1日に読み取れる枚数の上限
 DAILY_MAX_RECEIPTS = "200"
+# iPhone と Mac の同期（src/sync.js）の保存容量の上限（MB）。Cloudflare の無料プランの Durable Objects の保存は全体で 5GB。
+# 余裕を残して 4GB で止める（超えるとエラーになり、課金はされない。画像は端末に残る）
+SYNC_STORAGE_LIMIT_MB = "4096"
+# 同期の要求の1日の上限（無料枠は1日10万回。超えるとエラーで止まり、課金はされない）
+SYNC_DAILY_MAX = "20000"
 
 # （任意）Worker を東京リージョン付近で動かし、API への通信元を日本に固定する場合はコメントを外す（Cloudflare の Placement Hints）
 # [placement]
@@ -28,3 +33,12 @@ class_name = "Guard"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Guard"]
+
+# iPhone と Mac の同期のデータ・画像を保存する Durable Object（SQLite 版。2026-12-14 追加）
+[[durable_objects.bindings]]
+name = "SYNC"
+class_name = "SyncStore"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SyncStore"]

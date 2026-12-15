@@ -43,6 +43,7 @@ async function idle(page) { await page.waitForFunction(() => { const s = CloudSy
 async function login(page, { setup }) {
   await page.goto(BASE + '#config');
   if (setup) {
+    await page.click('#cs-sb-box summary'); // Supabase は予備の同期先（2026-12-14〜 Cloudflare が推奨）
     await page.waitForSelector('#cs-url');
     await page.fill('#cs-url', SB_URL);
     await page.fill('#cs-key', ANON);
