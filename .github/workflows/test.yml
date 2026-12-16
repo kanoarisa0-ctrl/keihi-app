@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # update-e2e の U1 が git の履歴から本番 v2.13.0 を取り出すため
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
