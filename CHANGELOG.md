@@ -95,6 +95,12 @@
 - アプリ：まとめて読み取りの途中で `upstream_billing`・`upstream_rate_limit` になったら1枚目で止め、残りは未処理のまま（ai 26）。撮影直後の自動読み取り中に同じ領収書を二重に送らない（ai 25）。ログインの期限切れを撮影直後の「読み取り方法」に表示
 - 版数（2.14.1）は変えていない（公開時に上げる）。WebKit のテストはこの環境で WebKit を入れられず未実行（Chromium のテストは全件合格）
 
+## 未公開（`develop`）— 2026-12-16 — テストの自動実行（WebKit を含む）
+
+- GitHub Actions「Test」（`.github/workflows/test.yml`）：`develop`・`main` 宛てのプルリクエストで、中継サーバーのテストと `npm test` 全件（Chromium と WebKit）を実行。開発環境では WebKit を入れられないため、公開前の WebKit の確認をここで行う。外部のサービスには接続せず、シークレットも使わない
+- `test/cfsync-e2e.js`：`CF_BROWSER=webkit` で iPhone 側を WebKit（タッチ・モバイル）で実行。`npm test` に追加
+- アプリのファイルは変更なし
+
 ## 未公開（`develop`）— 2026-12-14 — iPhone と Mac の同期を Cloudflare で（K-36）
 
 - 中継サーバー（`worker/`）に同期サーバーを追加：Durable Object `SyncStore`（SQLite）。取引・領収書・設定の行と、画像・PDF（1MB ずつ、8つのオブジェクトに分散）。API は `/v1/sync/me`・`pull`・`push`・`blob/<path>`（PUT/GET）。消す API は無い（削除は論理削除の印だけ）。1回の送信は全部書くか何も書かない

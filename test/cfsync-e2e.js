@@ -2,7 +2,8 @@
    本物の中継サーバーのコード（worker/src/index.js・guard.js・sync.js）を Node で動かし、Durable Object の SQLite は node:sqlite で代役にする。
    Chromium の別々のプロファイル2つ（= iPhone と Mac）で、実際の画面・保存処理・同期（js/cloud.js）を動かして確かめる。外部には接続しない。
    実行: node test/cfsync-e2e.js（ポートは CFSYNC_E2E_PORT で変更可） */
-const { chromium } = require('playwright');
+const { chromium, webkit } = require('playwright');
+const WEBKIT = process.env.CF_BROWSER === 'webkit'; // CF_BROWSER=webkit で iPhone 側を Safari と同じエンジン（タッチ・モバイル）で実行。Mac 側は Chromium のまま
 const { spawn } = require('child_process');
 const http = require('http'), fs = require('fs'), path = require('path'), assert = require('assert');
 const OUT = path.join(__dirname, 'out-real');
@@ -52,9 +53,11 @@ async function step(name, f) {
 
   await startServer();
   async function launch(name) {
-    const dir = path.join(OUT, 'profile-cfsync-' + name);
+    const dir = path.join(OUT, 'profile-cfsync-' + name + (WEBKIT ? '-webkit' : ''));
     fs.rmSync(dir, { recursive: true, force: true });
-    const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 420, height: 860 }, executablePath: '/opt/pw-browsers/chromium' });
+    const ctx = WEBKIT && name === 'iphone'
+      ? await webkit.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+      : await chromium.launchPersistentContext(dir, { viewport: { width: 420, height: 860 }, executablePath: '/opt/pw-browsers/chromium' });
     const page = await ctx.newPage();
     page.on('pageerror', e => console.log('    [pageerror ' + name + ']', e.message));
     await page.goto(BASE, { waitUntil: 'networkidle' });

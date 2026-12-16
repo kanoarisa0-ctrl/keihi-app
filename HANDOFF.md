@@ -139,7 +139,7 @@
 - **急ぎのものはない**。日常でアプリを使う中で、不具合や改善点に気づいたら報告する（スクリーンショット歓迎）。確認が必要な項目は DEVICE_CHECK.md で管理し、一度にすべては求めない
 - 実際のカード明細で照合を使うとき、うまくいかない点を報告する（優先順位 ②。DEVICE_CHECK.md B）
 - 次の版の公開時：何も押さずに切り替わるか（DEVICE_CHECK.md A2）。公開の前に暗号化バックアップを作成し、「公開して」と伝える
-- 同期（④）：**2026-12-14 から Cloudflare 版**（K-36）。中継サーバーの公開（Claude API と共通・⑤のスレッドが案内）→ iPhone の設定で URL を保存 → Face ID → 件数を確認して送信（**実データの送信の直前に最終確認**）→ Mac は手元に戻ってから（docs/cloudflare/SYNC_SETUP.md 4章）。（経緯）Supabase 版の手順は docs/supabase/ROLLOUT.md 3章
+- 同期（④）：**2026-12-14 から Cloudflare 版**（K-36）。中継サーバーの公開（Claude API と共通・⑤のスレッドが案内）→ **アプリの本番公開**（同期の画面の Cloudflare 対応は `develop` にだけある。暗号化バックアップと「公開して」の指示の後）→ iPhone の設定で URL を保存 → Face ID → 件数を確認して送信（**実データの送信の直前に最終確認**）→ Mac は手元に戻ってから（docs/cloudflare/SYNC_SETUP.md 4章）。（経緯）Supabase 版の手順は docs/supabase/ROLLOUT.md 3章
 - Claude API（⑤）：始めるときに Claude が手順を1つずつ案内する（7-2 の 3、TODO.md 4）
 - 提出先の精算書の書式（⑥）：共有できるときに（個人情報は伏せる）
 
