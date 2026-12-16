@@ -11,7 +11,7 @@
 
 | 項目 | 状態 |
 |---|---|
-| 本番 | `main` ＝ **v2.14.1**（2026-12-09 公開、commit 5397794・BUILD_ID d613378d9f2d）。iPhone で版数・ビルドを実機確認済み |
+| 本番 | `main` ＝ **v2.14.2（2026-12-16 公開、PR #7・merge commit 7d9d2e6・BUILD_ID 659ea4ec6ddf。本人の暗号化バックアップ作成と公開の指示の後）**：ChatGPT 一括読み取りの修正だけ（途中で写真の方式に切り替わらない・「共有で送る」が基本で送り方と枚数を記憶・戻ったときの自動再開・次の回の先読み。CHANGELOG 67・K-37）。**`develop` の Cloudflare 同期・Claude API 導入準備の変更は含めていない**（`main` から作った `release/v2.14.2` に PR #6 のアプリの変更だけを載せた）。公開前に `npm test` の Chromium 分（22ファイル）と `npm run test:worker` 16件が合格（WebKit はこの環境で未実行）。公開は GitHub Actions の成功・デプロイ状態（success）・version.json（2.14.2 / 659ea4ec6ddf）で確認。IndexedDB・manifest は変更なし。v2.14.1 の自動更新で、再インストールなしに切り替わる |
 | 統合ブランチ | **`develop`**（2026-12-10 に `main` から作成。この時点で `main` と同一）。各作業はここから分けてここへ戻す（3章） |
 | 未公開の変更 | `develop` に資料の整備（2026-12-10）だけ。アプリのファイルの変更は無い |
 | 外部サービス | Supabase（同期）・Cloudflare/Anthropic（Claude API）は未作成・未契約 |
@@ -57,7 +57,7 @@ main（本番。push ＝ 本人の iPhone に配信）
 | プロジェクトの初期セットアップ（情報の整理・共通の引き継ぎドキュメント） | 完了 | —（claude.ai 上の引き継ぎドキュメント） | なし | 2026-12-10 |
 | ① 引き継ぎ資料の整備（古い記述の整理、この資料・DECISIONS.md・DEVICE_CHECK.md の新設） | **完了**（本人の確認後 `develop` にマージ、2026-12-10。`main` には未反映＝資料のみで本番に影響なし） | `claude/project-thread-ku8x7u` → `develop`（PR #1） | なし | 2026-12-10 |
 | ② 実機確認・カード明細の照合 | 本人の報告待ち | 未作成 | 本人の報告（DEVICE_CHECK.md） | — |
-| ③ 実際の利用で発見した不具合の修正 | 報告待ち | 未作成 | ②の報告 | — |
+| ③ 実際の利用で発見した不具合の修正 | **ChatGPT 一括読み取りが途中で手動に切り替わる（2026-12-15 報告）→ 修正・テスト合格・**公開済み（v2.14.2、2026-12-16、PR #7）**。自動再開・「共有で送る」が基本（2026-12-16 の追加の指示）も含む。実機確認待ち（DEVICE_CHECK C7） | `claude/project-thread-fp041o` → `develop` 宛て | ②の報告 | 2026-12-15 |
 | ④ 同期の導入 | **Cloudflare 版を実装・自動テスト済み（2026-12-14、K-36）。中継サーバーの公開待ち**（公開は⑤のスレッドが案内。その後アプリの本番公開が必要＝同期の画面の Cloudflare 対応は develop だけ。WebKit を含む全テストは GitHub Actions「Test」で実行（2026-12-16）。公開後に同期の開始を案内）。2026-12-14 以前：Supabase の無料枠が PRIVATE STUDIO で埋まっていたため構成を比較（ROLLOUT.md 0章）。それまで：準備完了・本人の承認済み（実装とセキュリティの再確認、`schema.sql` を本物の PostgreSQL で検査、容量の上限での画像の扱いと秘密のキーの拒否を修正、開始手順 docs/supabase/ROLLOUT.md） | `claude/project-thread-wdl7lk` → `develop`（PR） | 本人のアカウント作成・外部送信の承認 | 2026-12-10 |
 | ⑤ Claude API の導入 | **承認済み（2026-12-12）・設定待ち**（料金の再確認・試算・上限の動作・手順を worker/README.md に。上限到達時の停止・二重送信の防止を追加。未公開） | `claude/project-thread-v0mlgq` → `develop` | 本人の費用の承認・アカウント作成・設定 | 2026-12-10 |
 | ⑥ 精算書の書式調整 | 未着手 | 未作成 | 本人から提出先の書式 | — |
