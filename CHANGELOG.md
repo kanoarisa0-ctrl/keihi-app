@@ -99,6 +99,16 @@
 - 重複登録・画像の消失の防止は従来どおり（取り込み済みのバッチは二重に取り込まない／状態は毎回領収書の実データから数える／終了しても未登録の領収書は「未処理」に残る）。G10 で確認
 - 版数 2.14.2。データの形式・IndexedDB・同期は変更なし。`npm test` の Chromium 分は全件合格・`npm run test:worker` 17件合格。WebKit のテストはこの環境で WebKit を入れられず未実行
 
+## 未公開（`develop`）— 2026-12-16 — Claude API でカード明細を自動で読み取る・利用額の表示・費用の運用方針
+
+- カード明細の取り込みで、Claude API を設定していれば「AI（Claude）で自動で読み取る」を表示（ChatGPT の方法はそのまま残す）。中継サーバーに `/v1/extract-statement` を追加（画像は1ページずつ・テキストは3万文字ずつ。費用の予約・確定・上限・残高不足の扱いは領収書と同じ。出力は JSON Schema で強制し、ChatGPT の回答と同じ形 → 同じ取り込み・照合・重複防止を通る）
+- 1ページでも失敗したら何も取り込まない（読めなかったページの行が抜けたまま照合・新規登録しないため）。スクロールで撮った画像の前後のページの重なり（同じ行）だけを除き、除いた行数を知らせる（`AiPrompt.mergeStatementPages`）
+- 送る前に確認画面（明細を Anthropic へ送ること・費用の目安）。依頼の記録は取り込み済みになり、「ChatGPT回答待ち」に残らない
+- まとめて読み取った後・明細の読み取り後に今月の利用額を表示し、上限の8割を超えたら知らせる
+- 中継サーバーの Claude API のエラーの扱いを1か所にまとめた（`upstreamError`。動作は同じ）
+- 資料: docs/AI_COST_PLAN.md（Ultra 解約前後の運用・維持費）。テスト: unit（明細のページの重なり・テキストの分割・指示文）、worker 24件目、ai-e2e 27
+- 本物の Claude API・実際の明細ではまだ試していない（APIキーの登録と本人の承認の後）
+
 ## 未公開（`develop`）— 2026-12-14 — 中継サーバーを iPhone だけで公開する仕組み
 
 - `.github/workflows/deploy-worker.yml`：`deploy/worker` ブランチへの push でだけ、中継サーバー（`worker/`）のテスト → Cloudflare Workers への公開を行う（`main`・GitHub Pages とは別。アプリ本体は変わらない）。Cloudflare の認証はリポジトリのシークレット `CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`。Claude API のキー・登録コードは Cloudflare の画面で本人が Secret として登録（GitHub には置かない）

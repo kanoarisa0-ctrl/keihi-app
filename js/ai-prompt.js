@@ -38,6 +38,23 @@ const AiPrompt = (() => {
     additionalProperties: false,
   };
 
+  /* カード利用明細（Claude API で読むとき。ChatGPT の回答と同じ形 → Fin.parseAiStatement でそのまま取り込める） */
+  const STATEMENT_LINE_SCHEMA = {
+    type: 'object',
+    properties: {
+      date: nullable('string'), post_date: nullable('string'), payee: { type: 'string' }, amount_jpy: nullable('number'), fee_jpy: nullable('number'),
+      foreign_amount: nullable('number'), currency: nullable('string'), refund: { type: 'boolean' }, card_last4: nullable('string'),
+    },
+    required: ['date', 'post_date', 'payee', 'amount_jpy', 'fee_jpy', 'foreign_amount', 'currency', 'refund', 'card_last4'],
+    additionalProperties: false,
+  };
+  const STATEMENT_SCHEMA = {
+    type: 'object',
+    properties: { card_last4: nullable('string'), lines: { type: 'array', items: STATEMENT_LINE_SCHEMA } },
+    required: ['card_last4', 'lines'],
+    additionalProperties: false,
+  };
+
   const clean = (a, n, len) => (Array.isArray(a) ? a : []).map(x => String(x == null ? '' : x).replace(/[\r\n"`]/g, ' ').trim().slice(0, len || 40)).filter(Boolean).slice(0, n || 60);
 
   /* 読み取りルール（API・ChatGPT 共通）。安全ルール（撮影日を利用日にしない／支払い方法を推測しない等）をAIにも課す */
@@ -96,6 +113,14 @@ const AiPrompt = (() => {
       '【経費アプリ用・クレジットカード利用明細の読み取り】依頼ID: ' + id + (card ? '（カード: ' + card + '）' : '') + '（' + srcs + '）',
       '',
       what + 'から、利用1件ごとに次の項目を読み取ってください。',
+    ].concat(STATEMENT_RULES, [
+      '',
+      '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。',
+      '{"batch":"' + id + '","kind":"card_statement","card_last4":null,"lines":[{"date":"2026-11-05","post_date":null,"payee":"HOTEL PARIS OPERA","amount_jpy":24512,"fee_jpy":null,"foreign_amount":150.00,"currency":"EUR","refund":false,"card_last4":null}]}',
+    ]).concat(text ? ['', '明細のテキスト（コピーした明細・PDF の文字。列は空白で区切られています）:', '```', text, '```'] : []).join('\n');
+  }
+  /* 明細の項目のルール（ChatGPT・API 共通） */
+  const STATEMENT_RULES = [
       '- date: 利用日（YYYY-MM-DD）。年が書かれていない場合は明細の請求年月から判断する。判断できなければ null',
       '- post_date: 明細記載日・計上日・処理日が利用日と別に書かれていれば（YYYY-MM-DD）、なければ null',
       '- payee: 利用店名（明細の表記のまま。翻訳・言い換えをしない）',
@@ -105,12 +130,42 @@ const AiPrompt = (() => {
       '- refund: 返品・取消・返金・マイナスの金額なら true（amount_jpy は正の数で書く）',
       '- card_last4: カード番号の下4桁が書かれていれば4桁の数字、なければ null（カード番号全体は書かない）',
       '合計・前回請求額・お支払い金額の合計・年会費の案内など、利用ではない行は含めないでください。読めない項目は推測せず null にしてください。',
-      '',
-      '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。',
-      '{"batch":"' + id + '","kind":"card_statement","card_last4":null,"lines":[{"date":"2026-11-05","post_date":null,"payee":"HOTEL PARIS OPERA","amount_jpy":24512,"fee_jpy":null,"foreign_amount":150.00,"currency":"EUR","refund":false,"card_last4":null}]}',
-    ].concat(text ? ['', '明細のテキスト（コピーした明細・PDF の文字。列は空白で区切られています）:', '```', text, '```'] : []).join('\n');
+  ];
+  /* API（自動）用のカード利用明細の指示文。出力形式は JSON Schema で強制する。1回に送るのは明細の1ページ分か、明細のテキスト */
+  function statementApiPrompt(ctx) {
+    ctx = ctx || {};
+    const card = String(ctx.card || '').replace(/[\r\n"`]/g, ' ').slice(0, 40), text = String(ctx.text || '').trim();
+    const what = text ? '下の「明細のテキスト」' : '添付したクレジットカード利用明細の画像（明細の一部のページ・スクリーンショットのことがあります）';
+    return ['経費アプリ用に、クレジットカード利用明細を読み取ってください。' + (card ? '（カード: ' + card + '）' : ''), '', what + 'から、利用1件ごとに次の項目を読み取ってください。']
+      .concat(STATEMENT_RULES, ['画像の上端・下端で途中まで切れている行は、日付と金額の両方が読める場合だけ含めてください。card_last4（全体）は明細のどこかに下4桁があれば4桁の数字、なければ null。'])
+      .concat(text ? ['', '明細のテキスト（コピーした明細・PDF の文字。列は空白で区切られています）:', '```', text, '```'] : []).join('\n');
   }
 
+  /* 明細のテキストを API の1回分（3万文字まで）ずつ、行の区切りで分ける */
+  const STMT_TEXT_CHUNK = 30000;
+  function splitStatementText(text) {
+    const out = []; let cur = '';
+    for (const line of String(text || '').split('\n')) {
+      if (cur && cur.length + line.length + 1 > STMT_TEXT_CHUNK) { out.push(cur); cur = ''; }
+      cur += (cur ? '\n' : '') + line.slice(0, STMT_TEXT_CHUNK);
+    }
+    if (cur.trim()) out.push(cur);
+    return out;
+  }
+  /* スクロールして撮ったスクリーンショットでは、前のページの最後と次のページの最初に同じ行が写る。その重なりだけを除く */
+  const stmtKey = l => [l.date || '', Math.round(Math.abs(Number(l.amount_jpy) || 0)), String(l.payee || '').replace(/\s+/g, '').toUpperCase(), l.refund ? 'R' : ''].join('|');
+  function mergeStatementPages(pages) {
+    const lines = []; let overlap = 0;
+    pages.forEach((pg, i) => {
+      let k = 0;
+      if (i > 0 && pages[i - 1].length) {
+        const prev = pages[i - 1].map(stmtKey), cur = pg.map(stmtKey);
+        for (let n = Math.min(prev.length, cur.length); n > 0; n--) if (prev.slice(prev.length - n).join('\n') === cur.slice(0, n).join('\n')) { k = n; break; }
+      }
+      overlap += k; lines.push(...pg.slice(k));
+    });
+    return { lines, overlap };
+  }
   /* API（自動）用の指示文。出力形式は JSON Schema（構造化出力）で強制するので、ここではルールのみ */
   function apiPrompt(ctx) {
     return rules(ctx) + '\n\n画像は ' + (ctx.count || 0) + ' 枚です。各画像の直前のテキストがその画像の番号（label）です。batch には null を入れてください。';
@@ -264,6 +319,6 @@ const AiPrompt = (() => {
     return { model, name: p.name, perReceiptUsd: usd, perReceiptJpy: usd * USD_JPY, perReceiptUsdHigh: high, perReceiptJpyHigh: high * USD_JPY, monthly: [100, 300, 500].map(row), usdJpy: USD_JPY, receiptsPerDollar: Math.floor(1 / high) };
   }
 
-  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, rules, chatgptPrompt, statementPrompt, apiPrompt, extractJson, extractAny, classifyAnswer, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
+  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, STATEMENT_SCHEMA, rules, chatgptPrompt, statementPrompt, statementApiPrompt, splitStatementText, mergeStatementPages, apiPrompt, extractJson, extractAny, classifyAnswer, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
 })();
 if (typeof module !== 'undefined') module.exports = AiPrompt;

@@ -904,6 +904,19 @@ t('明細テキストの読み取り（v2.11.0）: コピーした明細・PDF �
   assert.ok(/明細のテキスト/.test(pr) && pr.includes('2026/12/01 カフェ 1,320') && !/画像 1 枚/.test(pr));
   assert.ok(/PDF 1 件/.test(AiPrompt.statementPrompt({ batchId: 'S1', pdf: 1 })));
   assert.ok(/画像 2 枚/.test(AiPrompt.statementPrompt({ batchId: 'S1', pages: 2 })));
+  // Claude API で明細を読むとき（2026-12-16）：ページの重なりだけを除く・テキストは行の区切りで分ける
+  { const L = (d, p, a, r) => ({ date: d, payee: p, amount_jpy: a, refund: !!r });
+    const m = AiPrompt.mergeStatementPages([[L('2026-11-01', 'A', 100), L('2026-11-02', 'B', 200)], [L('2026-11-02', ' b ', 200), L('2026-11-03', 'C', 300)], [L('2026-11-04', 'D', 400)]]);
+    assert.deepStrictEqual(m.lines.map(x => x.payee), ['A', 'B', 'C', 'D']); assert.strictEqual(m.overlap, 1);
+    const m2 = AiPrompt.mergeStatementPages([[L('2026-11-02', 'B', 200)], [L('2026-11-02', 'B', 200, true)]]); // 返金は別の行
+    assert.strictEqual(m2.lines.length, 2);
+    const m3 = AiPrompt.mergeStatementPages([[L('2026-11-01', 'A', 100), L('2026-11-01', 'A', 100)], [L('2026-11-01', 'A', 100), L('2026-11-01', 'A', 100)]]);
+    assert.strictEqual(m3.lines.length, 2, '同じ行が続く場合も、重なりは最長の一致の分だけ');
+    const t = AiPrompt.splitStatementText(Array.from({ length: 2000 }, (_, i) => '2026/11/' + (i % 28 + 1) + ' SHOP ' + i + ' 1,000').join('\n'));
+    assert.ok(t.length >= 2 && t.every(x => x.length <= 30000)); assert.strictEqual(t.join('\n').split('\n').length, 2000);
+    assert.deepStrictEqual(AiPrompt.splitStatementText(''), []);
+    const ap = AiPrompt.statementApiPrompt({ card: '楽天"カード', text: '11/05 SHOP 1,000' });
+    assert.ok(/楽天 カード/.test(ap) && /SHOP 1,000/.test(ap) && !/```json/.test(ap)); }
 });
 t('照合の全体最適（v2.12.0）: 同じ店・同じ日の複数の利用を、明細全体と支出全体の組み合わせで割り当てる。1つの支出を複数の行に紐付けない', () => {
   // 1行ずつ高い順に取ると 80+50=130、全体では 78+79=157（正解）

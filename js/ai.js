@@ -294,8 +294,38 @@ const AI = (() => {
       }
     }
   }
+  /* ---- カード利用明細を Claude API で読み取る（2026-12-16〜）----
+     無料プランの CPU 時間の制限のため1ページずつ送り、結果を1つの明細にまとめる（回答は ChatGPT と同じ形 → 同じ取り込み・照合・重複防止を通る）。
+     1ページでも失敗したら何も返さない（読めなかったページの行が抜けたまま照合・新規登録しないため。ChatGPT でも読み取れる） */
+  async function readStatement(o) {
+    const rel = typeof holdUpdate === 'function' ? holdUpdate() : () => {};
+    const out = { ok: false, lines: [], card_last4: null, costUsd: 0, spentUsd: null, budgetUsd: null, overlap: 0, error: null, code: null };
+    try {
+      const jobs = (o.images || []).map(f => ({ img: f })).concat(AiPrompt.splitStatementText(o.text).map(t => ({ text: t })));
+      if (!jobs.length) { out.error = '読み取る明細がありません'; return out; }
+      const imgPages = [], textLines = [];
+      for (let k = 0; k < jobs.length; k++) {
+        if (o.onProgress) o.onProgress(k, jobs.length);
+        const j = jobs[k], body = { context: { card: o.card || '' } };
+        if (j.img) { const c = await Img.toCanvas(j.img, 1600); body.items = [{ label: 'P' + (k + 1), mime: 'image/jpeg', data: await blobToB64(await canvasToBlob(c, 0.85)) }]; }
+        else body.text = j.text;
+        const resp = await call('/v1/extract-statement', body);
+        out.costUsd += resp.costUsd || 0; out.spentUsd = resp.spentUsd; out.budgetUsd = resp.budgetUsd;
+        const st = resp.statement || {};
+        if (!out.card_last4 && st.card_last4) out.card_last4 = st.card_last4;
+        (j.img ? imgPages : textLines).push(Array.isArray(st.lines) ? st.lines : []);
+      }
+      const m = AiPrompt.mergeStatementPages(imgPages);
+      out.lines = m.lines.concat(...textLines); out.overlap = m.overlap; out.ok = true;
+      return out;
+    } catch (e) { out.error = e.message; out.code = e.code || null; return out; }
+    finally { rel(); }
+  }
+
   function markErr(id, msg) { const rc = Store.st.rc.get(id); if (rc) Store.put('rc', Object.assign({}, rc, { aiErr: String(msg || '').slice(0, 200) })); }
 
+  /* 今月の利用額（中継サーバーが数えた額）。上限の8割を超えたら知らせる */
+  const spentNote = r => r && r.spentUsd != null && r.budgetUsd ? '。今月の利用額 $' + Number(r.spentUsd).toFixed(3) + '／上限 $' + r.budgetUsd + (r.spentUsd >= r.budgetUsd * 0.8 ? '（上限が近づいています）' : '') : '';
   /* オンライン復帰時などに、本人の確認を取ってから未処理分をまとめて読み取る */
   async function readPendingWithConsent(ids) {
     const list = Array.isArray(ids) ? ids.map(id => Store.st.rc.get(id)).filter(rc => rc && !rc.del) : pending();
@@ -308,7 +338,7 @@ const AI = (() => {
     if (!ok) return;
     toast('読み取り中…（' + list.length + '件）');
     const r = await readWithApi(list.map(x => x.id), { onProgress: (i, n) => { if (i > 0) toast('読み取り中… ' + i + ' / ' + n + ' 件'); } });
-    if (r.done) toast(r.done + '件を読み取りました' + (r.failed ? '（' + r.failed + '件は失敗・画像は保存済み）' : ''), r.failed ? 'warn' : 'ok');
+    if (r.done) toast(r.done + '件を読み取りました' + (r.failed ? '（' + r.failed + '件は失敗・画像は保存済み）' : '') + spentNote(r), r.failed ? 'warn' : 'ok');
     else toast('読み取れませんでした: ' + (r.errors[0] || '不明なエラー') + '（画像は保存されています）', 'err');
     if (r.done) openReview();
   }
@@ -1275,5 +1305,5 @@ const AI = (() => {
     return section('領収書の読み取り方法（AI）', null, box);
   }
 
-  return { resumeRun, isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
+  return { spentNote, readStatement, resumeRun, isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
 })();
