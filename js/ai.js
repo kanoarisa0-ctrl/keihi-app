@@ -21,6 +21,19 @@ const AI = (() => {
     return Object.assign({ mode: 'device', proxyUrl: '', session: null, consentApi: null, consentChatgpt: null, autoOnCapture: true, deviceOcr: false }, c);
   }
   function setCfg(patch) { const c = Object.assign(cfg(), patch); localStorage.setItem(CFG_KEY, JSON.stringify(c)); return c; }
+  /* ChatGPT の送り方は「共有で送る」（写真アプリに画像を増やさず ChatGPT へ直接）を基本にする（v2.14.2、2026-12-16 本人指示・K-37）。
+     以前の「共有できませんでしたか？」で写真に保存する方式に切り替わっていた端末は、一度だけ共有に戻す（以後は本人の選択を記憶する）。
+     1回の枚数は送り方に関係なく1つの値で記憶する（以前は送り方ごとに別。共有の値が無ければ写真の方式の値を引き継ぐ） */
+  (function migrateGptVia() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const c = cfg(); if (c.gptViaV >= 2) return;
+      const patch = { gptViaV: 2 };
+      if (c.gptVia === 'photos') patch.gptVia = 'share';
+      if (!GPT_CHUNKS.includes(Number(c.gptChunk)) && GPT_CHUNKS.includes(Number(c.gptChunkPhotos))) patch.gptChunk = Number(c.gptChunkPhotos);
+      setCfg(patch);
+    } catch (e) { /* 設定を読めなくても既定値（共有）で動く */ }
+  })();
   const online = () => typeof navigator === 'undefined' || navigator.onLine !== false;
   function apiConfigured(c) { c = c || cfg(); return c.mode === 'api' && !!c.proxyUrl && !!c.consentApi; }
   /* 本人確認済み（ログイン中）か。ログインは AI 読み取りを使うときだけ必要で、アプリの通常利用には不要 */
@@ -373,8 +386,8 @@ const AI = (() => {
   function newBatchId() { const d = today().replace(/-/g, '').slice(2); return 'K' + d + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(); }
   // 送り方: share＝共有メニューで ChatGPT へ直接（少ない枚数向け）／photos＝番号付き画像を写真に保存し、ChatGPT 側で添付（大量向け。共有メニューの枚数制限を受けない）
   const gptVia = () => cfg().gptVia === 'photos' ? 'photos' : 'share';
-  const CHUNK_KEY = () => gptVia() === 'photos' ? 'gptChunkPhotos' : 'gptChunk';
-  const gptChunk = () => { const v = Number(cfg()[CHUNK_KEY()]); return GPT_CHUNKS.includes(v) ? v : (gptVia() === 'photos' ? 10 : GPT_CHUNK_DEFAULT); };
+  const CHUNK_KEY = () => 'gptChunk';
+  const gptChunk = () => { const v = Number(cfg().gptChunk); return GPT_CHUNKS.includes(v) ? v : GPT_CHUNK_DEFAULT; };
   const AHEAD_MAX = 50; // 写真に保存する方式で、一度にまとめて保存する最大枚数（端末のメモリを使いすぎないため）
   const redrawBanner = () => { if (typeof drawBanner === 'function') drawBanner(); };
 
@@ -674,7 +687,7 @@ const AI = (() => {
         h('div', {}, h('span', { class: 'lbl', text: '送り方' }), viaSeg),
         h('div', {}, h('span', { class: 'lbl', text: photos ? 'ChatGPT で1回に添付する枚数' : '1回に送る枚数' }), chunkSeg),
         h('div', {}, h('span', { class: 'lbl', text: '画像の大きさ' }), sizeSeg),
-        h('p', { class: 'note', text: photos ? '番号付きの画像を写真に保存し、ChatGPT の「＋ → 写真」から添付します。共有メニューの枚数制限を受けないので、大量の領収書に向いています（先の回の分も最大' + AHEAD_MAX + '枚まとめて保存）。' : '共有先に ChatGPT が出ないときは枚数を減らすか、「写真に保存して添付」をお使いください。' })));
+        h('p', { class: 'note', text: photos ? '番号付きの画像を写真に保存し、ChatGPT の「＋ → 写真」から添付します（写真アプリに画像が増えます。直接共有できないときの代わりの方法です。先の回の分も最大' + AHEAD_MAX + '枚まとめて保存）。' : '画像は写真アプリに保存せず、ChatGPT に直接共有します（この送り方と枚数は記憶され、次の回も同じ方法で進みます）。共有先に ChatGPT が出ないときは枚数を減らしてください。' })));
       // 操作ボタンを画面の上の方に置くため、設定は進捗と操作の下に表示する
       const cur = st.cur;
       if (cur && photos) box.append(photoBox(run, st, cur));
@@ -810,6 +823,10 @@ const AI = (() => {
     const choose = (reason, fn) => () => { markLastShare(reason); if (fn) fn(); s.close(); redraw(); kick(); };
     const okN = shareLog().filter(e => e.mode !== 'save' && (e.result === 'ok' || e.reason === 'sent-anyway')).reduce((m, e) => Math.max(m, e.n || 0), 0);
     const msg = h('p', { class: 'note', id: 'gpt-trouble-msg', hidden: true });
+    // 写真に保存する方式は、直接共有できなかった（もう一度共有しても完了しない）ときだけの代替手段として出す（写真アプリに画像が増えるため。2026-12-16 本人指示）
+    const photosAlt = h('div', { class: 'stack', id: 'gpt-trouble-photos-box', hidden: !!f },
+      h('p', { class: 'note', text: '直接共有できない場合の代わりの方法です（番号付きの画像が写真アプリに保存されます）。' }),
+      btn('写真に保存して ChatGPT で添付する方法に切り替える（あとで戻せます）', { cls: 'sm', id: 'gpt-trouble-photos', onclick: choose('not-listed', () => { setCfg({ gptVia: 'photos' }); discardUnsent(run); }) }));
     const retry = f ? btn('もう一度共有する（' + f.files.length + '枚）', { id: 'gpt-trouble-retry', icon: 'spark', onclick: async () => {
       const entry = { n: f.files.length, bytes: f.bytes, size: f.size, text: shareText, batch: cur.id, retry: true };
       if (navigator.clipboard) navigator.clipboard.writeText(f.prompt).catch(() => {});
@@ -821,6 +838,7 @@ const AI = (() => {
       } catch (e) {
         addShareLog(Object.assign(entry, { result: e && e.name === 'AbortError' ? 'cancel' : 'error', msg: e && e.message }));
         msg.hidden = false; msg.textContent = '共有が完了しませんでした。ChatGPT が共有先に出ない場合は、下の方法をお試しください。';
+        photosAlt.hidden = false;
       }
     } }) : null;
     const body = h('div', { class: 'stack', id: 'gpt-trouble' },
@@ -832,7 +850,7 @@ const AI = (() => {
       cur.items.length > 1 ? btn('枚数を減らして分け直す', { id: 'gpt-trouble-fewer', onclick: choose('not-listed', () => resplit(run, true)) }) : null,
       btn('同じ枚数で画像を小さくする', { id: 'gpt-trouble-small', onclick: choose('not-listed', () => { setCfg({ gptSize: 'small' }); runFiles.delete(cur.id); }) }),
       btn('画像だけ共有する（指示文は貼り付け）', { id: 'gpt-trouble-notext', onclick: choose('not-listed', () => setCfg({ gptShareText: false })) }),
-      btn('写真に保存して ChatGPT で添付する方法に切り替える（毎回、写真から選んで添付。あとで戻せます）', { cls: 'sm', id: 'gpt-trouble-photos', onclick: choose('not-listed', () => { setCfg({ gptVia: 'photos' }); discardUnsent(run); }) }),
+      photosAlt,
       btn('自分で閉じた（何もしない）', { cls: 'sm', id: 'gpt-trouble-no', onclick: choose('user-cancel') }));
     const s = Sheet.open({ title: '共有できませんでしたか？', body });
   }
