@@ -29,7 +29,9 @@ function startServer() {
     setTimeout(resolve, 1500);
   });
 }
+let curStep = '（準備）'; // 画面エラーがどの項目で起きたかを記録する（CI の WebKit での調査用）
 async function step(name, f) {
+  curStep = name.split('.')[0];
   try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
   catch (e) { results.push(['FAIL', name, e.message]); console.log('FAIL', name, '\n    ', String(e.stack).split('\n').slice(0, 12).join('\n     ')); }
 }
@@ -66,7 +68,7 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     let clip = ''; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { clip = String(t); }, readText: async () => clip }, configurable: true });
   });
   const page = await ctx.newPage();
-  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  const errors = []; page.on('pageerror', e => errors.push('[' + curStep + '] ' + e.message + (e.stack ? ' @ ' + String(e.stack).split('\n').slice(0, 3).join(' | ') : '')));
   await page.goto(BASE, { waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
   await page.evaluate(() => AI.setCfg({ mode: 'chatgpt' }));
   const files = [];
