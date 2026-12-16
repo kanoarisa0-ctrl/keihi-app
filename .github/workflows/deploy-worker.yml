@@ -46,6 +46,30 @@ jobs:
             exit 1
           fi
 
+      # 公開の前に、トークンが MY FINANCE 専用のアカウントだけに限定されていること・workers.dev のサブドメインがあることを確かめる
+      # （PRIVATE STUDIO など他のアカウントに触れられるトークンなら、何も変更せずに止める）
+      - name: Check Cloudflare account (読み取りのみ)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          api() { curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4$1"; }
+          ok=$(api /user/tokens/verify | jq -r '.success')
+          if [ "$ok" != "true" ]; then echo "::error::APIトークンが無効です（期限切れ・削除の可能性）"; exit 1; fi
+          ids=$(api "/accounts?per_page=50" | jq -r '.result[]?.id')
+          n=$(printf '%s\n' "$ids" | grep -c . || true)
+          echo "このトークンで操作できるアカウント数: $n"
+          if [ "$n" != "1" ] || [ "$ids" != "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::トークンが MY FINANCE のアカウントだけに限定されていません（またはアカウントIDが一致しません）。公開を中止しました。何も変更していません"
+            exit 1
+          fi
+          sub=$(api "/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain // empty')
+          if [ -z "$sub" ]; then
+            echo "::error::workers.dev のサブドメインが未登録です。Cloudflare の MY FINANCE アカウントで Workers & Pages を開き、サブドメインを登録してから再実行してください"
+            exit 1
+          fi
+          echo "公開先: https://keihi-ai-proxy.$sub.workers.dev"
+
       - name: Deploy
         working-directory: worker
         env:
