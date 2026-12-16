@@ -35,3 +35,7 @@ jobs:
         run: cd worker && npm test
       - name: アプリ（単体・E2E。Chromium と WebKit）
         run: npm test
+      - name: 同期（本物の Cloudflare の実行環境 workerd をこの中で動かす。外部には接続しない）
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: npm run test:workerd

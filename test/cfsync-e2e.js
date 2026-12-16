@@ -40,6 +40,7 @@ async function step(name, f) {
   const proxy = http.createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     S.requests++; S.log.push(req.method + ' ' + req.url);
+    if (S.failPath && req.method === 'PUT' && req.url.includes(S.failPath)) { res.writeHead(503, { 'access-control-allow-origin': req.headers.origin || '*', 'content-type': 'text/html' }); return res.end('<html>Error 1102 Worker exceeded resource limits</html>'); }
     if (S.down && req.method !== 'OPTIONS') { res.writeHead(500, { 'access-control-allow-origin': req.headers.origin || '*', 'content-type': 'application/json' }); return res.end('{"error":"down"}'); }
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
     const r = await handle(new Request('http://localhost' + req.url, { method: req.method, headers: req.headers, body: ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? undefined : body }), env);
@@ -262,6 +263,23 @@ async function step(name, f) {
     const st2 = await sync(a); await idle(a);
     assert.strictEqual(st2.lastError, null, st2.lastError);
     assert.ok(serverRows().some(r => r.id === 'lim1'));
+  });
+
+  await step('C13. 1つのファイルだけサーバーで失敗し続けても（例：大きな PDF で処理の上限）、ほかの画像と内容の同期は止まらず、そのファイルは後で送り直される', async () => {
+    S.failPath = encodeURIComponent('rc-poison');
+    await saveImg(a, 'rc-poison', 'pdf');
+    await saveImg(a, 'rc-after-poison', 'png');
+    await putTx(a, { id: 'after-poison', payee: 'あとの取引', amount: 5, jpy: 5 });
+    const st = await sync(a);
+    assert.ok(/一部の画像/.test(st.lastError || ''), '案内が出ない: ' + st.lastError);
+    assert.ok(serverRows().some(r => r.id === 'after-poison'), '内容の同期が止まった');
+    assert.ok(serverBlobs().some(x => x.path.endsWith('/rc-after-poison')), 'ほかの画像が送られていない');
+    assert.ok(!serverBlobs().some(x => x.path.endsWith('/rc-poison')));
+    assert.ok(await evalp(a, async () => !!(await DB.get('images', 'rc-poison'))), '端末の画像が残っていない');
+    S.failPath = null;
+    const st2 = await sync(a); await idle(a);
+    assert.strictEqual(st2.lastError, null, st2.lastError);
+    assert.ok(serverBlobs().some(x => x.path.endsWith('/rc-poison')), '後で送り直されない');
   });
 
   await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {
