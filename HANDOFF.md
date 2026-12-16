@@ -13,7 +13,7 @@
 |---|---|
 | 本番（ユーザーが iPhone で使用中） | `main` ブランチ ＝ **v2.14.2（2026-12-16 公開、PR #7・merge commit 7d9d2e6・BUILD_ID 659ea4ec6ddf。本人の暗号化バックアップ作成と公開の指示の後）**：ChatGPT 一括読み取りの修正だけ（途中で写真の方式に切り替わらない・「共有で送る」が基本で送り方と枚数を記憶・戻ったときの自動再開・次の回の先読み。CHANGELOG 67・K-37）。**`develop` の Cloudflare 同期・Claude API 導入準備の変更は含めていない**（`main` から作った `release/v2.14.2` に PR #6 のアプリの変更だけを載せた）。公開前に `npm test` の Chromium 分（22ファイル）と `npm run test:worker` 16件が合格（WebKit はこの環境で未実行）。公開は GitHub Actions の成功・デプロイ状態（success）・version.json（2.14.2 / 659ea4ec6ddf）で確認。IndexedDB・manifest は変更なし。v2.14.1 の自動更新で、再インストールなしに切り替わる。以前：v2.14.1（2026-12-09 公開、commit 5397794・BUILD_ID d613378d9f2d） |
 | 統合ブランチ（2026-12-10〜） | **`develop`**（`main` から作成。公開前の変更はここに集め、公開時に `main` へ反映。PROGRESS.md 3章）。以前の開発ブランチ `feature/update-management` は本番と同じ v2.14.1 のまま残す（新しい作業には使わない） |
-| 未公開の変更（`develop`） | Cloudflare 同期（K-36）・Claude API 導入準備・Supabase 準備。v2.14.2 の ChatGPT の修正は `develop` 宛ての PR #6 にもある（`develop` を `main` へ反映するときは同じ変更として扱う） |
+| 未公開の変更（`develop`） | Cloudflare 同期（K-36）・Claude API 導入準備・Supabase 準備。v2.14.2 の ChatGPT の修正は PR #6 で `develop` にも反映済み（2026-12-16。`develop` と `main` の差はこの未公開の変更だけ）。2026-12-16 夜：既存機能の総点検（回帰テスト全件合格・全画面の表示の点検 `npm run test:layout`・実機の状態からの更新を再現する gptrun G13） |
 | 開発の優先順位（2026-12-10〜） | ①引き継ぎ資料の整備 ②実機確認・カード明細の照合 ③実際の利用で発見した不具合の修正 ④Supabase 同期 ⑤Claude API ⑥精算書の書式調整 ⑦PRIVATE STUDIO・総合ダッシュボード連携（PROGRESS.md 2章・MASTER_BRIEF K-35） |
 | 公開の条件 | テスト全件合格 → **本人の暗号化バックアップの確認と明示的な「公開して」の指示** → `develop` から `main` へ反映（DEPLOYMENT_GUIDE.md）。並行作業の調整のために無断で `main` へ反映しない（2026-12-10） |
 | 実データ | ユーザーの端末（Safari の IndexedDB）にだけある。GitHub・開発環境には無い（コードと実データは分離） |
