@@ -103,9 +103,12 @@ iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サー
 
 ### 2a. 中継サーバー：iPhone だけで公開する（Mac が無いとき。2026-12-14〜）
 GitHub Actions（`.github/workflows/deploy-worker.yml`）が公開する。`deploy/worker` ブランチに push したときだけ動き、アプリ本体（`main`・GitHub Pages）には影響しない。
-1. **Cloudflare の個人アカウント**を作る（https://dash.cloudflare.com/sign-up 、無料。**カードは登録しない**＝Workers Free のまま）。メールの確認を済ませる
+1. **MY FINANCE 専用の Cloudflare アカウント**を用意する（無料。**カードは登録しない**＝Workers Free のまま）
+   - すでに別の用途（PRIVATE STUDIO など）で Cloudflare を使っている場合（2026-12-16 本人の状況）：**同じログインのまま、新しい Free アカウントを追加する**（ダッシュボード → Accounts →「Create Account」→ 名前「MY FINANCE」。ログインから7日以上・既存アカウントの Super Administrator であることが条件）。既存のアカウントの設定・リソースには触れない
+   - 理由：Workers Free の上限（1日10万リクエスト、Durable Objects の保存容量 合計5GB）は**アカウント単位で共有**される。同じアカウントに置くと、PRIVATE STUDIO の利用で MY FINANCE が止まる（逆も）可能性がある。別アカウントなら上限・データ・シークレット・APIトークンの権限が完全に分かれる
+   - Cloudflare を使っていない場合：https://dash.cloudflare.com/sign-up で個人のアカウントを作る
 2. 「Workers & Pages」を一度開き、workers.dev のサブドメイン（URL の一部になる名前）を決める
-3. **API トークン**：右上の人のアイコン → My Profile → API Tokens → Create Token → テンプレート「**Edit Cloudflare Workers**」→ Account Resources は自分のアカウント、Zone Resources は All zones → Continue → Create Token。表示されたトークンは一度しか見られないので、そのまま次の手順の入力欄に貼る（メモ・チャットに貼らない）
+3. **API トークン**：右上の人のアイコン → My Profile → API Tokens → Create Token → テンプレート「**Edit Cloudflare Workers**」→ Account Resources は「Include」で **MY FINANCE のアカウントだけ**（All accounts にしない。他の用途の Worker を変更できないようにする）、Zone Resources は All zones → Continue → Create Token。表示されたトークンは一度しか見られないので、そのまま次の手順の入力欄に貼る（メモ・チャットに貼らない）
 4. **アカウント ID**：「Workers & Pages」の画面右側（または アカウントのホーム）に表示される英数字
 5. **GitHub に登録**：Safari で github.com → keihi-app → Settings → Secrets and variables → Actions → New repository secret で、`CLOUDFLARE_API_TOKEN`（3 のトークン）と `CLOUDFLARE_ACCOUNT_ID`（4）を登録
 6. **公開**：本人の最終確認の後、Claude が `develop` の内容を `deploy/worker` ブランチに push → Actions の「Deploy relay server」でテスト → 公開。ログに `https://keihi-ai-proxy.<サブドメイン>.workers.dev` が出る
