@@ -91,6 +91,7 @@
 
 - `.github/workflows/deploy-worker.yml`：`deploy/worker` ブランチへの push でだけ、中継サーバー（`worker/`）のテスト → Cloudflare Workers への公開を行う（`main`・GitHub Pages とは別。アプリ本体は変わらない）。Cloudflare の認証はリポジトリのシークレット `CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`。Claude API のキー・登録コードは Cloudflare の画面で本人が Secret として登録（GitHub には置かない）
 - worker/README.md に「iPhone だけで公開する」手順（2a）を追加
+- 費用の運用を更新（2026-12-16）：Ultra プラン付帯の API クレジット（月$200）で支払い、追加の支払いは0円。Console の月の上限 $1 は維持
 
 ## 未公開（`develop`）— 2026-12-10 — Claude API 導入の準備（料金の再確認・上限時の動作・二重送信の防止）
 

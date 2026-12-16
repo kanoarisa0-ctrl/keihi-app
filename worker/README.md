@@ -51,8 +51,10 @@ iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サー
 | 200枚 | 約 $0.15（約23円） | 約 $0.24（約37円） | 24% 以下 |
 | （参考）月上限 $1 で読める枚数 | 約1,350枚 | 約850枚 | — |
 
-- **実際の支払いは「使った分」ではなく「最初に買うクレジットの額」で決まる**：前払いクレジットは**購入から1年で失効**し、返金されない（2026-12 のサポート記事）。月200枚でも1年で約 $3 なので、最低額（購入画面に表示される額。以前は $5）を1回買えば1年分に足りる見込み。**実質の費用は年に約 $5（約780円）**
-- Claude の上位プラン（Max 月$100・Ultra 月$200・Team）には毎月の API クレジットが含まれる（claude.ai → Settings → Billing で Console の組織と紐付け、加入7日後から。繰り越しなし）。契約中ならこのクレジットで足り、購入は不要。使い切っても**プランには請求されず API が止まるだけ**
+- **現在の運用（2026-12-16 本人設定）：Ultra プラン付帯の API クレジット（毎月 $200）で支払う。追加の支払いは 0 円**。Console の組織と紐付け済み（付帯クレジット残高 $200・購入クレジット $0・支払い方法は未登録）。月200枚でも約 $0.24 なので、付帯クレジットの 0.2% 以下
+- 付帯クレジットは毎月の請求周期で補充され、繰り越しなし。使い切っても**プランには請求されず API が止まるだけ**。支払い方法を登録していないので、自動チャージも購入も起こらない
+- **Console の月の上限 $1 は付帯クレジットの利用にも効く**（クレジットでの利用も月の利用額に数える）。月に読める枚数は約850〜1,350枚で、日常の利用には十分。上げる場合は本人の判断で Console の Spend limits を変える
+- Ultra プランを解約・変更すると付帯クレジットが無くなり、API が止まる（残高不足。アプリは1枚目で止めて未処理に残す）。その後も使う場合だけ、前払いクレジットを購入する（最低額。**購入から1年で失効**、年 約$5）。購入は本人の承認後
 - 未実測：上の値は公式の計算式とこのアプリの指示文の長さからの見積もり。実際の領収書で数枚試すと、アプリの設定画面に1枚ごとの実費が表示される（本人の承認後）
 - 料金: https://platform.claude.com/docs/en/about-claude/pricing ／ 画像トークン: https://platform.claude.com/docs/en/build-with-claude/vision ／ プランのクレジット: https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers ／ 支払い: https://support.claude.com/en/articles/8977456-how-do-i-pay-for-my-claude-api-usage
 
@@ -93,7 +95,7 @@ iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サー
 
 ### 1. Claude API（Anthropic Console）
 1. https://platform.claude.com で **個人のアカウント** を作成（会社のアカウントは使わない）
-2. 支払い（どちらか）：
+2. 支払い（どちらか。**2026-12-16 時点は上位プランの付帯クレジットを使用**）：
    - 上位プラン（Max・Ultra）を契約中：claude.ai → Settings → Billing →「API credits」で Console の組織を選んで紐付け（1回だけ・後から自分では変えられない）。Console の Billing の「Promotional credits」に表示されれば完了
    - それ以外：Console → Billing →「Buy credits」で最低額を購入（1年で失効。上の「費用」参照）。**「Set up auto-reload」は押さない**
 3. Console の Spend limits（`platform.claude.com/spending/spend-limits`）で **Monthly spend limit を $1** に設定（上の②）
