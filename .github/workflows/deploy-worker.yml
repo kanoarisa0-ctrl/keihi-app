@@ -48,7 +48,7 @@ jobs:
 
       # 公開の前に、トークンが MY FINANCE 専用のアカウントだけに限定されていること・workers.dev のサブドメインがあることを確かめる
       # （PRIVATE STUDIO など他のアカウントに触れられるトークンなら、何も変更せずに止める）
-      - name: Check Cloudflare account (読み取りのみ)
+      - name: Check Cloudflare account
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -65,10 +65,21 @@ jobs:
           fi
           sub=$(api "/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain // empty')
           if [ -z "$sub" ]; then
+            # MY FINANCE 専用アカウントにまだ無いときだけ、個人名を含まない名前で登録する（無料。後から Cloudflare の画面で変更できる）
+            for i in 1 2 3; do
+              cand="myfin-$(openssl rand -hex 4)"
+              r=$(curl -sS -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+                --data "{\"subdomain\":\"$cand\"}" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain")
+              if [ "$(echo "$r" | jq -r '.success')" = "true" ]; then sub="$cand"; echo "workers.dev のサブドメインを登録しました"; break; fi
+              echo "登録できませんでした: $(echo "$r" | jq -c '.errors')"
+            done
+          fi
+          if [ -z "$sub" ]; then
             echo "::error::workers.dev のサブドメインが未登録です。Cloudflare の MY FINANCE アカウントで Workers & Pages を開き、サブドメインを登録してから再実行してください"
             exit 1
           fi
-          echo "公開先: https://keihi-ai-proxy.$sub.workers.dev"
+          # リポジトリは公開なので、ログに公開先のURLを出さない（URLは Cloudflare の画面で確認する）
+          echo "workers.dev のサブドメイン: 登録済み"
 
       - name: Deploy
         working-directory: worker
@@ -76,4 +87,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx wrangler deploy
+        # ログは誰でも見られるため、公開先のURL（*.workers.dev）を伏せて表示する
+        run: |
+          set -o pipefail
+          npx wrangler deploy 2>&1 | sed -E 's/[A-Za-z0-9.-]+\.workers\.dev/(非表示).workers.dev/g'
