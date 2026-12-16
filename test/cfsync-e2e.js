@@ -282,6 +282,38 @@ async function step(name, f) {
     assert.ok(serverBlobs().some(x => x.path.endsWith('/rc-poison')), '後で送り直されない');
   });
 
+  await step('C14. 暗号化バックアップからの復元と同期：同期中の端末に古いバックアップを戻しても新しい内容を上書きせず、新しい端末にバックアップを戻してから同期しても重複しない', async () => {
+    const PW = 'cfsync-backup-pw-123';
+    await putTx(a, { id: 'bk1', payee: 'バックアップ時点', amount: 10, jpy: 10 });
+    await sync(a); await idle(a);
+    const parts = await evalp(a, async pw => {
+      const list = [];
+      await Backup.create(pw, { onPart: async ({ blob, name }) => { const u = new Uint8Array(await blob.arrayBuffer()); let bin = ''; for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); list.push({ name, b64: btoa(bin) }); } });
+      return list;
+    }, PW);
+    await evalp(a, () => Store.put('tx', Object.assign({}, Store.st.tx.get('bk1'), { payee: 'バックアップ後に編集' })));
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    const restoreIn = (page) => evalp(page, async ([files, pw]) => {
+      const toFile = f => { const bin = atob(f.b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new File([u], f.name); };
+      const r = await Backup.restore(files.map(toFile), pw); await r.apply(); return true;
+    }, [parts, PW]);
+    await restoreIn(b);
+    await sync(b); await idle(b); await sync(a); await idle(a);
+    assert.strictEqual(await evalp(b, () => Store.st.tx.get('bk1').payee), 'バックアップ後に編集', '古いバックアップで上書きされた');
+    assert.strictEqual(await evalp(a, () => Store.st.tx.get('bk1').payee), 'バックアップ後に編集');
+    // 新しい端末（Mac の買い替えなど）：先にバックアップを戻してから同期を始める
+    const C = await launch('newmac'); const c = C.page;
+    await restoreIn(c);
+    await connect(c, { first: true });
+    await sync(c); await idle(c);
+    const snap = p => evalp(p, () => [...Store.st.tx.values()].filter(t => !t.del).map(t => t.id + ':' + (t.payee || '')).sort());
+    assert.deepStrictEqual(await snap(c), await snap(a), '新しい端末のデータが一致しない');
+    assert.strictEqual(await evalp(c, () => Store.st.tx.get('bk1').payee), 'バックアップ後に編集');
+    const ids = serverRows().map(r => r.kind + ':' + r.id);
+    assert.strictEqual(ids.length, new Set(ids).size, 'サーバーに重複した行がある');
+    await C.ctx.close();
+  });
+
   await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {
     await sync(a); await idle(a); await sync(b); await idle(b); await sync(a); await idle(a);
     const snap = p => evalp(p, () => [...Store.st.tx.values()].map(t => t.id + ':' + (t.payee || '') + ':' + (t.amount || 0) + ':' + (t.del ? 'D' : '')).sort());
