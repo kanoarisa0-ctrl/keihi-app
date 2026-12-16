@@ -21,14 +21,14 @@ MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホ�
 
 ## 2. 公開の手順（毎回）
 
-1. 開発ブランチで変更 → `node --check js/*.js` → `npm test`（全ファイル合格）。`worker/` を変えたら `npm run test:worker`
+1. 作業用ブランチ（`develop` から作成）で変更 → `develop` 宛てのプルリクエスト → `develop` に集める（2026-12-10〜、PROGRESS.md 3章）。公開する内容は `develop` で `node --check js/*.js` → `npm test`（全ファイル合格）。`worker/` を変えたら `npm run test:worker`
 2. 版数を上げる（機能追加時）：`js/core.js` の `APP_VERSION`、`service-worker.js` の `APP_VERSION`、`package.json` の `version` を**同じ値**に（単体テストで検査）
 3. CHANGELOG.md・HANDOFF.md ほか関連資料を更新
-4. **ユーザーに暗号化バックアップの作成を依頼し、完了の連絡を受ける**（USER_GUIDE.md / BACKUP_GUIDE.md）
+4. **ユーザーに暗号化バックアップの作成を依頼し、完了の連絡と明示的な「公開して」の指示を受ける**（USER_GUIDE.md / BACKUP_GUIDE.md）。並行作業の都合で無断で `main` に反映しない
 5. `main` に反映（fast-forward またはマージコミット。**force push 禁止**）
    ```bash
    git checkout main && git pull
-   git merge --no-ff feature/xxxx      # またはプルリクエストでマージ
+   git merge --no-ff develop           # またはプルリクエストでマージ（2026-12-09 までは feature/update-management から）
    git push origin main
    ```
 6. GitHub の Actions タブで「Deploy to GitHub Pages」が成功したことを確認
@@ -77,7 +77,7 @@ GitHub Actions が使えない場合の一時対応：リポジトリの Setting
 | サービス | 用途 | 設定場所 | 手順 | 費用 |
 |---|---|---|---|---|
 | Supabase | iPhone と Mac の同期（画像・PDF含む） | アプリの設定画面（URL・公開キーを端末に保存） | `docs/supabase/SETUP.md` | 無料プラン |
-| Cloudflare Workers | Claude API の中継サーバー（APIキーはここだけに保存） | `worker/`（`wrangler secret`） | `worker/README.md` | 無料プラン |
+| Cloudflare Workers | Claude API の中継サーバー（APIキーはここだけに保存）。2026-12-14 から同期サーバー（Durable Object `SyncStore`）も同じ所に置く | `worker/`（`wrangler secret`） | `worker/README.md` | 無料プラン |
 | Anthropic（Claude API） | 領収書のAI読み取り | Cloudflare の暗号化シークレット | `worker/README.md` | 1枚 約0.1〜0.2円、月上限1ドル（上位プランのAPIクレジット利用可） |
 | OCR.space | 予備の読み取り（任意） | アプリの設定画面 | — | 無料枠 |
 | frankfurter.app | 為替レート（キー不要） | 不要 | — | 無料 |
