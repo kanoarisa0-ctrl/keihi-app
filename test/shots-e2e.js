@@ -6,6 +6,7 @@
         負担区分・遠征をまとめて設定し、1件を私的利用にして登録 → 新しい支出・画像の紐付け・別表記の店名・カード。二重登録なし
    SH4. カード明細の行を照合画面へ → カードは下4桁から選ばれ、ALIPAY*STARBUCKS が登録した支出と照合 → 円の請求額と実質の為替レート
    SH5. 同じ決済が写った別のスクショを後から取り込む → 登録済みの支出に画像だけ紐付け（新しい支出を作らない）。私的利用にした決済は次回も私的利用
+   SH5b. 返金は元の支出に返金額を記録（新しい支出を作らない）・割引はメモに・要確認の行を修正して登録・元の読み取り結果を画像に残す
    SH6. Claude API の方式: 1回1枚で送り、上限（課金の停止）の応答で止める（残りは画像のまま）
    SH7. 終える → 登録しなかった画像は消さずに未処理の領収書に戻る
    実行: node test/shots-e2e.js（SHOTS_BROWSER=webkit で WebKit。ポート SHOTS_E2E_PORT、既定 8902） */
@@ -60,7 +61,7 @@ const IMAGES = {
   await page.goto(BASE, { waitUntil: 'networkidle' }); await ready();
   // 合成の画像（内容の違う PNG）
   const files = {};
-  { const p2 = await ctx.newPage(); for (const name of Object.keys(IMAGES).concat(['r7-again.png', 'a1.png', 'a2.png', 'a3.png'])) { await p2.setContent('<body style="margin:0;background:#fff;font:28px sans-serif"><div style="padding:20px">' + name + ' ' + Math.random() + '</div></body>'); files[name] = { name, mimeType: 'image/png', buffer: await p2.screenshot({ clip: { x: 0, y: 0, width: 300, height: 200 } }) }; } await p2.close(); }
+  { const p2 = await ctx.newPage(); for (const name of Object.keys(IMAGES).concat(['r7-again.png', 'b1.png', 'a1.png', 'a2.png', 'a3.png'])) { await p2.setContent('<body style="margin:0;background:#fff;font:28px sans-serif"><div style="padding:20px">' + name + ' ' + Math.random() + '</div></body>'); files[name] = { name, mimeType: 'image/png', buffer: await p2.screenshot({ clip: { x: 0, y: 0, width: 300, height: 200 } }) }; } await p2.close(); }
   await page.evaluate(() => {
     Store.saveSettings({ cards: [{ id: 'cdA', name: 'テストカード', last4: '1234', at: nowIso() }], methods: ['現金', 'テストカード', 'Alipay'], currencies: ['JPY', 'CNY'] });
     Store.put('misc', { id: 'T1', _t: 'trip', name: '上海大会', kind: '大会', country: '中国', city: '上海', start: '2026-11-03', end: '2026-11-10', cur: 'CNY' });
@@ -184,6 +185,43 @@ const IMAGES = {
     await page.click('#shots-register'); await page.waitForTimeout(800);
     const r = await page.evaluate(() => ({ n: Store.txs().length, sb: Store.txs().find(t => t.src === 'shots' && /STARBUCKS/.test(t.payee)) }));
     assert.strictEqual(r.n, n0, '二重登録した'); assert.strictEqual(r.sb.receiptIds.length, 3); assert.strictEqual(r.sb.billed, 812, '照合済みの請求額を変えた');
+    await page.evaluate(() => Sheet.closeAll());
+  });
+
+  await step('SH5b 返金は元の支出へ・割引・要確認の行を修正して登録・元の読み取り結果を残す', async () => {
+    await page.evaluate(() => Shots.open()); await page.waitForSelector('#shots-add');
+    await pick('#shots-add', ['b1.png']);
+    await page.waitForSelector('#shots-gpt'); await page.click('#shots-gpt'); await page.waitForSelector('#shots-goto-answer');
+    const b = (await S()).batches.find(x => !x.imported);
+    await page.click('#shots-goto-answer'); await page.waitForSelector('#shots-paste');
+    await paste(answerFor(b, [{ doc_type: 'payment_history', service: 'alipay', card_last4: null, entries: [
+      E({ date: '2026-11-06', time: '10:00', payee: '海底捞', amount: 56.5, service: 'alipay', refund: true }),
+      E({ date_certain: false, time: '15:20', payee: '奶茶店', amount: 20, discount: 3, service: 'alipay' })] }]));
+    await page.waitForSelector('#shots-review'); await page.click('#shots-review'); await page.waitForSelector('#shots-rv');
+    const rows = await page.$$eval('.shot-row', els => els.map(e => ({ key: e.dataset.key, text: e.textContent, on: e.querySelector('.shot-check').checked, low: e.classList.contains('low') })));
+    const rf = rows.find(r => /海底捞/.test(r.text)), tea = rows.find(r => /奶茶店/.test(r.text));
+    assert.ok(rf && rf.low && !rf.on && /返金（元の支出に反映）/.test(rf.text) && /返金先/.test(rf.text), JSON.stringify(rf));
+    assert.ok(tea && tea.low && !tea.on && /利用日/.test(tea.text) && /割引/.test(tea.text), JSON.stringify(tea));
+    // 要確認の行を修正（利用日を確認）→ 選択される
+    await page.click('.shot-row[data-key="' + tea.key + '"] .shot-edit'); await page.waitForSelector('#shots-fix-date');
+    await page.fill('#shots-fix-date', '2026-11-07'); await page.click('#shots-fix-save');
+    await page.waitForFunction(k => { const r = document.querySelector('.shot-row[data-key="' + k + '"]'); return r && /修正済み/.test(r.textContent) && r.querySelector('.shot-check').checked; }, tea.key, { timeout: 5000 });
+    await page.click('.shot-row[data-key="' + rf.key + '"] .shot-check');
+    const hd0 = await page.evaluate(() => Store.txs().find(t => t.src === 'shots' && t.payee === '海底捞'));
+    const n0 = await page.evaluate(() => Store.txs().length);
+    // 修正した行だけを登録対象に（ほかの要確認は選ばない）
+    await page.click('#shots-register'); await page.waitForTimeout(800);
+    const r = await page.evaluate(id => ({ n: Store.txs().length, hd: Store.st.tx.get(id), tea: Store.txs().find(t => t.payee === '奶茶店'), rc: Store.rcs().find(x => x.name === 'b1.png') }), hd0.id);
+    assert.strictEqual(r.n, n0 + 1, '返金から支出を作った・二重登録した');
+    assert.strictEqual(r.hd.amount, 256.5, '元の金額を変えた'); assert.strictEqual(r.hd.refunds.length, 1);
+    assert.strictEqual(r.hd.refundJpy, Math.round(hd0.jpy * 56.5 / 256.5), '返金額（円）');
+    assert.deepStrictEqual([r.tea.date, r.tea.amount, r.tea.cur], ['2026-11-07', 20, 'CNY']); assert.ok(/割引 3 CNY/.test(r.tea.memo), r.tea.memo);
+    const e1 = r.rc.shotRes.entries[1];
+    assert.ok(e1.edited && e1.orig.date === '2026-11-05' && e1.date === '2026-11-07', '元の読み取り結果と修正を画像に残していない: ' + JSON.stringify(e1));
+    assert.ok(r.rc.txIds.includes(hd0.id) && r.rc.txIds.includes(r.tea.id), '画像を返金先・新しい支出に紐付けていない');
+    await page.evaluate(() => Sheet.closeAll());
+    await page.evaluate(id => Receipts.view(Store.st.rc.get(id)), r.rc.id); await page.waitForSelector('#rc-shot-res');
+    assert.ok(/修正前: 2026-11-05/.test(await page.textContent('#rc-shot-res')));
     await page.evaluate(() => Sheet.closeAll());
   });
 

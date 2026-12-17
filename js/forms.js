@@ -144,7 +144,16 @@ const Receipts = {
     else if ((rc.mime || '').includes('pdf')) body.appendChild(h('p', {}, h('a', { href: url, target: '_blank', rel: 'noopener', class: 'btn', text: 'PDFを開く' })));
     else body.appendChild(h('img', { src: url, alt: '領収書画像', class: 'viewer-img' }));
     if (rc.ocr && rc.ocr.text) body.appendChild(h('details', { class: 'ocr-text' }, h('summary', { text: '読み取ったテキスト' }), h('pre', { text: rc.ocr.text })));
+    if (rc.shotRes && Array.isArray(rc.shotRes.entries)) body.appendChild(Receipts.shotResView(rc.shotRes));
     Sheet.open({ title: rc.name || '領収書', body, wide: true });
+  },
+  /* まとめ取り込みの読み取り結果（画像の種類と決済ごとの内容。確認画面で直した決済は元の読み取り結果も表示） */
+  shotResView(r) {
+    const DL = typeof ShotCore !== 'undefined' ? ShotCore.DOC_LABEL : {};
+    const line = e => [e.date || '日付なし', e.time || '', e.payee || '（店名なし）', e.amount != null ? String(e.amount) + ' ' + (e.cur || '') : '', e.refund ? '返金' : '', e.card4 ? '****' + e.card4 : ''].filter(Boolean).join('  ');
+    const text = (DL[r.docType] || r.docType || '') + (r.via ? '（' + (r.via === 'claude' ? 'Claude' : r.via === 'chatgpt' ? 'ChatGPT' : r.via) + '）' : '') + '\n' +
+      (r.entries.length ? r.entries.map((e, i) => (i + 1) + '. ' + line(e) + (e.orig ? '\n   修正前: ' + line(Object.assign({}, e, e.orig)) : '')).join('\n') : '決済なし');
+    return h('details', { class: 'ocr-text', id: 'rc-shot-res' }, h('summary', { text: 'まとめ取り込みの読み取り結果' }), h('pre', { text }));
   },
   /* 一覧用のサムネイル。画面に近づいてから縮小画像を読み込む（大量の領収書でも一覧がすぐ表示されるように） */
   thumb(rc, cls) {

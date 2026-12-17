@@ -14,6 +14,8 @@ const Shots = (() => {
   const ensure = () => { let s = load(); if (!s) { s = { id: newId(), created: nowIso(), rcIds: [], res: {}, batches: [], done: [], stmtDone: [] }; save(s); } return s; };
   const unread = s => s.rcIds.filter(id => alive(id) && !s.res[id]);
   const waiting = s => s.batches.filter(b => !b.imported && !b.discarded);
+  /* 読み取り結果を画像（領収書のデータ）にも残す。まとめ取り込みを終えた後も、元の画像と一緒に読み取り結果・修正の記録を確認できる */
+  const keepRes = (id, im) => { const rc = Store.st.rc.get(id); if (!rc || !im) return; Store.put('rc', Object.assign({}, rc, { shotRes: { at: im.at || nowIso(), via: im.via || '', docType: im.docType, service: im.service || null, card4: im.card4 || null, entries: im.entries || [] } })); };
   const apiReady = () => typeof AI !== 'undefined' && AI.apiConfigured() && navigator.onLine !== false;
   let mainSheet = null;
 
@@ -53,7 +55,7 @@ const Shots = (() => {
           const p = AiPrompt.parseShots({ images: resp.shots ? resp.shots.images : [] }, Object.assign({ labels: ['R1'] }, c));
           if (!p.ok) { failed++; continue; }
           const cur = load(); if (!cur) return;
-          cur.res[ids[i]] = Object.assign(p.images[0], { via: 'claude', at: nowIso() }); save(cur); done++;
+          cur.res[ids[i]] = Object.assign(p.images[0], { via: 'claude', at: nowIso() }); save(cur); keepRes(ids[i], cur.res[ids[i]]); done++;
         } catch (e) {
           failed++; err = e.message;
           if (['budget_exceeded', 'daily_limit', 'login_required', 'locked', 'rate_limited', 'not_configured', 'upstream_auth', 'upstream_billing', 'upstream_rate_limit', 'forbidden_origin'].includes(e.code)) break; // 続けても失敗する
@@ -112,7 +114,7 @@ const Shots = (() => {
     for (const im of p.images) {
       if (im.imageBatch && /^M\d{6}-[0-9A-Z]{4}$/.test(im.imageBatch) && im.imageBatch !== b.id) { mis++; continue; } // 別の回の画像が添付された
       const id = b.rcIds[b.labels.indexOf(im.label)];
-      if (id && alive(id) && !s.res[id]) { s.res[id] = Object.assign(im, { via: 'chatgpt', at: nowIso() }); n++; }
+      if (id && alive(id) && !s.res[id]) { s.res[id] = Object.assign(im, { via: 'chatgpt', at: nowIso() }); keepRes(id, s.res[id]); n++; }
     }
     if (!n) return mis ? '添付された画像が別のバッチのものでした。帯に「' + b.id + '」と書かれた画像で読み取り直してください。' : '取り込める結果がありませんでした。';
     b.imported = nowIso(); save(s);
@@ -186,7 +188,7 @@ const Shots = (() => {
     const init = () => {
       const done = new Set(s.done || []);
       b.cands = b.cands.filter(c => !c.rids.every(r => done.has(r)));
-      b.cands.forEach(c => { if (!st.has(c.key)) st.set(c.key, { on: c.conf === 'high' && !c.prevPrivate, priv: c.prevPrivate, cat: c.cat || '', burden: 'self', tripId: c.tripId || null }); });
+      b.cands.forEach(c => { if (!st.has(c.key)) st.set(c.key, { on: c.conf === 'high' && !c.prevPrivate, priv: c.prevPrivate, cat: c.cat || '', burden: 'self', tripId: c.tripId || null, refundTo: c.refundTo || null }); });
     };
     init();
     const box = h('div', { class: 'stack', id: 'shots-rv' }), countEl = h('span');
@@ -197,6 +199,8 @@ const Shots = (() => {
       const x = st.get(c.key);
       const chips = [].concat(c.docTypes.map(d => pill(ShotCore.DOC_LABEL[d], '')), c.service ? [pill(ShotCore.SVC_LABEL[c.service] || c.service, '')] : [], c.card4 ? [pill('カード ****' + c.card4, '')] : [],
         c.rcIds.length > 1 ? [pill(c.rcIds.length + '枚を1件に', 'ok')] : [], c.existing ? [pill('登録済みの支出に紐付け', 'ok')] : [], x.priv ? [pill('私的利用（登録しない）', 'warn')] : [],
+        c.disc > 0 ? [pill('割引 ' + money(c.disc, c.cur || 'JPY') + ' 差し引き後', '')] : [], c.fee > 0 ? [pill('手数料 ' + money(c.fee, c.cur || 'JPY') + ' 込み', '')] : [],
+        c.edited ? [pill('修正済み', 'ok')] : [], c.refund && x.refundTo ? [pill('返金先: ' + refundLabel(x.refundTo), 'ok')] : [],
         c.reasons.map(r => pill('要確認: ' + r, 'warn')));
       return h('div', { class: 'shot-row' + (c.conf === 'low' ? ' low' : ''), 'data-key': c.key },
         h('input', { type: 'checkbox', class: 'shot-check', checked: x.on, 'aria-label': '選択', onchange: e => { x.on = e.target.checked; updateCount(); } }),
@@ -205,8 +209,36 @@ const Shots = (() => {
           h('div', { class: 'tx-sub', text: fmtDate(c.date) + (c.time ? ' ' + c.time : '') + (c.alts.length ? ' · ' + c.alts.slice(0, 3).join(' / ') : '') + (x.cat ? ' · ' + x.cat : '') + (x.burden !== 'self' ? ' · ' + BURDEN_LABEL[x.burden] : '') + (x.tripId ? ' · ' + tripName(x.tripId) : '') }),
           h('div', { class: 'cm-tags' }, chips),
           h('div', { class: 'btn-row' }, c.rcIds.map(id => { const rc = Store.st.rc.get(id); return rc ? h('button', { type: 'button', class: 'cm-rcbtn', 'aria-label': '画像を表示', onclick: () => Receipts.view(rc) }, Receipts.thumb(rc)) : null; }),
-            btn(x.priv ? '経費に戻す' : '私的利用', { cls: 'sm', onclick: () => { x.priv = !x.priv; if (x.priv) x.on = true; redraw(); } }))));
+            btn(x.priv ? '経費に戻す' : '私的利用', { cls: 'sm', onclick: () => { x.priv = !x.priv; if (x.priv) x.on = true; redraw(); } }),
+            btn('修正', { cls: 'sm shot-edit', onclick: () => editCand(c) }),
+            c.refund && c.refundCands.length ? btn('返金の元を選ぶ', { cls: 'sm shot-refund', onclick: () => pickSheet('返金の元の支出', c.refundCands.map(id => [id, refundLabel(id)]), x.refundTo || '', v => { x.refundTo = v || null; if (v) x.on = true; redraw(); }) }) : null)));
     };
+    function refundLabel(id) { const t = Store.st.tx.get(id); return t ? fmtDate(t.date) + ' ' + (t.payee || '') + ' ' + money(t.amount, t.cur || 'JPY') : id; }
+    /* 読み取り結果の修正（利用日・時刻・店名・金額・通貨・返金）。元の値は読み取り結果の orig に残り、画像の shotRes にも反映する */
+    function editCand(c) {
+      const curs = [...new Set(['JPY', 'CNY', 'USD', 'EUR', 'HKD', 'TWD'].concat(Store.st.settings.currencies || []).concat(c.cur ? [c.cur] : []))];
+      const di = inp('shots-fix-date', 'date', c.date || ''), ti = inp('shots-fix-time', 'time', c.time || ''), pi = inp('shots-fix-payee', 'text', c.payee || ''), ai = inp('shots-fix-amount', 'number', c.amount != null ? c.amount : '', { inputmode: 'decimal', step: 'any', min: 0 });
+      let cur = c.cur || '', refund = !!c.refund;
+      const cg = pickGrid('shots-fix-cur', curs.map(x => [x, x]), cur, { onChange: v => { cur = v; } });
+      const rg = pickGrid('shots-fix-refund', [['n', '支払い'], ['y', '返金・取消']], refund ? 'y' : 'n', { onChange: v => { refund = v === 'y'; } });
+      const body = h('div', { class: 'stack' }, field('利用日', di), field('時刻', ti), field('店名', pi), field('金額（現地通貨）', ai), field('通貨', cg), field('種類', rg),
+        h('p', { class: 'note', text: '同じ決済としてまとめた ' + c.rids.length + '件の読み取り結果をまとめて直します。元の読み取り結果は残ります。' }));
+      const sv = btn('保存', { cls: 'primary', id: 'shots-fix-save' });
+      const sh2 = Sheet.open({ title: '読み取り結果を修正', body, footer: h('div', { class: 'btn-row' }, sv) });
+      sv.onclick = () => {
+        const amt = num(ai.value);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(di.value) || !(amt > 0) || !/^[A-Z]{3}$/.test(cur)) { toast('利用日・金額・通貨を入れてください', 'err'); return; }
+        const cs = load(); if (!cs) { sh2.close(); return; }
+        const at = nowIso();
+        const ids = ShotCore.applyFix(cs.res, c.rids, { date: di.value, time: /^\d{2}:\d{2}/.test(ti.value) ? ti.value.slice(0, 5) : null, payee: pi.value.trim().slice(0, 60), amount: Math.round(amt * 100) / 100, cur, refund }, at);
+        save(cs); ids.forEach(id => keepRes(id, cs.res[id]));
+        Object.assign(s, { res: cs.res });
+        const old = st.get(c.key); b = buildNow(cs); init();
+        const nc = b.cands.find(y => c.rids.every(r => y.rids.includes(r)));
+        if (nc && old) { const nx = st.get(nc.key); Object.assign(nx, { on: true, priv: old.priv, cat: old.cat || nx.cat, burden: old.burden, tripId: old.tripId }); if (!nx.refundTo) nx.refundTo = nc.refundTo || null; }
+        sh2.close(); redraw(); toast('読み取り結果を修正しました', 'ok');
+      };
+    }
     function updateCount() { const ps = picked(); countEl.textContent = '選んだ ' + ps.length + '件を登録' + (ps.some(c => st.get(c.key).priv) ? '（私的利用は除外）' : ''); }
     function redraw() {
       clear(box);
@@ -239,13 +271,27 @@ const Shots = (() => {
       const ps = picked(); if (!ps.length) { toast('登録する行を選んでください', 'err'); return; }
       const regBtn = footer.querySelector('#shots-register'); regBtn.disabled = true;
       const rel = typeof holdUpdate === 'function' ? holdUpdate() : () => {};
-      let n = 0, nLink = 0, nPriv = 0, nMiss = 0;
+      let n = 0, nLink = 0, nPriv = 0, nMiss = 0, nRf = 0, nRfMiss = 0;
       try {
         const cur = load() || s, doneSet = new Set(cur.done || []), privFps = Object.assign({}, Store.st.settings.shotPrivate || {});
         for (const c of ps) {
           const x = st.get(c.key);
           if (x.priv) { privFps[ShotCore.fpOf(c)] = today(); c.rids.forEach(r => doneSet.add(r)); nPriv++; continue; }
           if (!(c.amount > 0) || !c.date) continue;
+          if (c.refund) { // 返金・取消: 新しい支出は作らず、元の支出に返金額を記録する（元の金額は変えない。申請済みなら反映待ちにする）
+            const t = x.refundTo && Store.st.tx.get(x.refundTo);
+            if (!t || t.del) { nRfMiss++; continue; }
+            const jpy = ShotCore.refundJpy(c, t);
+            const line = { date: c.date, payee: c.payee || '', amount: -jpy, foreign: c.cur && c.cur !== 'JPY' ? c.amount : undefined, cur: c.cur && c.cur !== 'JPY' ? c.cur : undefined };
+            const dup = (t.refunds || []).concat(t.cardRefundPending ? [t.cardRefundPending] : []).some(r => r.imp === cur.id && r.line && r.line.date === line.date && r.line.amount === line.amount);
+            if (!dup && jpy > 0) {
+              const rf = { date: c.date, jpy, at: nowIso(), imp: cur.id, line };
+              if (Fin.locked(t)) Store.put('tx', Object.assign({}, t, { cardRefundPending: rf }));
+              else { const refunds = (t.refunds || []).concat([rf]); Store.put('tx', Object.assign({}, t, { refunds, refundJpy: refunds.reduce((m, r) => m + r.jpy, 0) })); }
+            }
+            for (const id of c.rcIds) { const rc = Store.st.rc.get(id); if (!rc) continue; Store.put('rc', Object.assign({}, rc, { txId: rc.txId || t.id, txIds: [...new Set((rc.txIds || []).concat(t.id))], status: 'review' })); }
+            c.rids.forEach(r => doneSet.add(r)); nRf++; continue;
+          }
           const o = Object.assign(txDefaults('exp'), ShotCore.txOf(c, { cat: x.cat, burden: x.burden, tripId: x.tripId, method: methodFor(c), importId: cur.id }), { id: uid('t') });
           if (o.cur !== 'JPY') {
             const fx = await FX.getRate(o.date, o.cur).catch(() => null);
@@ -274,7 +320,7 @@ const Shots = (() => {
           if (r.docType === 'other' || r.docType === 'card_statement' || (rids.length && rids.every(x => doneSet.has(x)))) Store.put('rc', Object.assign({}, rc, { keep: nowIso() }));
         }
       } finally { rel(); regBtn.disabled = false; }
-      toast(n + '件を登録しました' + (nLink ? '・' + nLink + '件は登録済みの支出に画像を紐付けました（二重登録なし）' : '') + (nPriv ? '・私的利用 ' + nPriv + '件は除外' : '') + (nMiss ? '（' + nMiss + '件は為替レート未確定）' : ''), nMiss ? 'warn' : 'ok');
+      toast(n + '件を登録しました' + (nLink ? '・' + nLink + '件は登録済みの支出に画像を紐付けました（二重登録なし）' : '') + (nPriv ? '・私的利用 ' + nPriv + '件は除外' : '') + (nRf ? '・返金 ' + nRf + '件を元の支出に反映' : '') + (nRfMiss ? '・返金 ' + nRfMiss + '件は元の支出を選んでいないため登録していません' : '') + (nMiss ? '（' + nMiss + '件は為替レート未確定）' : ''), nMiss || nRfMiss ? 'warn' : 'ok');
       b = buildNow(load() || s); init(); redraw();
       if (!b.cands.length && !b.stmt.groups.filter(g => !(s.stmtDone || []).includes(stmtKey(g))).length) { sh.close(); toast('すべて処理しました。「終える」で完了します', 'ok'); open(); }
     }

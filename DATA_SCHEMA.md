@@ -111,7 +111,7 @@
 | `method` | string | 支払方法 | 設定 `methods` の値。空文字可（推測で入れない）。カード判定は `/カード|クレジット/` または `card` があること（v2.8.0） |
 | `card` | string / 無し | 利用したカード（v2.8.0） | `settings.cards[].id`。カード番号は持たない |
 | `fee` | number / 無し | 海外事務手数料（円、v2.8.0） | カード明細に別の列で書かれていた分。`billed` はこれを含む |
-| `refunds` / `refundJpy` | array / number（無し可） | 返金・取消（v2.8.0） | `refunds:[{date, jpy, at, imp, line}]`、`refundJpy` はその合計。`Calc.eff` から差し引く（元の `amount`・`billed` は変えない） |
+| `refunds` / `refundJpy` | array / number（無し可） | 返金・取消（v2.8.0） | `refunds:[{date, jpy, at, imp, line}]`（2026-12-17〜 まとめ取り込みの返金も同じ形。`imp` はまとめ取り込みの ID `M…`）、`refundJpy` はその合計。`Calc.eff` から差し引く（元の `amount`・`billed` は変えない） |
 | `cardRefundPending` | object / 無し | 申請済みの支出への返金（未反映、v2.8.0） | 返金と同じ形。本人が「返金を反映」で `refunds` へ移す |
 | `payeeAlt` | string[] / 無し | 店名の別の言語・表記（2026-12-17、まとめ取り込み） | AI が読み取った別名（例: 星巴克 → Starbucks）。最大6件。カード明細の照合で店名と同じく比べる（`Fin.payeeSimT`）。旧版は無視する |
 | `src` の `'shots'` | — | まとめ取り込みで登録した支出（2026-12-17） | `importId` はまとめ取り込みの ID（`M…`）。`time` に決済の時刻 |
@@ -166,7 +166,8 @@
 | `aiErr` | string / null | AI読み取りの失敗理由（最大200字） | |
 | `keep` | string（日時）/ 無し | 「保管のみ」にした日時（v2.10.0〜）| 経費にしない画像。取引が無いときだけ有効で、表示状態は `'keep'`（保管のみ）。未処理の件数・AI読み取りの対象から外す。外すと項目ごと消える。旧版は無視する（未処理として表示されるだけ） |
 | `shot` | object / 無し | まとめ取り込みで保存した画像（2026-12-17） | `{sess:'M…', at}`。取り込み中は未処理の件数・領収書の AI 読み取りの対象から外す。「終える」で未登録の画像からは消える（通常の未処理に戻る） |
-| `txIds` | string[] / 無し | 1枚の画像に写った複数の決済の支出（2026-12-17） | `txId` は最初の支出。各支出の `receiptIds` にこの画像が入る。旧版は `txId` だけを使う |
+| `txIds` | string[] / 無し | 1枚の画像に写った複数の決済の支出（2026-12-17） | `txId` は最初の支出。各支出の `receiptIds` にこの画像が入る。旧版は `txId` だけを使う。返金を記録した元の支出も入る |
+| `shotRes` | object / 無し | まとめ取り込みの読み取り結果（2026-12-17） | `{at, via:'claude'|'chatgpt', docType, service, card4, entries:[AiPrompt.parseShots の決済（date, time, payee, alts, amount, cur, jpy, fee, feeLocal, disc, card4, method, service, orderNo, refund, cat, desc）＋確認画面で直した場合 edited（日時）・orig（直す前の date, time, payee, amount, cur, refund, dateConfident）]}`。「終える」後も残る（画像の表示で確認）。無ければ表示しないだけで、旧版のデータに影響しない |
 | `cloud` | object | 同期先の画像の場所 | `{ path:'<SupabaseユーザーID>/<encodeURIComponent(rcId)>', size, at }`。大きすぎて送れない場合 `{ path:null, skipped:'too_large', size, at }`（§9） |
 | `created` / `updated` / `del` / `_sync` | | 取引と同じ | |
 

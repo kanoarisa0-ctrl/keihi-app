@@ -1086,4 +1086,41 @@ t('まとめ取り込み: 登録済みの支出と同じ決済を見つける（
   const ap = Fin.buildApply(r, new Map([[0, 'h1']]), id => (id === 'h1' ? t1 : null), { at: 'now', impId: 'm1', newId: () => 'n' });
   assert.strictEqual(ap.updates[0].after.billed, 5480); assert.strictEqual(ap.updates[0].after.rate, 21.3645, 'カード明細の円の請求額から実質の為替レートを逆算');
 });
+t('まとめ取り込み: 手数料・割引・返金（元の支出に反映）・読み取り結果の修正（元の値を残す）・候補のキーが並び順で変わらない', () => {
+  const SC = require('../js/shotcore.js');
+  const E = (o) => Object.assign({ date: '2026-11-05', date_certain: true, time: null, payee: null, payee_alt: [], amount: null, currency: null, amount_jpy: null, fee_jpy: null, fee: null, discount: null, card_last4: null, payment_method: 'unknown', service: null, order_no: null, refund: false, category: null, description: null }, o);
+  const p = AiPrompt.parseShots({ images: [{ label: 'R1', doc_type: 'e_receipt', entries: [E({ payee: '滴滴出行', amount: 45.6, currency: 'CNY', fee: 1.2, discount: -5 }), E({ payee: 'X', amount: 3, currency: 'CNY', fee: 0, discount: 'abc' })] }] }, { labels: ['R1'] });
+  const en = p.images[0].entries;
+  assert.deepStrictEqual([en[0].feeLocal, en[0].disc, en[1].feeLocal, en[1].disc], [1.2, 5, null, null], '手数料・割引（正の数）。不正な値は null');
+  assert.ok(AiPrompt.SHOTS_SCHEMA.properties.images.items.properties.entries.items.required.includes('discount'), 'API の出力形式にも割引');
+  assert.ok(/割引・クーポン・ポイント利用の後の金額/.test(AiPrompt.shotRules({})));
+  const b0 = SC.build([{ rcId: 'r', image: p.images[0] }], { txs: [] });
+  const dd = b0.cands.find(c => c.payee === '滴滴出行');
+  assert.deepStrictEqual([dd.amount, dd.fee, dd.disc], [45.6, 1.2, 5]);
+  assert.ok(/割引 5 CNY/.test(SC.txOf(dd).memo) && /手数料 1.2 CNY を含む/.test(SC.txOf(dd).memo), '割引・手数料をメモに残す');
+  assert.strictEqual(dd.key, 'r#0', '候補のキーは決済の記録（画像と行）から決まる');
+  // 返金: 元の支出の候補・円の返金額（外貨は元の円を割合で按分。カードの確定請求額を優先）
+  const tx = o => Object.assign({ kind: 'exp', date: '2026-11-03', cur: 'CNY', amount: 200, rate: 21, jpy: 4200, payee: '海底捞', payeeAlt: ['Haidilao'] }, o);
+  const rc = { date: '2026-11-05', dateConfident: true, payee: 'Haidilao', alts: [], amount: 50, cur: 'CNY', refund: true };
+  const txs = [tx({ id: 'o1', billed: 4300 }), tx({ id: 'o2', payee: 'KFC', payeeAlt: [] }), tx({ id: 'o3', date: '2026-11-07' }), tx({ id: 'o4', cur: 'JPY', amount: 50, jpy: 50 })];
+  const rt = SC.refundTargets(rc, txs);
+  assert.deepStrictEqual(rt.map(x => x.id), ['o1', 'o3'], '店名・通貨・日付（3日前まで）で候補');
+  assert.strictEqual(SC.refundJpy(rc, txs[0]), 1075, '確定請求額 4300円 × 50/200');
+  assert.strictEqual(SC.refundTargets(Object.assign({}, rc, { amount: 250 }), txs).length, 0, '支払額を超える返金は候補にしない');
+  assert.strictEqual(SC.refundTargets(rc, [tx({ id: 'o5', billed: 4300, refundJpy: 4000 })]).length, 0, '返金済みの残りを超える返金は候補にしない');
+  const br = SC.build([{ rcId: 'q', image: { docType: 'payment_history', entries: [Object.assign({ time: null, jpy: null, fee: null, card4: null, service: null, orderNo: null }, rc)] } }], { txs: [txs[0]] });
+  const c = br.cands[0];
+  assert.ok(c.refund && c.refundTo === 'o1' && c.conf === 'low' && !c.existing, '返金は新しい支出にせず、元の支出を候補にして要確認');
+  assert.ok(c.reasons.includes('返金（元の支出に反映）'));
+  // 読み取り結果の修正
+  const res = { r: JSON.parse(JSON.stringify(p.images[0])) };
+  const touched = SC.applyFix(res, ['r#0'], { date: '2026-11-06', payee: 'DiDi', amount: 46, cur: 'CNY' }, 'T1');
+  const e0 = res.r.entries[0];
+  assert.deepStrictEqual(touched, ['r']);
+  assert.deepStrictEqual([e0.date, e0.payee, e0.amount, e0.dateConfident, e0.edited], ['2026-11-06', 'DiDi', 46, true, 'T1']);
+  assert.deepStrictEqual([e0.orig.date, e0.orig.payee, e0.orig.amount], ['2026-11-05', '滴滴出行', 45.6], '元の読み取り結果を残す');
+  SC.applyFix(res, ['r#0'], { amount: 47 }, 'T2');
+  assert.strictEqual(e0.orig.amount, 45.6, '2回目の修正でも最初の値を残す');
+  assert.ok(SC.build([{ rcId: 'r', image: res.r }], { txs: [] }).cands.find(x => x.payee === 'DiDi').edited);
+});
 console.log('\n' + n + ' unit tests passed');

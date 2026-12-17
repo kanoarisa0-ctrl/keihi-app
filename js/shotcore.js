@@ -95,6 +95,29 @@ const ShotCore = (() => {
     }).filter(Boolean).sort((a, b) => b.score - a.score);
   }
 
+  /* 返金・取消の元になった支出の候補（同じ通貨・店名が近いか取引番号が同じ・返金額が支払額以下・利用日の3日前〜180日後）。
+     元の支出には返金額（円）を記録するだけで、元の金額・外貨の金額は変えない（カード明細の返金と同じ refunds） */
+  function refundTargets(c, txs) {
+    const nm = names(c), cur = c.cur || 'JPY';
+    return (txs || []).filter(t => t && !t.del && t.kind === 'exp' && (t.cur || 'JPY') === cur).map(t => {
+      const d = dayNum(c.date) - dayNum(t.date); if (!(d >= -3 && d <= 180)) return null;
+      if (!(c.amount <= (t.amount || 0) + (cur === 'JPY' ? 1 : 0.01))) return null;
+      const jpy = refundJpy(c, t); if (!(jpy > 0) || jpy > C().eff(t) + 1) return null; // 返金済みの分を超える返金は候補にしない
+      const ord = !!(c.orderNo && String(t.memo || '').includes(c.orderNo));
+      const ps = Math.max(0, ...nm.map(n => F().payeeSimT(n, t)));
+      if (!(ps >= 0.5 || ord)) return null;
+      const full = Math.abs((t.amount || 0) - c.amount) < (cur === 'JPY' ? 1 : 0.01);
+      return { id: t.id, score: Math.round(ps * 50) + (ord ? 40 : 0) + (full ? 20 : 0) - (d < 0 ? 10 : Math.min(20, d / 9)), jpy, full }; // 返金より後の日付の支出は下げる
+    }).filter(Boolean).sort((a, b) => b.score - a.score);
+  }
+  /* 返金額（円）: 円ならそのまま。外貨は元の支出の円（カードの確定請求額があればそれ）を金額の割合で按分（全額の返金なら元の円の全額） */
+  function refundJpy(c, t) {
+    if ((c.cur || 'JPY') === 'JPY') return Math.round(c.amount);
+    const base = t.billed > 0 ? t.billed : t.jpy;
+    if (!(base > 0) || !(t.amount > 0)) return 0;
+    return Math.round(base * Math.min(1, c.amount / t.amount));
+  }
+
   const fpOf = c => [c.date, c.cur || '', c.amount, F().normP(c.payee || '')].join('|');
   /* opt: { txs, tripFor(date)→遠征ID, cardBy4(下4桁)→登録カード, privateFps: 以前に私的利用として除外した決済の印 } */
   function candidates(groups, opt) {
@@ -108,16 +131,21 @@ const ShotCore = (() => {
       const payee = pick('payee');
       const alts = []; rs.forEach(r => names(r).forEach(n => { if (n !== payee && !alts.includes(n)) alts.push(n); }));
       const c = {
-        key: 'c' + gi, rids: rs.map(r => r.rid), rcIds: [...new Set(rs.map(r => r.rcId))], docTypes: [...new Set(rs.map(r => r.docType))],
+        key: rs.map(r => r.rid).sort().join(','), rids: rs.map(r => r.rid), rcIds: [...new Set(rs.map(r => r.rcId))], docTypes: [...new Set(rs.map(r => r.docType))],
         date: conf.date, dateConfident: rs.some(r => r.dateConfident), time: (rs.find(r => r.fam === 'history' && r.time) || rs.find(r => r.time) || {}).time || null, // 決済履歴の時刻（決済の正確な時刻）を優先
         payee, alts: alts.slice(0, 6), amount: rs[0].amount, cur: pick('cur'), card4: pick('card4'), service: pick('service'), orderNo: pick('orderNo'),
-        refund: !!rs[0].refund, cat: pick('cat'), desc: pick('desc'), dupShots: rs.length - new Set(rs.map(r => r.docType)).size, maybeSame: !!g.maybe,
+        refund: !!rs[0].refund, fee: pick('feeLocal'), disc: pick('disc'), edited: rs.some(r => r.edited), cat: pick('cat'), desc: pick('desc'), dupShots: rs.length - new Set(rs.map(r => r.docType)).size, maybeSame: !!g.maybe,
       };
       c.method = rs.some(r => r.method === 'card' || r.card4 || r.fam === 'stmt') ? 'card' : rs.some(r => r.method === 'emoney' || r.service) ? 'emoney' : rs.some(r => r.method === 'cash') ? 'cash' : null;
       const card = c.card4 && opt.cardBy4 ? opt.cardBy4(c.card4) : null;
       if (card) c.cardId = card.id;
       c.tripId = opt.tripFor ? opt.tripFor(c.date) : null;
-      const ex = findExisting(c, txs);
+      if (c.refund) {
+        const rt = refundTargets(c, txs);
+        if (rt.length && (rt.length === 1 || rt[0].score - rt[1].score >= 15)) c.refundTo = rt[0].id;
+        c.refundCands = rt.slice(0, 4).map(x => x.id);
+      }
+      const ex = c.refund ? [] : findExisting(c, txs);
       if (ex.length && (ex.length === 1 || ex[0].score - ex[1].score >= 15)) c.existing = ex[0].id;
       else if (ex.length) c.existingAmb = ex.map(x => x.id).slice(0, 3);
       c.prevPrivate = !!pf[fpOf(c)];
@@ -127,7 +155,7 @@ const ShotCore = (() => {
       if (!c.dateConfident) why.push('利用日');
       if (c.maybeSame) why.push('別の画像と同じ決済の可能性');
       if (c.existingAmb) why.push('登録済みの支出と重なる可能性');
-      if (c.refund) why.push('返金・取消');
+      if (c.refund) why.push(c.refundTo ? '返金（元の支出に反映）' : c.refundCands.length ? '返金の元の支出を選ぶ' : '返金の元の支出が見つからない');
       c.reasons = why; c.conf = why.length ? 'low' : 'high';
       return c;
     }).sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
@@ -173,11 +201,27 @@ const ShotCore = (() => {
       kind: 'exp', date: c.date, time: c.time || undefined, payee: c.payee || '', payeeAlt: c.alts && c.alts.length ? c.alts.slice(0, 6) : undefined, desc: c.desc || '',
       amount: c.amount, cur: c.cur || 'JPY', cat: o.cat != null ? o.cat : (c.cat || ''), method: o.method || '', card: c.cardId || undefined,
       burden: o.burden || 'self', tax: 'review', taxRatio: 100, tripId: o.tripId !== undefined ? o.tripId : (c.tripId || null), projId: o.projId || null,
-      memo: [c.service ? (SVC_LABEL[c.service] || c.service) + 'の決済' : '', c.orderNo ? '取引番号 ' + c.orderNo : ''].filter(Boolean).join(' / '),
+      memo: [c.service ? (SVC_LABEL[c.service] || c.service) + 'の決済' : '', c.orderNo ? '取引番号 ' + c.orderNo : '',
+        c.disc > 0 ? '割引 ' + c.disc + (c.cur ? ' ' + c.cur : '') + '（差し引き後の金額で登録）' : '', c.fee > 0 ? '手数料 ' + c.fee + (c.cur ? ' ' + c.cur : '') + ' を含む' : ''].filter(Boolean).join(' / '),
       receiptIds: c.rcIds.slice(), billed: null, selfJpy: null, settle: null, src: 'shots', importId: o.importId || null,
     };
   }
 
-  return { DOC_LABEL, SVC_LABEL, FAM, records, sameEntry, group, findExisting, candidates, statementGroups, build, txOf, fpOf, nameSim };
+  /* 確認画面での修正を読み取り結果に反映する（元の値は orig に1回だけ残す）。res: { rcId: 1画像の結果 }、rids: ['rcId#番号']、fix: { date, time, payee, amount, cur, refund } */
+  const FIX_KEYS = ['date', 'time', 'payee', 'amount', 'cur', 'refund'];
+  function applyFix(res, rids, fix, at) {
+    const touched = new Set();
+    for (const rid of rids) {
+      const k = rid.lastIndexOf('#'), id = rid.slice(0, k), i = +rid.slice(k + 1), im = res[id];
+      const e = im && im.entries && im.entries[i]; if (!e) continue;
+      if (!e.orig) e.orig = FIX_KEYS.reduce((o, x) => { o[x] = e[x] === undefined ? null : e[x]; return o; }, { dateConfident: !!e.dateConfident });
+      FIX_KEYS.forEach(x => { if (fix[x] !== undefined) e[x] = fix[x]; });
+      if (fix.date) e.dateConfident = true; // 本人が確認した利用日
+      e.edited = at; touched.add(id);
+    }
+    return [...touched];
+  }
+
+  return { DOC_LABEL, SVC_LABEL, FAM, records, sameEntry, group, findExisting, candidates, statementGroups, build, txOf, fpOf, nameSim, refundTargets, refundJpy, applyFix };
 })();
 if (typeof module !== 'undefined') module.exports = ShotCore;
