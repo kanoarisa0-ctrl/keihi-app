@@ -48,7 +48,7 @@ const AI = (() => {
   }
   /* AIでまだ読み取っていない（かつ取引に登録されていない）領収書 */
   function pending() {
-    return Store.rcs().filter(rc => !rc.txId && !(rc.ai && rc.ai.at) && ['new', 'review'].includes(Receipts.status(rc)))
+    return Store.rcs().filter(rc => !rc.txId && !rc.shot && !(rc.ai && rc.ai.at) && ['new', 'review'].includes(Receipts.status(rc)))
       .sort((a, b) => String(a.created || a.id).localeCompare(String(b.created || b.id)));
   }
   /* 手入力で登録済みの取引に付いている、AIでまだ読み取っていない領収書のうち、支払先などが空いているもの（後からAIで補完できる） */
@@ -144,7 +144,7 @@ const AI = (() => {
     let res;
     // 海外のローミング回線などで応答が返らない場合でも、読み取り待ちが続かないよう時間で打ち切る（画像は端末に残る）
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ctl ? setTimeout(() => ctl.abort(), path === '/v1/extract' ? 75000 : 20000) : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), path.startsWith('/v1/extract') ? 75000 : 20000) : null;
     try {
       res = await fetch(url, { signal: ctl ? ctl.signal : undefined, method: body ? 'POST' : 'GET', headers: Object.assign(c.session && c.session.token ? { authorization: 'Bearer ' + c.session.token } : {}, body ? { 'content-type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
     } catch (e) { clearTimeout(timer); throw new Error(e && e.name === 'AbortError' ? '中継サーバーからの応答がありませんでした（時間切れ）。通信状態の良い場所でもう一度お試しください' : '中継サーバーに接続できませんでした（通信状態・URLを確認してください）'); }
@@ -929,6 +929,7 @@ const AI = (() => {
     const run = (text, showErr) => {
       const r = importChatgpt(text);
       if (r.kind === 'statement') { s.close(); routeStatement(text); return; }
+      if (r.kind === 'shots') { s.close(); if (typeof Shots !== 'undefined') { const e = Shots.importAnswer(text); if (e) toast(e, 'err'); } return; }
       if (!r.ok) { showErr(r.error); return; }
       s.close();
       // 入力画面から送った領収書は、その画面に直接入力する（確認画面へ移動しない）
@@ -953,6 +954,7 @@ const AI = (() => {
   function importChatgpt(text) {
     // 領収書かカード利用明細かを先に判定する（明細の lines を領収書と誤認しない）
     const kind = AiPrompt.classifyAnswer(text);
+    if (kind.type === 'shots') return { ok: false, kind: 'shots', batch: kind.batch, error: 'これはスクリーンショットのまとめ取り込みの回答です（バッチ ' + (kind.batch || '番号なし') + '）。' };
     if (kind.type === 'statement') return { ok: false, kind: 'statement', batch: kind.batch, error: 'これはカード利用明細の回答です（バッチ ' + (kind.batch || '番号なし') + '）。カード請求額の画面で取り込みます。' };
     const pre = AiPrompt.extractJson(text);
     const list = batches();
@@ -1305,5 +1307,5 @@ const AI = (() => {
     return section('領収書の読み取り方法（AI）', null, box);
   }
 
-  return { spentNote, readStatement, resumeRun, isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
+  return { call, ctx, imageFor, labeledFile, blobToB64, ensureGptConsent, spentNote, readStatement, resumeRun, isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
 })();

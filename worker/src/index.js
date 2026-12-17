@@ -207,6 +207,53 @@ async function handleStatement(request, env, cfg, deps) {
   return json(Object.assign({ statement: { kind: 'card_statement', card_last4: parsed.card_last4 || null, lines: parsed.lines } }, meta));
 }
 
+/* スクリーンショット・領収書の混在の一括取り込み（2026-12-17〜）。画像の種類の判別と、1枚に写った複数の決済の読み取り。
+   無料プランの CPU 時間の制限のため、アプリは1回1枚で送る。費用の予約・確定・エラーの扱いは領収書と同じ */
+const SHOTS_MAX_IMAGES = 1, SHOTS_MAX_OUTPUT_TOKENS = 8000;
+async function handleShots(request, env, cfg, deps) {
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'bad_request', message: 'JSONではありません' }, 400); }
+  const bad = validateItems(body);
+  if (bad) return json({ error: 'bad_request', message: bad }, 400);
+  const items = body.items, ctx = body.context || {};
+  if (items.length > SHOTS_MAX_IMAGES) return json({ error: 'bad_request', message: '一度に送れる画像は ' + SHOTS_MAX_IMAGES + ' 枚までです' }, 400);
+  const price = priceOf(cfg.model);
+  const worst = costUsd(price, WORST_INPUT_TOKENS_PER_ITEM * items.length + 4000, SHOTS_MAX_OUTPUT_TOKENS);
+  const { reservation } = await guard(env, 'reserve', { token: bearer(request), worstUsd: worst, items: items.length, budgetUsd: cfg.budget, dailyMax: cfg.dailyMax });
+  const content = [];
+  for (const it of items) {
+    content.push({ type: 'text', text: AiPrompt.normLabel(it.label) });
+    if (it.mime === 'application/pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: it.data } });
+    else content.push({ type: 'image', source: { type: 'base64', media_type: it.mime, data: it.data } });
+  }
+  content.push({ type: 'text', text: AiPrompt.shotsApiPrompt({ categories: ctx.categories, count: items.length }) });
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, baseURL: env.ANTHROPIC_BASE_URL || undefined, maxRetries: 1, timeout: 90 * 1000, fetch: deps && deps.fetch });
+  let msg;
+  try {
+    msg = await client.messages.create({
+      model: cfg.model,
+      max_tokens: SHOTS_MAX_OUTPUT_TOKENS,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: AiPrompt.SHOTS_SCHEMA } },
+      messages: [{ role: 'user', content }],
+    });
+  } catch (e) {
+    await guard(env, 'settle', { reservation, actualUsd: 0 }).catch(() => {});
+    return upstreamError(e);
+  }
+  const u = msg.usage || {};
+  const inTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), outTok = u.output_tokens || 0;
+  const spent = costUsd(price, inTok, outTok);
+  const settled = await guard(env, 'settle', { reservation, actualUsd: spent });
+  const meta = { model: msg.model || cfg.model, costUsd: Math.round(spent * 1e6) / 1e6, spentUsd: Math.round((settled.spentUsd || 0) * 10000) / 10000, budgetUsd: cfg.budget, usage: { input: inTok, output: outTok } };
+  if (msg.stop_reason === 'refusal') return json(Object.assign({ error: 'refused', message: 'AIがこの画像の読み取りを断りました' }, meta), 422);
+  if (msg.stop_reason === 'max_tokens') return json(Object.assign({ error: 'truncated', message: '1枚に写っている決済が多すぎて途中で切れました。画像を分けて取り込んでください' }, meta), 422);
+  let parsed = null;
+  try { parsed = JSON.parse((msg.content || []).filter(b => b.type === 'text').map(b => b.text).join('')); } catch (e) { /* 下でエラー */ }
+  if (!parsed || !Array.isArray(parsed.images)) return json(Object.assign({ error: 'bad_output', message: 'AIの回答を解釈できませんでした' }, meta), 502);
+  // 検証・正規化はアプリ側で AiPrompt.parseShots を使って行う
+  return json(Object.assign({ shots: { kind: 'shots', images: parsed.images } }, meta));
+}
+
 /* 同期：Guard でセッションを確認して利用者IDを得てから、SyncStore（1つのインスタンス）に渡す */
 const MAX_BLOB_BYTES = 25 * 1024 * 1024;
 async function handleSync(request, env, url) {
@@ -254,13 +301,14 @@ async function route(request, env, cfg, deps) {
   if (m === 'GET' && p === '/v1/auth/devices') return json(await guard(env, 'devices', { token: bearer(request) }));
   if (m === 'POST' && p === '/v1/auth/revoke') return json(await guard(env, 'revokeDevice', { token: bearer(request), deviceId: body.deviceId }));
   if (m === 'POST' && p === '/v1/auth/logout-all') return json(await guard(env, 'logoutAll', { token: bearer(request) }));
-  if (cfg.aiProblems.length && (p === '/v1/extract' || p === '/v1/extract-statement' || p === '/v1/status')) return json({ error: 'not_configured', message: '中継サーバーの設定が完了していません: ' + cfg.aiProblems.join(' / ') }, 503);
+  if (cfg.aiProblems.length && (p === '/v1/extract' || p === '/v1/extract-statement' || p === '/v1/extract-shots' || p === '/v1/status')) return json({ error: 'not_configured', message: '中継サーバーの設定が完了していません: ' + cfg.aiProblems.join(' / ') }, 503);
   if (m === 'GET' && p === '/v1/status') {
     const st = await guard(env, 'status', { token: bearer(request) });
     return json(Object.assign({ ok: true, problems: [], model: cfg.model, modelName: (priceOf(cfg.model) || {}).name || cfg.model, budgetUsd: cfg.budget, dailyMax: cfg.dailyMax, estimate: AiPrompt.estimate(cfg.model) }, st, { spentUsd: Math.round(st.spentUsd * 10000) / 10000 }));
   }
   if (m === 'POST' && p === '/v1/extract') return handleExtract(request, env, cfg, deps);
   if (m === 'POST' && p === '/v1/extract-statement') return handleStatement(request, env, cfg, deps);
+  if (m === 'POST' && p === '/v1/extract-shots') return handleShots(request, env, cfg, deps);
   return json({ error: 'not_found' }, 404);
 }
 

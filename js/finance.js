@@ -188,8 +188,10 @@ const Fin = (() => {
   }
   const dayNum = d => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || ''); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 : NaN; };
   /* 支払先の類似度 0〜1（部分一致は1、それ以外は2文字単位の一致率） */
+  // 決済サービス経由のカード明細の接頭辞（ALIPAY*・WECHAT PAY* など）は店名の比較に使わない（2026-12-17）
+  const SVC_PREFIX = /^(alipay|alp|wechatpay|wechat|weixin|wxpay|tenpay|支付宝|财付通|微信支付)(?=..)/;
   function payeeSim(a, b) {
-    const x = normP(a), y = normP(b);
+    const x = normP(a).replace(SVC_PREFIX, ''), y = normP(b).replace(SVC_PREFIX, '');
     if (!x || !y) return 0;
     if (x === y) return 1;
     if (Math.min(x.length, y.length) >= 2 && (x.includes(y) || y.includes(x))) return 1;
@@ -199,6 +201,8 @@ const Fin = (() => {
     for (const [k, v] of A) inter += Math.min(v, B.get(k) || 0);
     return na + nb ? 2 * inter / (na + nb) : 0;
   }
+  /* 取引の店名と別表記（payeeAlt：中国語・英語・日本語などの別名。スクリーンショットの一括取り込みで AI が読み取る）のうち、最も近いもの */
+  function payeeSimT(p, t) { let m = payeeSim(p, t && t.payee); for (const a of (t && Array.isArray(t.payeeAlt) ? t.payeeAlt : [])) { if (m >= 1) break; m = Math.max(m, payeeSim(p, a)); } return m; }
   const DAY_WINDOW = 5, DAY_WINDOW_MAX = 10, AUTO_SCORE = 70, AUTO_GAP = 15;
   /* ---------- 為替レートによる照合（v2.8.1） ----------
      カードの請求額（円）÷ 現地通貨の金額 ＝ 逆算レート。利用日ごろの参考レートと比べ、現実的でない候補は通常の表示から外す。
@@ -256,7 +260,7 @@ const Fin = (() => {
     if (tc && tc.last4 && line.card4 && tc.last4 !== line.card4) return null;
     if (fxT && line.cur && line.cur !== 'JPY' && line.cur !== t.cur && !(t.billed > 0)) return null;
     const eff = C().eff(t);
-    let ps = payeeSim(line.payee, t.payee);
+    let ps = payeeSimT(line.payee, t);
     if (opt.alias && opt.alias[normP(line.payee)] === normP(t.payee)) ps = 1; // 以前に本人が確定した表記ゆれ
     // 逆算レート（手数料が別の列なら除いて比べる）と、利用日ごろの参考レートとの比較
     let rate = null, rc = null;
@@ -296,7 +300,7 @@ const Fin = (() => {
         const fxSame = !!(line.foreign && t.cur && t.cur !== 'JPY' && (!line.cur || line.cur === t.cur) && Math.abs((t.amount || 0) - line.foreign) < 0.01);
         const left = C().eff(t); if (!(left > 0) && !fxSame) return null;
         if (amt > left + 1 && !(fxSame && !(t.billed > 0))) return null;
-        const ps = payeeSim(line.payee, t.payee); if (ps < 0.5 && !fxSame) return null;
+        const ps = payeeSimT(line.payee, t); if (ps < 0.5 && !fxSame) return null;
         const full = Math.abs(left - amt) <= 1 || (fxSame && !(t.billed > 0));
         return { id: t.id, score: Math.round(ps * 50) + (full ? 30 : 0) + (fxSame ? 20 : 0) + (t.cardMatched ? 10 : 0), how: 'refund', full };
       }).filter(Boolean).sort((a, b) => b.score - a.score);
@@ -310,7 +314,7 @@ const Fin = (() => {
   function multiCands(line, txs, opt, used) {
     if (!(line.amount > 0)) return [];
     const near = txs.filter(t => t && !t.del && t.kind === 'exp' && !t.cardMatched && !(t.billed > 0) && !(used && used.has(t.id)))
-      .map(t => ({ t, dd: Math.abs(dayNum(line.date) - dayNum(t.date)), ps: payeeSim(line.payee, t.payee) }))
+      .map(t => ({ t, dd: Math.abs(dayNum(line.date) - dayNum(t.date)), ps: payeeSimT(line.payee, t) }))
       .filter(x => x.dd <= (x.t.cur && x.t.cur !== 'JPY' ? 3 : 1) && (x.ps >= 0.5 || (opt.alias && opt.alias[normP(line.payee)] === normP(x.t.payee))))
       .filter(x => { const tc = opt.cardOf ? opt.cardOf(x.t) : null; return !(tc && opt.card && tc.id !== opt.card.id) && !(tc && tc.last4 && line.card4 && tc.last4 !== line.card4); })
       .sort((a, b) => a.dd - b.dd || b.ps - a.ps).slice(0, 14);
@@ -537,13 +541,13 @@ const Fin = (() => {
       const dd = Math.abs(dayNum(t.date) - dayNum(o.date)); if (!(dd <= DAY_WINDOW_MAX)) return null;
       const same = o.cur && o.cur !== 'JPY' ? (t.cur === o.cur && Math.abs((t.amount || 0) - (o.amount || 0)) < 0.01) : Math.abs(C().eff(t) - (o.amount || 0)) <= 1;
       if (!same) return null;
-      const ps = o.payee ? payeeSim(o.payee, t.payee) : 0.5;
+      const ps = o.payee ? Math.max(payeeSimT(o.payee, t), ...(o.payeeAlt || []).map(a => payeeSimT(a, t))) : 0.5;
       return ps >= 0.3 || dd <= 3 ? { t, score: ps * 25 + (DAY_WINDOW_MAX - dd) } : null;
     }).filter(Boolean).sort((a, b) => b.score - a.score);
     return c.length === 1 || (c.length > 1 && c[0].score - c[1].score >= 10) ? c[0].t : null;
   }
   /* 領収書の内容を、カード明細から登録済みの同じ支出に紐付ける。金額・通貨・円の確定額はカード明細の値を残し、空の項目だけ領収書側で埋める */
-  const TWIN_FILL = ['payee', 'desc', 'cat', 'tripId', 'projId', 'scope', 'time', 'taxRate'];
+  const TWIN_FILL = ['payee', 'payeeAlt', 'desc', 'cat', 'tripId', 'projId', 'scope', 'time', 'taxRate'];
   function mergeTwin(twin, o) {
     const m = Object.assign({}, twin, { receiptIds: [...new Set([...(twin.receiptIds || []), ...(o.receiptIds || [])])] });
     for (const k of TWIN_FILL) if ((m[k] == null || m[k] === '') && o[k] != null && o[k] !== '') m[k] = o[k];
@@ -753,7 +757,7 @@ const Fin = (() => {
     return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   }
 
-  return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, scoreCandidate, matchStatement, ratePool, refRate, rateCheck, RATE_HINT, buildApply, revert, mergeTwin, hash, normP,
+  return { HIST_FIELDS, histDiff, withHist, historyRows, isCard, billedTargets, groupTargets, withBilled, STMT_TARGETS, guessStmtMap, guessStmtHeader, parseStatement, payeeSim, payeeSimT, scoreCandidate, matchStatement, ratePool, refRate, rateCheck, RATE_HINT, buildApply, revert, mergeTwin, hash, normP,
     last4, cards, cardForMethod, cardLabel, parseAiStatement, parseTextStatement, pdfTextLines, textLast4, sameUse, refundCands, findCardTwin, locked, jpyStatus, JPY_STATUS_LABEL,
     FIELDS, FIELD_LABEL, BUILTIN_TEMPLATES, GROUP_BY, DATE_FORMATS, templates, activeColumns, renderRows, fmtDateBy, buildSettlement, eligibility,
     DEFAULT_ACCOUNTS, accounts, journalRows, reviewReasons, AUTO_SCORE, assignMax, multiCands, multiIds };

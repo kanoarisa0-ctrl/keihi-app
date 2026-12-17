@@ -43,12 +43,12 @@ const Receipts = {
         try { ref = await Store.saveImage(id, blob); }
         catch (e) { toast('領収書を保存できませんでした（' + ((e && (e.message || e.code)) || '不明') + '）', 'err'); continue; }
         // 取引の編集中に追加した領収書は、その取引を保存した時点で紐付ける（キャンセル時に「登録済み」に見えないように）
-        const rc = Store.put('rc', Object.assign({ id, status: 'new', hash, name: file.name || (isPdf ? 'receipt.pdf' : 'photo.jpg'), size: blob.size, txId: null }, ref));
+        const rc = Store.put('rc', Object.assign({ id, status: 'new', hash, name: file.name || (isPdf ? 'receipt.pdf' : 'photo.jpg'), size: blob.size, txId: null }, opts.shot ? { shot: opts.shot } : {}, ref));
         try { await Store.written(id); }
         catch (e) { toast('領収書の記録を保存できませんでした（容量不足の可能性）。画像データは保存済みです。バックアップを作成してください。', 'err'); }
         Receipts.blobs.set(id, blob);
         out.push(rc);
-        Receipts.runOcr(id).catch(e => console.error('[Receipts] OCR起動エラー', e));
+        if (!opts.noOcr) Receipts.runOcr(id).catch(e => console.error('[Receipts] OCR起動エラー', e)); // まとめ取り込み（Shots）は専用の読み取りを使う
       } catch (e) {
         console.error('[Receipts] 領収書の取り込みに失敗', e);
         toast('領収書を取り込めませんでした（' + ((e && e.message) || '不明なエラー') + '）。画像は保存できていません。もう一度お試しください。', 'err');
@@ -144,7 +144,16 @@ const Receipts = {
     else if ((rc.mime || '').includes('pdf')) body.appendChild(h('p', {}, h('a', { href: url, target: '_blank', rel: 'noopener', class: 'btn', text: 'PDFを開く' })));
     else body.appendChild(h('img', { src: url, alt: '領収書画像', class: 'viewer-img' }));
     if (rc.ocr && rc.ocr.text) body.appendChild(h('details', { class: 'ocr-text' }, h('summary', { text: '読み取ったテキスト' }), h('pre', { text: rc.ocr.text })));
+    if (rc.shotRes && Array.isArray(rc.shotRes.entries)) body.appendChild(Receipts.shotResView(rc.shotRes));
     Sheet.open({ title: rc.name || '領収書', body, wide: true });
+  },
+  /* まとめ取り込みの読み取り結果（画像の種類と決済ごとの内容。確認画面で直した決済は元の読み取り結果も表示） */
+  shotResView(r) {
+    const DL = typeof ShotCore !== 'undefined' ? ShotCore.DOC_LABEL : {};
+    const line = e => [e.date || '日付なし', e.time || '', e.payee || '（店名なし）', e.amount != null ? String(e.amount) + ' ' + (e.cur || '') : '', e.refund ? '返金' : '', e.card4 ? '****' + e.card4 : ''].filter(Boolean).join('  ');
+    const text = (DL[r.docType] || r.docType || '') + (r.via ? '（' + (r.via === 'claude' ? 'Claude' : r.via === 'chatgpt' ? 'ChatGPT' : r.via) + '）' : '') + '\n' +
+      (r.entries.length ? r.entries.map((e, i) => (i + 1) + '. ' + line(e) + (e.orig ? '\n   修正前: ' + line(Object.assign({}, e, e.orig)) : '')).join('\n') : '決済なし');
+    return h('details', { class: 'ocr-text', id: 'rc-shot-res' }, h('summary', { text: 'まとめ取り込みの読み取り結果' }), h('pre', { text }));
   },
   /* 一覧用のサムネイル。画面に近づいてから縮小画像を読み込む（大量の領収書でも一覧がすぐ表示されるように） */
   thumb(rc, cls) {
@@ -681,6 +690,7 @@ function openAddMenu() {
     h('button', { type: 'button', class: 'add-item primary', id: 'add-camera', onclick: () => { s.close(); Receipts.capture(true); } }, icon('camera', 28), h('span', {}, h('b', { text: '領収書を撮影' }), h('small', { text: '画像を保存。AIで自動入力、または手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-file', onclick: () => { s.close(); Receipts.capture(false); } }, icon('image', 28), h('span', {}, h('b', { text: '写真・PDFから追加' }), h('small', { text: '複数選択できます' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-paste', onclick: () => { s.close(); Receipts.paste(); } }, icon('copy', 28), h('span', {}, h('b', { text: 'コピーした画像を貼り付け' }), h('small', { text: 'スクリーンショット・Web の領収書など（Mac は ' + Clip.keyHint() + ' でも可）' }))),
+    h('button', { type: 'button', class: 'add-item', id: 'add-shots', onclick: () => { s.close(); Shots.open(); } }, icon('image', 28), h('span', {}, h('b', { text: 'スクショ・領収書をまとめて取り込む' }), h('small', { text: '領収書・Alipay/WeChat Pay の決済履歴・カード明細を混ぜたまま。AI が見分けて照合' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-card', onclick: () => { s.close(); openCardImport(); } }, icon('card', 28), h('span', {}, h('b', { text: 'カード明細を取り込む' }), h('small', { text: 'PDF・スクリーンショット・CSV・コピーした明細・ChatGPT の回答（領収書とは別）' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-exp', onclick: () => { s.close(); openTxForm('exp'); } }, icon('exp', 28), h('span', {}, h('b', { text: '支出を手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-inc', onclick: () => { s.close(); openTxForm('inc'); } }, icon('inc', 28), h('span', {}, h('b', { text: '収入を登録' })))) });
