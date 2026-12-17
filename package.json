@@ -11,7 +11,8 @@
     "package": "node scripts/make-dist-zip.js",
     "test:schema": "node test/supabase-schema.js",
     "test:workerd": "node test/cfsync-workerd.js",
-    "test:worker": "cd worker && npm install --no-audit --no-fund && npm test"
+    "test:worker": "cd worker && npm install --no-audit --no-fund && npm test",
+    "test:layout": "node test/layout-e2e.js"
   },
   "devDependencies": {
     "playwright": "^1.48.0"
