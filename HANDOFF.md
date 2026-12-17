@@ -141,6 +141,7 @@
 - **急ぎのものはない**。日常でアプリを使う中で、不具合や改善点に気づいたら報告する（スクリーンショット歓迎）。確認が必要な項目は DEVICE_CHECK.md で管理し、一度にすべては求めない
 - 実際のカード明細で照合を使うとき、うまくいかない点を報告する（優先順位 ②。DEVICE_CHECK.md B）
 - 次の版の公開時：何も押さずに切り替わるか（DEVICE_CHECK.md A2）。公開の前に暗号化バックアップを作成し、「公開して」と伝える
+- 不具合の修正（2026-12-17、`develop`・未公開）：自動の切り替えの前に保存中の書き込みを待っていなかった（CHANGELOG 69。本番 v2.14.2 にもあるが、操作の途中は切り替えないため起きる可能性は低い。次の本番公開で直る）
 - 同期（④）の状態（2026-12-16）：実装・自動テスト済み（Node の代役で14件×Chromium/WebKit、**本物の Cloudflare の実行環境 workerd** で同期 API 13項目＋2端末6件）。**実際の Cloudflare・実機では未確認**（中継サーバーの公開待ち）
 - 同期（④）：**2026-12-14 から Cloudflare 版**（K-36）。中継サーバーの公開（Claude API と共通・⑤のスレッドが案内）→ **アプリの本番公開**（同期の画面の Cloudflare 対応は `develop` にだけある。暗号化バックアップと「公開して」の指示の後）→ iPhone の設定で URL を保存 → Face ID → 件数を確認して送信（**実データの送信の直前に最終確認**）→ Mac は手元に戻ってから（docs/cloudflare/SYNC_SETUP.md 4章）。（経緯）Supabase 版の手順は docs/supabase/ROLLOUT.md 3章
 - Claude API（⑤）：2026-12-16 時点で本人の設定は Console（上限 $1・Ultra 付帯クレジット）・Cloudflare の MY FINANCE 専用アカウント・APIトークン（MY FINANCE だけに限定）・GitHub のシークレット（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）まで完了。シークレットを使うのは `deploy-worker.yml` だけで、アプリの公開（`deploy.yml`）・テスト（`test.yml`）は使わない（既存の自動処理への影響なし）。次は**中継サーバーの公開の承認**（`deploy/worker` への push。公開の前にトークンが MY FINANCE だけに限定されていること・workers.dev のサブドメインを自動で確認し、違えば何も変えずに止まる）→ Cloudflare の画面で `SETUP_CODE`・`ANTHROPIC_API_KEY` を登録 → アプリの設定・Face ID → 5枚の試験（外部送信の承認）。2026-12-16 夜：カード明細を Claude API で自動で読み取る機能（`/v1/extract-statement`・`AI.readStatement`）、今月の利用額の表示を追加（実装済み・模擬テスト済み・実機未確認・未公開）。Ultra 解約（2027年1月予定）前後の運用と維持費は docs/AI_COST_PLAN.md。`deploy/worker` への push は Claude の実行環境の安全機能で止まったため、本人の承認で再実行する
