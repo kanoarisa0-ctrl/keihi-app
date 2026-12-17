@@ -122,6 +122,7 @@
 - 同期：コード完成・**未運用**。2026-12-14 から同期先は **Cloudflare**（中継サーバーの Durable Object。docs/cloudflare/SYNC_SETUP.md、K-36）。Supabase 版は予備として残す（無料枠が PRIVATE STUDIO で埋まっているため）。設定しなければ一切通信しない
 - バックアップ：暗号化バックアップ（本人が iCloud Drive へ）・自動スナップショット（端末内14日）。**本人の最終バックアップ日時は開発側からは分からない**
 - 更新でデータが消えない設計（Service Worker はアプリのキャッシュだけを消す）
+- **公開前の安全確認（2026-12-17）**：docs/RELEASE_SAFETY_CHECK.md（URL・DB・manifest は変更なし、データ形式は追加だけ、公開後に v2.14.2 へ戻してもデータが読める＝migrate M4、実機確認のうち自動テストで代わりに確認できたもの・本人でなければ確認できないもの、同期の開始は Claude API の設定の後なら iPhone で約2分）
 
 ## 6. 有料 Claude 契約の終了後について
 
