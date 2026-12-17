@@ -23,7 +23,7 @@
 - [x] ⑤ Anthropic Console（2026-12-16 本人）：月の上限 $1・Ultra 付帯クレジット（月$200）と紐付け済み・購入クレジット $0・支払い方法は未登録（自動チャージは起こらない）。クレジットの購入は不要
 - [x] ⑤-1 Console の月の上限 $1・Ultra 付帯クレジットで支払い（2026-12-16）
 - [x] ⑤-2 Cloudflare に MY FINANCE 専用の Free アカウント・APIトークン（MY FINANCE だけ）・GitHub のシークレット2つ（2026-12-16）
-- [ ] ⑤-3 中継サーバーの公開の承認（`deploy/worker` への push で GitHub Actions が公開。2026-12-16 夜、Claude の実行環境の自動の安全機能が push を止めたため、本人の明示の承認が必要。公開前にトークンの範囲を自動確認し、サブドメインが無ければ個人名を含まない名前で登録する）
+- [x] ⑤-3 中継サーバーの公開（2026-12-17 本人の承認、GitHub Actions で公開成功。トークンで操作できるアカウントは MY FINANCE の1つだけと確認。URL は Cloudflare の画面で確認）
 - [ ] ⑤-3b 上書きした GitHub のシークレットが kanoarisa0-ctrl/keihi-app のものだったかの確認（別のリポジトリなら、そちらの公開が止まる恐れ）
 - [ ] ⑤-4 Cloudflare の画面で Worker のシークレット `SETUP_CODE`・`ANTHROPIC_API_KEY` を登録（Claude が1つずつ案内）
 - [ ] ⑤-5 アプリの本番公開（Claude API・同期・カード明細の自動読み取りの画面を含む版。暗号化バックアップの確認の後）
