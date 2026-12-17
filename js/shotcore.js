@@ -20,7 +20,7 @@ const ShotCore = (() => {
 
   /* 画像ごとの読み取り結果 → 決済の記録の一覧。shots: [{ rcId, image: parseShots の1画像 }] */
   function records(shots) {
-    const recs = [], stmt = [];
+    const recs = [], stmt = [], incoming = [];
     for (const s of shots) {
       const im = s.image; if (!im) continue;
       const fam = FAM[im.docType];
@@ -28,10 +28,11 @@ const ShotCore = (() => {
       im.entries.forEach((e, i) => {
         const r = Object.assign({ rid: s.rcId + '#' + i, rcId: s.rcId, docType: im.docType, fam }, e);
         // カード明細で円の請求額がある行は、カード明細の照合へ。円の額が無い外貨の行（未確定の利用）は決済の記録として扱う
-        if (fam === 'stmt' && r.jpy > 0) stmt.push(r); else recs.push(r);
+        if (r.incoming) incoming.push(r); // 受け取ったお金（精算金・送金の受け取り）は経費にしない
+        else if (fam === 'stmt' && r.jpy > 0) stmt.push(r); else recs.push(r);
       });
     }
-    return { recs, stmt };
+    return { recs, stmt, incoming };
   }
 
   /* 2つの記録が同じ決済か。返り値 { s: 強さ（60以上でまとめる）, maybe: 同じ決済の可能性があるが決め手がない } */
@@ -177,7 +178,7 @@ const ShotCore = (() => {
     for (const k of order) for (const r of firstOf.get(k)) {
       const c4 = r.card4 || (imageCard4 && imageCard4[r.rcId]) || '';
       if (!out.has(c4)) out.set(c4, []);
-      out.get(c4).push({ date: r.date, post_date: null, payee: r.payee || '', amount_jpy: r.jpy, fee_jpy: r.fee || null, foreign_amount: r.cur && r.cur !== 'JPY' ? r.amount : null, currency: r.cur && r.cur !== 'JPY' ? r.cur : null, refund: !!r.refund, card_last4: c4 || null });
+      out.get(c4).push({ date: r.date, post_date: r.postDate || null, payee: r.payee || '', amount_jpy: r.jpy, fee_jpy: r.fee || null, foreign_amount: r.cur && r.cur !== 'JPY' ? r.amount : null, currency: r.cur && r.cur !== 'JPY' ? r.cur : null, refund: !!r.refund, card_last4: c4 || null });
       kept++;
     }
     return { groups: [...out.entries()].map(([card4, lines]) => ({ card4, lines })), dup: stmt.length - kept };
@@ -185,13 +186,13 @@ const ShotCore = (() => {
 
   /* 全体: shots → { cands, stmt: statementGroups の結果, counts } */
   function build(shots, opt) {
-    const { recs, stmt } = records(shots);
+    const { recs, stmt, incoming } = records(shots);
     const groups = group(recs);
     const cands = candidates(groups, opt);
     const c4 = {}; shots.forEach(s => { if (s.image && s.image.card4) c4[s.rcId] = s.image.card4; });
     const st = statementGroups(stmt, c4);
     const byType = {}; shots.forEach(s => { const t = s.image ? s.image.docType : 'unread'; byType[t] = (byType[t] || 0) + 1; });
-    return { cands, stmt: st, counts: { images: shots.length, byType, entries: recs.length + stmt.length, merged: recs.length - cands.length, stmtLines: stmt.length, stmtDup: st.dup, low: cands.filter(c => c.conf === 'low').length } };
+    return { cands, stmt: st, incoming: incoming.map(r => ({ rid: r.rid, rcId: r.rcId, date: r.date, time: r.time, payee: r.payee, amount: r.amount, cur: r.cur, service: r.service })), counts: { images: shots.length, byType, entries: recs.length + stmt.length, merged: recs.length - cands.length, stmtLines: stmt.length, stmtDup: st.dup, low: cands.filter(c => c.conf === 'low').length } };
   }
 
   /* 候補 → 新しい支出（保存の直前に画面側で id・為替レートなどを補う） */

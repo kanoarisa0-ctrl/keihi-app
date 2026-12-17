@@ -167,7 +167,7 @@
 | `keep` | string（日時）/ 無し | 「保管のみ」にした日時（v2.10.0〜）| 経費にしない画像。取引が無いときだけ有効で、表示状態は `'keep'`（保管のみ）。未処理の件数・AI読み取りの対象から外す。外すと項目ごと消える。旧版は無視する（未処理として表示されるだけ） |
 | `shot` | object / 無し | まとめ取り込みで保存した画像（2026-12-17） | `{sess:'M…', at}`。取り込み中は未処理の件数・領収書の AI 読み取りの対象から外す。「終える」で未登録の画像からは消える（通常の未処理に戻る） |
 | `txIds` | string[] / 無し | 1枚の画像に写った複数の決済の支出（2026-12-17） | `txId` は最初の支出。各支出の `receiptIds` にこの画像が入る。旧版は `txId` だけを使う。返金を記録した元の支出も入る |
-| `shotRes` | object / 無し | まとめ取り込みの読み取り結果（2026-12-17） | `{at, via:'claude'|'chatgpt', docType, service, card4, entries:[AiPrompt.parseShots の決済（date, time, payee, alts, amount, cur, jpy, fee, feeLocal, disc, card4, method, service, orderNo, refund, cat, desc）＋確認画面で直した場合 edited（日時）・orig（直す前の date, time, payee, amount, cur, refund, dateConfident）]}`。「終える」後も残る（画像の表示で確認）。無ければ表示しないだけで、旧版のデータに影響しない |
+| `shotRes` | object / 無し | まとめ取り込みの読み取り結果（2026-12-17） | `{at, via:'claude'|'chatgpt', docType, service, card4, entries:[AiPrompt.parseShots の決済（date, time, payee, alts, amount, cur, jpy, fee, feeLocal, disc, card4, method, service, orderNo, refund, incoming（受け取ったお金）, postDate（カードの計上日）, cat, desc）＋確認画面で直した場合 edited（日時）・orig（直す前の date, time, payee, amount, cur, refund, dateConfident）]}`。「終える」後も残る（画像の表示で確認）。無ければ表示しないだけで、旧版のデータに影響しない |
 | `cloud` | object | 同期先の画像の場所 | `{ path:'<SupabaseユーザーID>/<encodeURIComponent(rcId)>', size, at }`。大きすぎて送れない場合 `{ path:null, skipped:'too_large', size, at }`（§9） |
 | `created` / `updated` / `del` / `_sync` | | 取引と同じ | |
 

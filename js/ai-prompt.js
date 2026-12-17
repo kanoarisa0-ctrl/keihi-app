@@ -64,11 +64,11 @@ const AiPrompt = (() => {
       date: nullable('string'), date_certain: { type: 'boolean' }, time: nullable('string'),
       payee: nullable('string'), payee_alt: { type: 'array', items: { type: 'string' } },
       amount: nullable('number'), currency: nullable('string'), amount_jpy: nullable('number'), fee_jpy: nullable('number'),
-      fee: nullable('number'), discount: nullable('number'),
+      fee: nullable('number'), discount: nullable('number'), post_date: nullable('string'), incoming: { type: 'boolean' },
       card_last4: nullable('string'), payment_method: { type: 'string', enum: ['cash', 'card', 'emoney', 'unknown'] }, service: nullable('string'),
       order_no: nullable('string'), refund: { type: 'boolean' }, category: nullable('string'), description: nullable('string'),
     },
-    required: ['date', 'date_certain', 'time', 'payee', 'payee_alt', 'amount', 'currency', 'amount_jpy', 'fee_jpy', 'fee', 'discount', 'card_last4', 'payment_method', 'service', 'order_no', 'refund', 'category', 'description'],
+    required: ['date', 'date_certain', 'time', 'payee', 'payee_alt', 'amount', 'currency', 'amount_jpy', 'fee_jpy', 'fee', 'discount', 'post_date', 'incoming', 'card_last4', 'payment_method', 'service', 'order_no', 'refund', 'category', 'description'],
     additionalProperties: false,
   };
   const SHOT_IMAGE_SCHEMA = {
@@ -185,11 +185,13 @@ const AiPrompt = (() => {
       '- payee: 店名・加盟店名を画像の表記のまま（翻訳しない）。決済履歴の「支付宝-」「财付通-」「ALIPAY*」などの決済サービスの接頭辞は除く。',
       '- payee_alt: 同じ店の別の言語・表記（中国語・英語・日本語・ローマ字・チェーンの正式名）。画像に書かれている別表記と、よく知られた別名（例: 星巴克 → Starbucks、麦当劳 → McDonald\'s、全家 → FamilyMart）を最大4つ。分からなければ空の配列。',
       '- amount: 実際に支払った金額（現地通貨、正の数、桁区切りなし・小数点はピリオド）。割引・クーポン・ポイント利用の後の金額で、手数料・サービス料を含む。currency: ISO 4217 の3文字（CNY, HKD, TWD, USD, EUR, JPY など）。「¥」「元」は中国の決済履歴・中国の店なら CNY。判断できなければ null。',
-      '- amount_jpy: カード利用明細で日本円の請求額が書かれていればその数値（外貨の利用でも円の請求額）。それ以外は null。fee_jpy: 海外事務手数料が別に書かれていれば円の金額、なければ null。',
+      '- amount_jpy: カード利用明細で日本円の請求額が書かれていればその数値（外貨の利用でも円の請求額）。海外事務手数料が別の列・別の行なら含めない（二重に数えないため）。それ以外は null。fee_jpy: 海外事務手数料が別に書かれていれば円の金額、なければ null。手数料だけの行は entries に入れず、元の利用の fee_jpy にする。',
       '- fee: amount に含まれる手数料・サービス料（服务费・手续费・Service charge など。amount と同じ通貨）。書かれていなければ null。discount: 割引・クーポン・ポイントで差し引かれた額（优惠・折扣・立减・红包・Discount など。amount と同じ通貨・正の数）。書かれていなければ null。',
       '- payment_method: 画像に書かれている場合のみ。現金→cash、クレジットカード（VISA・Master・JCB・AMEX・信用卡）→card、決済サービス・電子マネー→emoney。カード利用明細の行は card。書かれていなければ unknown（推測しない）。',
       '- order_no: 注文番号・取引番号・交易单号・商户单号・領収書番号（あれば。同じ決済が別の画像にも写っているかの判定に使う）。',
       '- refund: 返金・取消・退款・マイナスの金額なら true（amount は正の数で書く）。',
+      '- incoming: 支払いではなく、お金を受け取った記録（送金の受け取り・收款・转账收入・红包の受け取り・立替の精算金の入金など。返金は refund）なら true、それ以外は false。',
+      '- post_date: カード利用明細で利用日とは別に計上日（売上日・処理日・入帳日）が書かれていればその日付（YYYY-MM-DD）。なければ null。date は必ず利用日（交易日）にする。',
       '- category: 次の一覧から最も適切なものを1つ（判断できなければ null）: ' + (cats.length ? cats.join(' / ') : '（一覧なし: null）'),
       '- description: 品目の要約（20文字以内、なければ null）。',
       '合計・残高・ポイント・前回請求額・広告・「余额」などの利用ではない行は入れない。画面の上端・下端で切れている行は、日付（または時刻）と金額の両方が読める場合だけ入れる。読めない項目は null にし、推測で埋めないこと。',
@@ -205,7 +207,7 @@ const AiPrompt = (() => {
       '',
       '各画像の上部の白い帯に、番号（R1 など）とバッチID が印字されています。label には帯の番号を、image_batch には帯に印字されたバッチIDをそのまま入れてください。帯のバッチIDが ' + ctx.batchId + ' ではない画像は結果から除いてください。',
       '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。画像の枚数分（' + labels.length + ' 件）の images を必ず返してください。',
-      '{"batch":"' + ctx.batchId + '","kind":"shots","images":[{"label":"R1","image_batch":"' + ctx.batchId + '","doc_type":"payment_history","service":"alipay","card_last4":null,"entries":[{"date":"2026-11-05","date_certain":true,"time":"12:35","payee":"星巴克","payee_alt":["Starbucks"],"amount":38.00,"currency":"CNY","amount_jpy":null,"fee_jpy":null,"fee":null,"discount":null,"card_last4":null,"payment_method":"emoney","service":"alipay","order_no":null,"refund":false,"category":null,"description":"コーヒー"}]}]}',
+      '{"batch":"' + ctx.batchId + '","kind":"shots","images":[{"label":"R1","image_batch":"' + ctx.batchId + '","doc_type":"payment_history","service":"alipay","card_last4":null,"entries":[{"date":"2026-11-05","date_certain":true,"time":"12:35","payee":"星巴克","payee_alt":["Starbucks"],"amount":38.00,"currency":"CNY","amount_jpy":null,"fee_jpy":null,"fee":null,"discount":null,"post_date":null,"incoming":false,"card_last4":null,"payment_method":"emoney","service":"alipay","order_no":null,"refund":false,"category":null,"description":"コーヒー"}]}]}',
     ].join('\n');
   }
   function shotsApiPrompt(ctx) {
@@ -241,6 +243,7 @@ const AiPrompt = (() => {
         feeLocal: numOrNull(e.fee) > 0 && numOrNull(e.fee) < 1e9 ? Math.round(numOrNull(e.fee) * 100) / 100 : null,
         disc: numOrNull(e.discount) != null && Math.abs(numOrNull(e.discount)) > 0 && Math.abs(numOrNull(e.discount)) < 1e9 ? Math.round(Math.abs(numOrNull(e.discount)) * 100) / 100 : null,
         card4: l4(e.card_last4) || imgCardFor, method: ['cash', 'card', 'emoney'].includes(e.payment_method) ? e.payment_method : null,
+        postDate: validDate(e.post_date, ctx.today) || null, incoming: e.incoming === true && e.refund !== true,
         service: svc(e.service) || imgSvc, orderNo: str(e.order_no, 40), refund: e.refund === true,
         cat: e.category && (!cats || cats.includes(e.category)) ? String(e.category) : null, desc: str(e.description, 30) };
       if (docType === 'card_statement' && o.jpy == null && o.cur && o.cur !== 'JPY') { /* 円の請求額が無い外貨の行（未確定の利用など）: 外貨のまま */ }

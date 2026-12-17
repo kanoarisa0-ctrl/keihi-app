@@ -256,6 +256,9 @@ const Shots = (() => {
         h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'shots-only-low', checked: onlyLow, onchange: e => { onlyLow = e.target.checked; redraw(); } }), h('span', { text: '要確認の行だけ表示' }))));
       const list = b.cands.filter(c => !onlyLow || c.conf === 'low');
       box.append(list.length ? h('div', { class: 'stack', id: 'shots-list' }, list.map(row)) : empty(b.cands.length ? '要確認の行はありません' : '登録する決済はありません', ''));
+      if (b.incoming.length) box.append(section('受け取ったお金（経費にしません）', null,
+        h('p', { class: 'note', text: '送金の受け取り・立替の精算金などは経費として登録しません（支払った経費と区別します）。精算金を受け取った立替は、精算書の画面で「精算済み」にしてください。画像は保管されます。' }),
+        h('div', { class: 'stack', id: 'shots-incoming' }, b.incoming.map(r => h('div', { class: 'tx-sub', text: fmtDate(r.date) + (r.time ? ' ' + r.time : '') + ' · ' + (r.payee || '（相手の名前なし）') + ' · ' + (r.cur ? money(r.amount, r.cur) : String(r.amount)) + (r.service ? ' · ' + (ShotCore.SVC_LABEL[r.service] || r.service) : '') })))));
       const groups = b.stmt.groups.filter(g => !(s.stmtDone || []).includes(stmtKey(g)));
       if (groups.length) box.append(section('カード明細の行', null,
         h('p', { class: 'note', text: 'カード明細 ' + b.counts.stmtLines + '行' + (b.stmt.dup ? '（重なって写った ' + b.stmt.dup + '行を除外）' : '') + '。先に上の決済を登録してから照合すると、決済履歴・領収書とカード明細が1件の経費にまとまり、円の請求額から実質の為替レートが入ります。' }),
@@ -271,7 +274,7 @@ const Shots = (() => {
       const ps = picked(); if (!ps.length) { toast('登録する行を選んでください', 'err'); return; }
       const regBtn = footer.querySelector('#shots-register'); regBtn.disabled = true;
       const rel = typeof holdUpdate === 'function' ? holdUpdate() : () => {};
-      let n = 0, nLink = 0, nPriv = 0, nMiss = 0, nRf = 0, nRfMiss = 0;
+      let n = 0, nLink = 0, nPriv = 0, nMiss = 0, nRf = 0, nRfMiss = 0, nRfOver = 0;
       try {
         const cur = load() || s, doneSet = new Set(cur.done || []), privFps = Object.assign({}, Store.st.settings.shotPrivate || {});
         for (const c of ps) {
@@ -282,6 +285,7 @@ const Shots = (() => {
             const t = x.refundTo && Store.st.tx.get(x.refundTo);
             if (!t || t.del) { nRfMiss++; continue; }
             const jpy = ShotCore.refundJpy(c, t);
+            if (!(jpy > 0) || jpy > Calc.eff(t) + 1) { nRfOver++; continue; } // 返金済みの分と合わせて支払額を超える返金は記録しない（二重の返金の防止）
             const line = { date: c.date, payee: c.payee || '', amount: -jpy, foreign: c.cur && c.cur !== 'JPY' ? c.amount : undefined, cur: c.cur && c.cur !== 'JPY' ? c.cur : undefined };
             const dup = (t.refunds || []).concat(t.cardRefundPending ? [t.cardRefundPending] : []).some(r => r.imp === cur.id && r.line && r.line.date === line.date && r.line.amount === line.amount);
             if (!dup && jpy > 0) {
@@ -316,11 +320,11 @@ const Shots = (() => {
         // 経費にしなかった画像（私的利用だけ・カード明細・その他）は「保管のみ」にして、未処理に残さない（画像は消さない）
         for (const id of cur.rcIds) {
           const rc = Store.st.rc.get(id), r = cur.res[id]; if (!rc || rc.del || rc.txId || rc.keep || !r) continue;
-          const rids = r.entries.map((_, i) => id + '#' + i);
-          if (r.docType === 'other' || r.docType === 'card_statement' || (rids.length && rids.every(x => doneSet.has(x)))) Store.put('rc', Object.assign({}, rc, { keep: nowIso() }));
+          const rids = r.entries.map((_, i) => id + '#' + i).filter((_, i) => !r.entries[i].incoming); // 受け取ったお金の行は登録の対象外
+          if (r.docType === 'other' || r.docType === 'card_statement' || ((rids.length || r.entries.length) && rids.every(x => doneSet.has(x)))) Store.put('rc', Object.assign({}, rc, { keep: nowIso() }));
         }
       } finally { rel(); regBtn.disabled = false; }
-      toast(n + '件を登録しました' + (nLink ? '・' + nLink + '件は登録済みの支出に画像を紐付けました（二重登録なし）' : '') + (nPriv ? '・私的利用 ' + nPriv + '件は除外' : '') + (nRf ? '・返金 ' + nRf + '件を元の支出に反映' : '') + (nRfMiss ? '・返金 ' + nRfMiss + '件は元の支出を選んでいないため登録していません' : '') + (nMiss ? '（' + nMiss + '件は為替レート未確定）' : ''), nMiss || nRfMiss ? 'warn' : 'ok');
+      toast(n + '件を登録しました' + (nLink ? '・' + nLink + '件は登録済みの支出に画像を紐付けました（二重登録なし）' : '') + (nPriv ? '・私的利用 ' + nPriv + '件は除外' : '') + (nRf ? '・返金 ' + nRf + '件を元の支出に反映' : '') + (nRfMiss ? '・返金 ' + nRfMiss + '件は元の支出を選んでいないため登録していません' : '') + (nRfOver ? '・返金 ' + nRfOver + '件は元の支出の残りの金額を超えるため記録していません' : '') + (nMiss ? '（' + nMiss + '件は為替レート未確定）' : ''), nMiss || nRfMiss || nRfOver ? 'warn' : 'ok');
       b = buildNow(load() || s); init(); redraw();
       if (!b.cands.length && !b.stmt.groups.filter(g => !(s.stmtDone || []).includes(stmtKey(g))).length) { sh.close(); toast('すべて処理しました。「終える」で完了します', 'ok'); open(); }
     }
