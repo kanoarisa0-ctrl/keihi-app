@@ -25,7 +25,7 @@
 - [x] ⑤-2 Cloudflare に MY FINANCE 専用の Free アカウント・APIトークン（MY FINANCE だけ）・GitHub のシークレット2つ（2026-12-16）
 - [x] ⑤-3 中継サーバーの公開（2026-12-17 本人の承認、GitHub Actions で公開成功。トークンで操作できるアカウントは MY FINANCE の1つだけと確認。URL は Cloudflare の画面で確認）
 - [ ] ⑤-3b 上書きした GitHub のシークレットが kanoarisa0-ctrl/keihi-app のものだったかの確認（別のリポジトリなら、そちらの公開が止まる恐れ）
-- [ ] ⑤-4 Cloudflare の画面で Worker のシークレット `SETUP_CODE`・`ANTHROPIC_API_KEY` を登録（Claude が1つずつ案内）
+- [ ] ⑤-4 登録コードと APIキーを Cloudflare に登録・アプリで本人確認（**docs/AI_SETUP_STEPS.md 1章の①〜⑥**。画像は送らない。Claude が1ステップずつ案内）
 - [ ] ⑤-5 アプリの本番公開（Claude API・同期・カード明細の自動読み取りの画面を含む版。暗号化バックアップの確認の後）
 - [ ] まとめ取り込み（K-38、2026-12-17 `develop` 統合・未公開）：本番公開の後、海外遠征のスクショ（決済履歴・カード明細・領収書の混在）で試して報告（DEVICE_CHECK C8）。本物の AI での精度の確認は実際の画像を送るので承認後
 - [ ] ⑤-6 アプリの設定・Face ID の登録 → 領収書5枚の試験（実データの外部送信。直前に最終確認）
