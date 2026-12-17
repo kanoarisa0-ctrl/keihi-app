@@ -1,0 +1,7 @@
+label,doc_type,date,time,payee,amount,currency,card_last4,refund,incoming,amount_jpy
+R1,paper_receipt,2026-11-05,12:31,STARBUCKS|星巴克,38,CNY,,,,
+R2,payment_history,2026-11-05,12:35,星巴克|Starbucks,38,CNY,1234,,,
+R2,payment_history,2026-11-05,18:02,海底捞|Haidilao,256.5,CNY,,,,
+R3,payment_history,2026-11-09,20:00,张三,128,CNY,,,1,
+R4,card_statement,2026-11-05,,ALIPAY*STARBUCKS|Starbucks,38,CNY,1234,,,812
+R5,other,,,,,,,,,
