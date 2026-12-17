@@ -89,6 +89,8 @@ async function startWorker(state) {
     return [b.size, Array.from(new Uint8Array(h)).map(x => x.toString(16).padStart(2, '0')).join('')];
   }, id);
   async function connect(page, first) {
+    await page.evaluate(() => Sheet.closeAll()).catch(() => {});
+    if (page.url().endsWith('#config')) await page.goto(BASE + '#home'); // すでに設定画面にいると goto では描き直されないため、一度ほかの画面に移る（C9 が CI で1回だけ失敗した、2026-12-17）
     await page.goto(BASE + '#config');
     if (first) { await page.waitForSelector('#cs-cf-url'); await page.fill('#cs-cf-url', PROXY); await page.click('#cs-cf-save'); }
     await page.waitForSelector('#cs-cf-login'); await page.click('#cs-cf-login');
