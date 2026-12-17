@@ -42,6 +42,10 @@ iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サー
 | 1回の要求で予約する最悪の費用 | 約 $0.0039（入力9,000・出力6,000トークンの上限で計算。実費で確定し、差額は戻る） |
 | 中継サーバー | Cloudflare 無料プランの範囲（Workers 1日10万回、Durable Objects 無料枠）。1枚ずつ送るため無料プランのCPU時間制限内 |
 
+| カード明細（2026-12-16〜） | `/v1/extract-statement`。1ページずつ（画像）または明細のテキスト（3万文字ずつ）。1ページ 約 $0.001〜0.002（約0.2〜0.3円）。最悪の予約は 入力 画像6,000＋文字数＋3,000・出力12,000 トークン |
+
+Ultra の解約（2027年1月予定）前後の運用と維持費は **docs/AI_COST_PLAN.md**。
+
 ### 月の枚数ごとの試算（1ドル＝155円で計算）
 
 | 月の枚数 | 標準 | 多めの見積もり | 月上限 $1 に対して |
@@ -51,8 +55,10 @@ iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サー
 | 200枚 | 約 $0.15（約23円） | 約 $0.24（約37円） | 24% 以下 |
 | （参考）月上限 $1 で読める枚数 | 約1,350枚 | 約850枚 | — |
 
-- **実際の支払いは「使った分」ではなく「最初に買うクレジットの額」で決まる**：前払いクレジットは**購入から1年で失効**し、返金されない（2026-12 のサポート記事）。月200枚でも1年で約 $3 なので、最低額（購入画面に表示される額。以前は $5）を1回買えば1年分に足りる見込み。**実質の費用は年に約 $5（約780円）**
-- Claude の上位プラン（Max 月$100・Ultra 月$200・Team）には毎月の API クレジットが含まれる（claude.ai → Settings → Billing で Console の組織と紐付け、加入7日後から。繰り越しなし）。契約中ならこのクレジットで足り、購入は不要。使い切っても**プランには請求されず API が止まるだけ**
+- **現在の運用（2026-12-16 本人設定）：Ultra プラン付帯の API クレジット（毎月 $200）で支払う。追加の支払いは 0 円**。Console の組織と紐付け済み（付帯クレジット残高 $200・購入クレジット $0・支払い方法は未登録）。月200枚でも約 $0.24 なので、付帯クレジットの 0.2% 以下
+- 付帯クレジットは毎月の請求周期で補充され、繰り越しなし。使い切っても**プランには請求されず API が止まるだけ**。支払い方法を登録していないので、自動チャージも購入も起こらない
+- **Console の月の上限 $1 は付帯クレジットの利用にも効く**（クレジットでの利用も月の利用額に数える）。月に読める枚数は約850〜1,350枚で、日常の利用には十分。上げる場合は本人の判断で Console の Spend limits を変える
+- Ultra プランを解約・変更すると付帯クレジットが無くなり、API が止まる（残高不足。アプリは1枚目で止めて未処理に残す）。その後も使う場合だけ、前払いクレジットを購入する（最低額。**購入から1年で失効**、年 約$5）。購入は本人の承認後
 - 未実測：上の値は公式の計算式とこのアプリの指示文の長さからの見積もり。実際の領収書で数枚試すと、アプリの設定画面に1枚ごとの実費が表示される（本人の承認後）
 - 料金: https://platform.claude.com/docs/en/about-claude/pricing ／ 画像トークン: https://platform.claude.com/docs/en/build-with-claude/vision ／ プランのクレジット: https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers ／ 支払い: https://support.claude.com/en/articles/8977456-how-do-i-pay-for-my-claude-api-usage
 
@@ -93,13 +99,30 @@ iPhone / Mac のアプリ ──(画像・セッション)──▶ 中継サー
 
 ### 1. Claude API（Anthropic Console）
 1. https://platform.claude.com で **個人のアカウント** を作成（会社のアカウントは使わない）
-2. 支払い（どちらか）：
+2. 支払い（どちらか。**2026-12-16 時点は上位プランの付帯クレジットを使用**）：
    - 上位プラン（Max・Ultra）を契約中：claude.ai → Settings → Billing →「API credits」で Console の組織を選んで紐付け（1回だけ・後から自分では変えられない）。Console の Billing の「Promotional credits」に表示されれば完了
    - それ以外：Console → Billing →「Buy credits」で最低額を購入（1年で失効。上の「費用」参照）。**「Set up auto-reload」は押さない**
 3. Console の Spend limits（`platform.claude.com/spending/spend-limits`）で **Monthly spend limit を $1** に設定（上の②）
 4. API Keys でキーを発行（名前は例：`keihi-ai-proxy`）→ **どこにも貼らず**、次の手順の `wrangler secret put` の入力にだけ使う
 
-### 2. 中継サーバー（Cloudflare Workers・無料）
+### 2a. 中継サーバー：iPhone だけで公開する（Mac が無いとき。2026-12-14〜）
+GitHub Actions（`.github/workflows/deploy-worker.yml`）が公開する。`deploy/worker` ブランチに push したときだけ動き、アプリ本体（`main`・GitHub Pages）には影響しない。
+1. **MY FINANCE 専用の Cloudflare アカウント**を用意する（無料。**カードは登録しない**＝Workers Free のまま）
+   - すでに別の用途（PRIVATE STUDIO など）で Cloudflare を使っている場合（2026-12-16 本人の状況）：**同じログインのまま、新しい Free アカウントを追加する**（ダッシュボード → Accounts →「Create Account」→ 名前「MY FINANCE」。ログインから7日以上・既存アカウントの Super Administrator であることが条件）。既存のアカウントの設定・リソースには触れない
+   - 理由：Workers Free の上限（1日10万リクエスト、Durable Objects の保存容量 合計5GB）は**アカウント単位で共有**される。同じアカウントに置くと、PRIVATE STUDIO の利用で MY FINANCE が止まる（逆も）可能性がある。別アカウントなら上限・データ・シークレット・APIトークンの権限が完全に分かれる
+   - Cloudflare を使っていない場合：https://dash.cloudflare.com/sign-up で個人のアカウントを作る
+2. 「Workers & Pages」を一度開き、workers.dev のサブドメイン（URL の一部になる名前）を決める
+3. **API トークン**：右上の人のアイコン → My Profile → API Tokens → Create Token → テンプレート「**Edit Cloudflare Workers**」→ Account Resources は「Include」で **MY FINANCE のアカウントだけ**（All accounts にしない。他の用途の Worker を変更できないようにする）、Zone Resources は All zones → Continue → Create Token。表示されたトークンは一度しか見られないので、そのまま次の手順の入力欄に貼る（メモ・チャットに貼らない）
+4. **アカウント ID**：「Workers & Pages」の画面右側（または アカウントのホーム）に表示される英数字
+5. **GitHub に登録**：Safari で github.com → keihi-app → Settings → Secrets and variables → Actions → New repository secret で、`CLOUDFLARE_API_TOKEN`（3 のトークン）と `CLOUDFLARE_ACCOUNT_ID`（4）を登録
+6. **公開**：本人の最終確認の後、Claude が `develop` の内容を `deploy/worker` ブランチに push → Actions の「Deploy relay server」でテスト → 公開。ログに `https://keihi-ai-proxy.<サブドメイン>.workers.dev` が出る
+7. **秘密の値の登録**（Cloudflare の画面）：Workers & Pages → keihi-ai-proxy → Settings → Variables and Secrets → Add → 種類 **Secret** で
+   - `SETUP_CODE`：iPhone の「パスワード」アプリで新規 → 強力なパスワードを自動生成して保存し、その値を貼る
+   - `ANTHROPIC_API_KEY`：Console で発行したキー（発行した画面から直接貼る）
+   - 保存すると新しい版として自動で反映される。以後の公開（6）でもシークレットは消えない
+8. 2 回目以降の公開（修正の反映）は 6 だけ
+
+### 2. 中継サーバー（Cloudflare Workers・無料。Mac から公開する場合）
 ```bash
 cd keihi-app/worker
 npm install

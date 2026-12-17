@@ -246,6 +246,37 @@ await t('Anthropic 側の残高不足・月の上限は upstream_billing で返�
   const st = await (await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).json();
   assert.strictEqual(st.spentUsd, 0); assert.strictEqual(st.reservedUsd, 0);
 });
+await t('カード利用明細（画像1ページ・テキスト）を読み取る。費用を予約・確定し、不正な入力は Claude API を呼ばずに拒否する', async () => {
+  const env = makeEnv();
+  const { token } = await registerAndLogin(env);
+  const lines = [{ date: '2026-11-05', post_date: null, payee: 'HOTEL PARIS OPERA', amount_jpy: 24512, fee_jpy: null, foreign_amount: 150, currency: 'EUR', refund: false, card_last4: null }];
+  upstreamReply = { status: 200, body: { id: 'msg_s', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ card_last4: '1234', lines }) }], usage: { input_tokens: 4000, output_tokens: 800 } } };
+  const r = await post(env, '/v1/extract-statement', { items: [item('P1')], context: { card: '楽天カード' } }, token);
+  const j = await r.json();
+  assert.strictEqual(r.status, 200, JSON.stringify(j));
+  assert.strictEqual(j.statement.kind, 'card_statement'); assert.strictEqual(j.statement.card_last4, '1234'); assert.strictEqual(j.statement.lines[0].amount_jpy, 24512);
+  assert.ok(j.costUsd > 0 && j.spentUsd > 0);
+  const sent = upstreamCalls[0].body;
+  assert.ok(sent.messages[0].content.some(c => c.type === 'image'));
+  assert.strictEqual(sent.output_config.format.schema.properties.lines.type, 'array');
+  assert.ok(/楽天カード/.test(sent.messages[0].content.at(-1).text));
+  // テキストだけ
+  const r2 = await post(env, '/v1/extract-statement', { text: '11/05  HOTEL PARIS OPERA  24,512' }, token);
+  assert.strictEqual(r2.status, 200);
+  assert.ok(/HOTEL PARIS OPERA/.test(upstreamCalls[1].body.messages[0].content.at(-1).text));
+  // 不正な入力（空・3ページ・PDF のまま・長すぎるテキスト）は呼ばない
+  const n0 = upstreamCalls.length;
+  for (const b of [{}, { items: [item('P1'), item('P2'), item('P3')] }, { items: [item('P1', 'application/pdf')] }, { text: 'x'.repeat(40001) }])
+    assert.strictEqual((await post(env, '/v1/extract-statement', b, token)).status, 400, JSON.stringify(Object.keys(b)));
+  assert.strictEqual(upstreamCalls.length, n0);
+  // ログインなし・残高不足
+  assert.strictEqual((await post(env, '/v1/extract-statement', { text: 'x' }, '')).status, 401);
+  upstreamReply = { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } } };
+  const r3 = await post(env, '/v1/extract-statement', { text: 'x' }, token);
+  assert.strictEqual(r3.status, 402); assert.strictEqual((await r3.json()).error, 'upstream_billing');
+  const st = await (await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).json();
+  assert.strictEqual(st.reservedUsd, 0, '予約が残っている');
+});
 await t('設定が欠けていれば使えない（安全側に倒す）', async () => {
   for (const over of [{ GUARD: undefined }, { MONTHLY_BUDGET_USD: '' }, { MODEL: 'unknown-model' }, { ANTHROPIC_API_KEY: '' }, { SETUP_CODE: '' }]) {
     const r = await post(makeEnv(over), '/v1/extract', extractBody([item('R1')]), 'x');
