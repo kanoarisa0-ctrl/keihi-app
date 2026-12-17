@@ -49,6 +49,7 @@ jobs:
       # 公開の前に、トークンが MY FINANCE 専用のアカウントだけに限定されていること・workers.dev のサブドメインがあることを確かめる
       # （PRIVATE STUDIO など他のアカウントに触れられるトークンなら、何も変更せずに止める）
       - name: Check Cloudflare account
+        id: cf
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -79,6 +80,8 @@ jobs:
             exit 1
           fi
           # リポジトリは公開なので、ログに公開先のURLを出さない（URLは Cloudflare の画面で確認する）
+          echo "::add-mask::$sub"
+          echo "sub=$sub" >> "$GITHUB_OUTPUT"
           echo "workers.dev のサブドメイン: 登録済み"
 
       - name: Deploy
@@ -91,3 +94,22 @@ jobs:
         run: |
           set -o pipefail
           npx wrangler deploy 2>&1 | sed -E 's/[A-Za-z0-9.-]+\.workers\.dev/(非表示).workers.dev/g'
+
+      # 公開後の確認（読み取りのみ・費用なし）：本人確認なしでは AI 読み取りも同期も使えないこと、他のサイトからは呼べないこと
+      - name: Verify (本人確認なしでは使えない)
+        env:
+          SUB: ${{ steps.cf.outputs.sub }}
+        run: |
+          base="https://keihi-ai-proxy.$SUB.workers.dev"; app="https://kanoarisa0-ctrl.github.io"
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          for i in 1 2 3 4 5 6; do h=$(code -H "Origin: $app" "$base/v1/health"); [ "$h" = "200" ] && break; sleep 5; done
+          [ "$h" = "200" ] || { echo "::error::公開した中継サーバーが応答しません（$h）"; exit 1; }
+          fail=0
+          check() { got=$1; shift; case " $* " in *" $got "*) echo "OK  $label → $got";; *) echo "::error::$label → $got（想定: $*）"; fail=1;; esac; }
+          label="AI読み取り（本人確認なし）"; check "$(code -X POST -H "Origin: $app" -H 'content-type: application/json' --data '{"items":[{"label":"R1","mime":"image/jpeg","data":"AAAA"}]}' "$base/v1/extract")" 401 503
+          label="明細の読み取り（本人確認なし）"; check "$(code -X POST -H "Origin: $app" -H 'content-type: application/json' --data '{"text":"x"}' "$base/v1/extract-statement")" 401 503
+          label="利用額（本人確認なし）"; check "$(code -H "Origin: $app" "$base/v1/status")" 401 503
+          label="同期（本人確認なし）"; check "$(code -H "Origin: $app" "$base/v1/sync/me")" 401 503
+          label="他のサイトから"; check "$(code -H 'Origin: https://example.com' "$base/v1/status")" 403
+          label="送信元なし"; check "$(code "$base/v1/status")" 403
+          exit $fail
