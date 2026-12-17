@@ -2,7 +2,8 @@
    本物の中継サーバーのコード（worker/src/index.js・guard.js・sync.js）を Node で動かし、Durable Object の SQLite は node:sqlite で代役にする。
    Chromium の別々のプロファイル2つ（= iPhone と Mac）で、実際の画面・保存処理・同期（js/cloud.js）を動かして確かめる。外部には接続しない。
    実行: node test/cfsync-e2e.js（ポートは CFSYNC_E2E_PORT で変更可） */
-const { chromium } = require('playwright');
+const { chromium, webkit } = require('playwright');
+const WEBKIT = process.env.CF_BROWSER === 'webkit'; // CF_BROWSER=webkit で iPhone 側を Safari と同じエンジン（タッチ・モバイル）で実行。Mac 側は Chromium のまま
 const { spawn } = require('child_process');
 const http = require('http'), fs = require('fs'), path = require('path'), assert = require('assert');
 const OUT = path.join(__dirname, 'out-real');
@@ -39,6 +40,7 @@ async function step(name, f) {
   const proxy = http.createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     S.requests++; S.log.push(req.method + ' ' + req.url);
+    if (S.failPath && req.method === 'PUT' && req.url.includes(S.failPath)) { res.writeHead(503, { 'access-control-allow-origin': req.headers.origin || '*', 'content-type': 'text/html' }); return res.end('<html>Error 1102 Worker exceeded resource limits</html>'); }
     if (S.down && req.method !== 'OPTIONS') { res.writeHead(500, { 'access-control-allow-origin': req.headers.origin || '*', 'content-type': 'application/json' }); return res.end('{"error":"down"}'); }
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
     const r = await handle(new Request('http://localhost' + req.url, { method: req.method, headers: req.headers, body: ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? undefined : body }), env);
@@ -52,9 +54,11 @@ async function step(name, f) {
 
   await startServer();
   async function launch(name) {
-    const dir = path.join(OUT, 'profile-cfsync-' + name);
+    const dir = path.join(OUT, 'profile-cfsync-' + name + (WEBKIT ? '-webkit' : ''));
     fs.rmSync(dir, { recursive: true, force: true });
-    const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 420, height: 860 }, executablePath: '/opt/pw-browsers/chromium' });
+    const ctx = WEBKIT && name === 'iphone'
+      ? await webkit.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+      : await chromium.launchPersistentContext(dir, { viewport: { width: 420, height: 860 }, executablePath: '/opt/pw-browsers/chromium' });
     const page = await ctx.newPage();
     page.on('pageerror', e => console.log('    [pageerror ' + name + ']', e.message));
     await page.goto(BASE, { waitUntil: 'networkidle' });
@@ -259,6 +263,55 @@ async function step(name, f) {
     const st2 = await sync(a); await idle(a);
     assert.strictEqual(st2.lastError, null, st2.lastError);
     assert.ok(serverRows().some(r => r.id === 'lim1'));
+  });
+
+  await step('C13. 1つのファイルだけサーバーで失敗し続けても（例：大きな PDF で処理の上限）、ほかの画像と内容の同期は止まらず、そのファイルは後で送り直される', async () => {
+    S.failPath = encodeURIComponent('rc-poison');
+    await saveImg(a, 'rc-poison', 'pdf');
+    await saveImg(a, 'rc-after-poison', 'png');
+    await putTx(a, { id: 'after-poison', payee: 'あとの取引', amount: 5, jpy: 5 });
+    const st = await sync(a);
+    assert.ok(/一部の画像/.test(st.lastError || ''), '案内が出ない: ' + st.lastError);
+    assert.ok(serverRows().some(r => r.id === 'after-poison'), '内容の同期が止まった');
+    assert.ok(serverBlobs().some(x => x.path.endsWith('/rc-after-poison')), 'ほかの画像が送られていない');
+    assert.ok(!serverBlobs().some(x => x.path.endsWith('/rc-poison')));
+    assert.ok(await evalp(a, async () => !!(await DB.get('images', 'rc-poison'))), '端末の画像が残っていない');
+    S.failPath = null;
+    const st2 = await sync(a); await idle(a);
+    assert.strictEqual(st2.lastError, null, st2.lastError);
+    assert.ok(serverBlobs().some(x => x.path.endsWith('/rc-poison')), '後で送り直されない');
+  });
+
+  await step('C14. 暗号化バックアップからの復元と同期：同期中の端末に古いバックアップを戻しても新しい内容を上書きせず、新しい端末にバックアップを戻してから同期しても重複しない', async () => {
+    const PW = 'cfsync-backup-pw-123';
+    await putTx(a, { id: 'bk1', payee: 'バックアップ時点', amount: 10, jpy: 10 });
+    await sync(a); await idle(a);
+    const parts = await evalp(a, async pw => {
+      const list = [];
+      await Backup.create(pw, { onPart: async ({ blob, name }) => { const u = new Uint8Array(await blob.arrayBuffer()); let bin = ''; for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); list.push({ name, b64: btoa(bin) }); } });
+      return list;
+    }, PW);
+    await evalp(a, () => Store.put('tx', Object.assign({}, Store.st.tx.get('bk1'), { payee: 'バックアップ後に編集' })));
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    const restoreIn = (page) => evalp(page, async ([files, pw]) => {
+      const toFile = f => { const bin = atob(f.b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new File([u], f.name); };
+      const r = await Backup.restore(files.map(toFile), pw); await r.apply(); return true;
+    }, [parts, PW]);
+    await restoreIn(b);
+    await sync(b); await idle(b); await sync(a); await idle(a);
+    assert.strictEqual(await evalp(b, () => Store.st.tx.get('bk1').payee), 'バックアップ後に編集', '古いバックアップで上書きされた');
+    assert.strictEqual(await evalp(a, () => Store.st.tx.get('bk1').payee), 'バックアップ後に編集');
+    // 新しい端末（Mac の買い替えなど）：先にバックアップを戻してから同期を始める
+    const C = await launch('newmac'); const c = C.page;
+    await restoreIn(c);
+    await connect(c, { first: true });
+    await sync(c); await idle(c);
+    const snap = p => evalp(p, () => [...Store.st.tx.values()].filter(t => !t.del).map(t => t.id + ':' + (t.payee || '')).sort());
+    assert.deepStrictEqual(await snap(c), await snap(a), '新しい端末のデータが一致しない');
+    assert.strictEqual(await evalp(c, () => Store.st.tx.get('bk1').payee), 'バックアップ後に編集');
+    const ids = serverRows().map(r => r.kind + ':' + r.id);
+    assert.strictEqual(ids.length, new Set(ids).size, 'サーバーに重複した行がある');
+    await C.ctx.close();
   });
 
   await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {

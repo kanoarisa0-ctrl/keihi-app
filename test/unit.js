@@ -6,6 +6,12 @@ const Calc = require('../js/calc.js');
 const Ocr = require('../js/ocr.js');
 let n = 0; const t = (name, f) => { f(); n++; console.log('ok  ' + name); };
 
+t('Store.flush は保存中の書き込みを待つ（同じ名前の関数を2つ定義して上書きしない。CHANGELOG 69）', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'js', 'store.js'), 'utf8');
+  const defs = src.match(/\bfunction flush\s*\(/g) || [];
+  assert.strictEqual(defs.length, 1, 'js/store.js の function flush が ' + defs.length + ' 個（後の定義が前の定義を上書きする）');
+  assert.ok(/function flush\(\)\s*\{\s*return Promise\.all\(\[\.\.\.writes\.values\(\)\]/.test(src), 'flush が保存中の書き込みを待っていない');
+});
 t('num / normDate', () => {
   assert.strictEqual(core.num('¥1,234'), 1234); assert.strictEqual(core.num('１２３'), 123); assert.strictEqual(core.num('(500)'), -500);
   assert.strictEqual(core.normDate('2026/3/5'), '2026-03-05'); assert.strictEqual(core.normDate('2026年11月30日'), '2026-11-30');

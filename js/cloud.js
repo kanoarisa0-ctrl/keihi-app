@@ -208,8 +208,9 @@ const CloudSync = (() => {
     setupCf: '同期サーバーの準備が完了していません（中継サーバーの設定を確認してください）。',
     limitCf: '今日の同期の回数の上限に達しました（無料枠を超えないための上限）。明日、自動で再開します。',
     config: 'URL または公開用キーが正しくありません。',
-    quota: 'Supabase の保存容量が上限に達したため、一部の画像を送れませんでした。取引などの内容は同期しています。画像はこの端末に残っており、容量に空きができれば自動で送ります。',
+    quota: '同期サーバーの保存容量が上限に達したため、一部の画像を送れませんでした。取引などの内容は同期しています。画像はこの端末に残っており、容量に空きができれば自動で送ります。',
     client: '同期に失敗しました。',
+    imgLater: '一部の画像をサーバーに送れませんでした（サーバーの一時的なエラー）。取引などの内容は同期しています。画像はこの端末に残っており、次の同期で自動で送り直します。',
   };
   async function rawFetch(path, opts, timeoutMs) {
     const c = cfg(); if (!c) throw new SyncError('config', MSG.config);
@@ -539,6 +540,7 @@ const CloudSync = (() => {
   async function push(uid) {
     const dev = deviceId();
     let imgBlocked = false; // 容量の上限で画像を送れなかった → この回は画像を送らず、内容だけ送る
+    let imgLater = 0; // サーバーのエラーで送れなかった画像の数。その画像だけ後回しにして、ほかの画像と内容の同期を止めない（大きな PDF 1つで全体が止まらないように。2026-12-16）
     for (let round = 0; round < 20; round++) {
       const entries = [...outbox.values()].sort((a, b) => a.seq - b.seq);
       if (!entries.length) break;
@@ -557,10 +559,14 @@ const CloudSync = (() => {
         }
         if (!L.syncable(e.kind, doc)) { dequeue(e); continue; }
         let d = doc;
-        if (e.kind === 'rc' && !d.del && !d.cloud && !imgBlocked) {
+        if (e.kind === 'rc' && !d.del && !d.cloud && !imgBlocked && imgLater < 2) {
           let cloud = null;
           try { cloud = await uploadImage(d, uid); } // 通信などの失敗は例外 → この回の同期は中断（送信待ちはそのまま）
-          catch (err) { if (err.code !== 'quota') throw err; imgBlocked = true; setState({ imgRetry: true }); }
+          catch (err) {
+            if (err.code === 'quota') { imgBlocked = true; setState({ imgRetry: true }); }
+            else if (err.code === 'server' && err.status !== 429) { imgLater++; setState({ imgRetry: true }); } // 2つ続けば障害とみなし、この回は画像を送らない
+            else throw err;
+          }
           if (cloud) {
             const cur = Store.st.rc.get(d.id);
             if (cur) { d = Object.assign({}, cur, { cloud }); await Store.applyRemote('rc', d); }
@@ -594,6 +600,7 @@ const CloudSync = (() => {
       if (!progress) throw new SyncError('client', MSG.client);
     }
     if (imgBlocked) throw new SyncError('quota', MSG.quota);
+    if (imgLater) throw new SyncError('server', MSG.imgLater);
   }
   /* 容量の上限で送れなかった画像を、次の同期で送り直す（画像の保管場所 cloud が無い領収書を送信待ちに戻す） */
   function requeueImages() {

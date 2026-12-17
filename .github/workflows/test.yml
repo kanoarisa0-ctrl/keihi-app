@@ -1,0 +1,41 @@
+# develop・main 宛てのプルリクエストで全テストを実行する（Chromium と WebKit＝Safari と同じエンジン）。
+# 開発環境では WebKit を入れられないことがあるため、公開前の WebKit の確認をここで行う。
+# 外部のサービスには接続しない（テスト用のサーバーはすべて手元で動く）。シークレットは使わない。
+name: Test
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # update-e2e の U1 が git の履歴から本番 v2.13.0 を取り出すため
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: cd worker && npm ci --no-audit --no-fund
+      - name: ブラウザ（Chromium・WebKit）
+        run: |
+          npx playwright install --with-deps chromium webkit
+          # テストは開発環境の Chromium の場所（/opt/pw-browsers/chromium）を使うので、同じ場所に置く
+          sudo mkdir -p /opt/pw-browsers
+          sudo ln -sf "$(node -e "console.log(require('playwright').chromium.executablePath())")" /opt/pw-browsers/chromium
+      - run: node --check js/*.js
+      - name: 中継サーバー（同期を含む）
+        run: cd worker && npm test
+      - name: アプリ（単体・E2E。Chromium と WebKit）
+        run: npm test
+      - name: 同期（本物の Cloudflare の実行環境 workerd をこの中で動かす。外部には接続しない）
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: npm run test:workerd

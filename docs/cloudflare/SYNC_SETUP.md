@@ -1,7 +1,7 @@
 # iPhone と Mac の同期（Cloudflare 版）— 仕組み・安全性・無料枠・始め方
 
 **最終更新**: 2026年12月14日（本人が「Cloudflare に同期サーバーを作る」案を選択。docs/supabase/ROLLOUT.md 0章）
-**状態**: 実装済み・自動テスト済み（`worker/test/worker.test.js` の同期6件（全23件）、`test/cfsync-e2e.js` 12件）。**実際の Cloudflare・実機では未確認**（中継サーバーの公開は本人の承認後）
+**状態**: 実装済み・自動テスト済み（`worker/test/worker.test.js` の同期6件（全23件）、`test/cfsync-e2e.js` 14件、本物の Cloudflare の実行環境 workerd での `test/cfsync-workerd.js` 6件・`worker/scripts/smoke-sync.mjs` 13項目、2026-12-16）。**実際の Cloudflare・実機では未確認**（中継サーバーの公開は本人の承認後）
 
 > 同期を始めると、取引・領収書の画像/PDF・設定が **本人の Cloudflare（外部のサービス）に送られます**。最初の送信の直前に、アプリが件数を表示して確認を求めます。本人の最終承認の後に行います。
 
@@ -51,6 +51,8 @@ iPhone / Mac のアプリ（端末の IndexedDB が常に正本）
 
 ## 4. 始め方（本人の操作。中継サーバーの公開の後）
 
+> **始める順番（2026-12-16 整理）**：① 中継サーバーの公開と Face ID の登録（Claude API と共通）→ ② **アプリの本番公開**（同期の設定画面の Cloudflare 対応は `develop` にだけあり、本番 v2.14.2 には入っていないため。公開の前に暗号化バックアップ、本人の「公開して」の指示が必要）→ ③ 下の 2 以降（実データの送信の直前に最終確認）。公開の前に、GitHub Actions の「Test」で WebKit（Safari と同じエンジン）を含む全テストを通す
+
 中継サーバーの公開（Cloudflare のアカウント作成・公開）は Claude API の設定と共通です（`worker/README.md`）。同期のためだけの追加の設定はありません（`wrangler.toml` に同期の保存先が入っているので、公開すると一緒に有効になります）。
 
 1. **iPhone で暗号化バックアップ**（2026-12-13 作成済み。始める直前にもう一度作るのがおすすめ）
@@ -58,7 +60,7 @@ iPhone / Mac のアプリ（端末の IndexedDB が常に正本）
 3. 「本人確認して同期を始める」→ Face ID（初回は「この端末を登録」で登録コード → Face ID）
 4. 件数の確認が出る → **ここで最終確認**（「送って同期を始める」で送信開始）。Wi-Fi・充電しながら、送信が終わるまでアプリを開いたまま
 5. 「未送信 0件」になったら完了。設定画面に使用量が出る
-6. **Mac**（手元に戻ってから）：Mac にデータがあるか確認（docs/supabase/ROLLOUT.md 3章 A-3 と同じ）→ Safari で同じ URL を保存 → Face ID / Touch ID（iCloud キーチェーンで iPhone のパスキーが使える）→ 件数の確認 → 同期
+6. **Mac**：Mac にデータがあるか確認（docs/supabase/ROLLOUT.md 3章 A-3 と同じ）→ Safari で同じ URL を保存 → Face ID / Touch ID（iPhone と同じ Apple ID で iCloud キーチェーンが有効なら、iPhone で登録したパスキーがそのまま使える）→ 件数の確認 → 同期。**パスキーが Mac に出てこない場合**：登録コードは1回使うと使用済みになるため、Cloudflare の画面で中継サーバーの登録コード（SETUP_CODE）を新しい値に変えてから「この端末を登録」
 
 ## 5. 運用
 
