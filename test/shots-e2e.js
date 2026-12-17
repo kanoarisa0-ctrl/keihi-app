@@ -44,7 +44,7 @@ const IMAGES = {
   await startServer();
   const dir = path.join(OUT, 'profile-shots-' + BROWSER);
   fs.rmSync(dir, { recursive: true, force: true });
-  const ctx = await pw[BROWSER].launchPersistentContext(dir, Object.assign({ viewport: { width: 390, height: 844 } }, BROWSER === 'chromium' ? { executablePath: '/opt/pw-browsers/chromium' } : {}));
+  const ctx = await pw[BROWSER].launchPersistentContext(dir, Object.assign({ viewport: { width: 390, height: 844 } }, BROWSER === 'chromium' ? { executablePath: '/opt/pw-browsers/chromium' } : { serviceWorkers: 'block' /* WebKit では Service Worker 経由の通信を ctx.route で差し替えられない（TEST_GUIDE） */ }));
   await ctx.addInitScript(() => {
     window.open = () => null;
     let clip = ''; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { clip = String(t); }, readText: async () => clip }, configurable: true });
