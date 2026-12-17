@@ -139,6 +139,7 @@
 ## 7. ユーザーが対応すること（まとめ。詳細は TODO.md）
 
 ### 7-1. 現在（2026-12-10）
+- **2026-12-17：本人の操作は docs/OWNER_ACTIONS.md の5回（合計 約45分）にまとめた。承認は回2で1回にまとめる（本番公開・同期の開始・精度確認）。develop 7bd30a9 の最終回帰テストは WebKit を含めて全件合格、公開前の安全確認は docs/RELEASE_SAFETY_CHECK.md**
 - **急ぎのものはない**。日常でアプリを使う中で、不具合や改善点に気づいたら報告する（スクリーンショット歓迎）。確認が必要な項目は DEVICE_CHECK.md で管理し、一度にすべては求めない
 - 実際のカード明細で照合を使うとき、うまくいかない点を報告する（優先順位 ②。DEVICE_CHECK.md B）
 - 次の版の公開時：何も押さずに切り替わるか（DEVICE_CHECK.md A2）。公開の前に暗号化バックアップを作成し、「公開して」と伝える
@@ -146,7 +147,7 @@
 - 同期（④）の状態（2026-12-17）：中継サーバー（同期サーバーを含む）を MY FINANCE 専用の Cloudflare アカウントに公開済み（本人の承認）。登録コードの登録を待っている。アプリの同期の画面（Cloudflare 対応）は `develop` にだけあるので、同期の開始にはアプリの本番公開（承認が必要）が先に要る
 - 同期（④）の状態（2026-12-16）：実装・自動テスト済み（Node の代役で14件×Chromium/WebKit、**本物の Cloudflare の実行環境 workerd** で同期 API 13項目＋2端末6件）。**実際の Cloudflare・実機では未確認**（中継サーバーの公開待ち）
 - 同期（④）：**2026-12-14 から Cloudflare 版**（K-36）。中継サーバーの公開（Claude API と共通・⑤のスレッドが案内）→ **アプリの本番公開**（同期の画面の Cloudflare 対応は `develop` にだけある。暗号化バックアップと「公開して」の指示の後）→ iPhone の設定で URL を保存 → Face ID → 件数を確認して送信（**実データの送信の直前に最終確認**）→ Mac は手元に戻ってから（docs/cloudflare/SYNC_SETUP.md 4章）。（経緯）Supabase 版の手順は docs/supabase/ROLLOUT.md 3章
-- Claude API（⑤）：2026-12-16 時点で本人の設定は Console（上限 $1・Ultra 付帯クレジット）・Cloudflare の MY FINANCE 専用アカウント・APIトークン（MY FINANCE だけに限定）・GitHub のシークレット（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）まで完了。シークレットを使うのは `deploy-worker.yml` だけで、アプリの公開（`deploy.yml`）・テスト（`test.yml`）は使わない（既存の自動処理への影響なし）。次は**中継サーバーの公開の承認**（`deploy/worker` への push。公開の前にトークンが MY FINANCE だけに限定されていること・workers.dev のサブドメインを自動で確認し、違えば何も変えずに止まる）→ Cloudflare の画面で `SETUP_CODE`・`ANTHROPIC_API_KEY` を登録 → アプリの設定・Face ID → 5枚の試験（外部送信の承認）。2026-12-16 夜：カード明細を Claude API で自動で読み取る機能（`/v1/extract-statement`・`AI.readStatement`）、今月の利用額の表示を追加（実装済み・模擬テスト済み・実機未確認・未公開）。Ultra 解約（2027年1月予定）前後の運用と維持費は docs/AI_COST_PLAN.md。`deploy/worker` への push は Claude の実行環境の安全機能で止まったため、本人の承認で再実行する
+- Claude API（⑤）：**2026-12-17 時点：中継サーバーは公開済み（登録コード・APIキーは未登録＝誰も使えない）。本人の次の操作は docs/AI_SETUP_STEPS.md 1章の①〜⑥（画像は送らない）、⑦同期・⑧5枚の試験は承認の後**。（以下は経緯）2026-12-16 時点で本人の設定は Console（上限 $1・Ultra 付帯クレジット）・Cloudflare の MY FINANCE 専用アカウント・APIトークン（MY FINANCE だけに限定）・GitHub のシークレット（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）まで完了。シークレットを使うのは `deploy-worker.yml` だけで、アプリの公開（`deploy.yml`）・テスト（`test.yml`）は使わない（既存の自動処理への影響なし）。次は**中継サーバーの公開の承認**（`deploy/worker` への push。公開の前にトークンが MY FINANCE だけに限定されていること・workers.dev のサブドメインを自動で確認し、違えば何も変えずに止まる）→ Cloudflare の画面で `SETUP_CODE`・`ANTHROPIC_API_KEY` を登録 → アプリの設定・Face ID → 5枚の試験（外部送信の承認）。2026-12-16 夜：カード明細を Claude API で自動で読み取る機能（`/v1/extract-statement`・`AI.readStatement`）、今月の利用額の表示を追加（実装済み・模擬テスト済み・実機未確認・未公開）。Ultra 解約（2027年1月予定）前後の運用と維持費は docs/AI_COST_PLAN.md。`deploy/worker` への push は Claude の実行環境の安全機能で止まったため、本人の承認で再実行する
 - まとめ取り込み（K-38、`develop` 統合済み・未公開）：本番公開の後に、海外遠征の画像で試して報告する（DEVICE_CHECK C8）。本物の AI での読み取り精度の確認は、実際の領収書を外部に送るので本人の承認後
 - 提出先の精算書の書式（⑥）：共有できるときに（個人情報は伏せる）
 
