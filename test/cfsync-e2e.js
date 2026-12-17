@@ -87,6 +87,8 @@ async function step(name, f) {
   }
   /* 設定画面から：同期先（Cloudflare）を保存 → 本人確認（予備の登録コード）→ 送る内容を確認して同期を始める */
   async function connect(page, { first }) {
+    await page.evaluate(() => Sheet.closeAll()).catch(() => {});
+    if (page.url().endsWith('#config')) await page.goto(BASE + '#home'); // すでに設定画面にいると goto では描き直されないため、一度ほかの画面に移る（C9 が CI で1回だけ失敗した、2026-12-17）
     await page.goto(BASE + '#config');
     if (first) {
       await page.waitForSelector('#cs-cf-url');
