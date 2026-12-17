@@ -1171,4 +1171,25 @@ t('まとめ取り込み（重点ケース）: 領収書・WeChat Pay・カー�
   const full = { date: '2026-11-07', dateConfident: true, payee: 'ユニクロ', alts: [], amount: 3000, cur: 'JPY', refund: true };
   assert.deepStrictEqual([SC.refundTargets(full, [yen])[0].full, SC.refundJpy(full, yen)], [true, 3000], '全額の返金（円）');
 });
+t('まとめ取り込みの精度の採点（scripts/shots-accuracy.js、端末内のみ）: 種類・取りこぼし・余分・項目ごとの正解率', () => {
+  const A = require('../scripts/shots-accuracy.js'), fs = require('fs'), path = require('path');
+  const exp = A.parseCsv(fs.readFileSync(path.join(__dirname, '..', 'docs', 'accuracy', 'expected-template.csv'), 'utf8'));
+  assert.strictEqual(exp.length, 6); assert.strictEqual(exp[1].payee, '星巴克|Starbucks');
+  const E = o => Object.assign({ date: '2026-11-05', date_certain: true, time: null, payee: null, payee_alt: [], amount: null, currency: 'CNY', amount_jpy: null, fee_jpy: null, fee: null, discount: null, post_date: null, incoming: false, card_last4: null, payment_method: 'unknown', service: null, order_no: null, refund: false, category: null, description: null }, o);
+  const ans = { batch: 'M261218-TEST', kind: 'shots', images: [
+    { label: 'R1', doc_type: 'paper_receipt', entries: [E({ time: '12:31', payee: 'STARBUCKS COFFEE', amount: 38 })] },
+    { label: 'R2', doc_type: 'payment_history', entries: [E({ time: '12:35', payee: '星巴克', amount: 38, card_last4: '1234' }), E({ time: '18:20', payee: '海底捞火锅', amount: 256.5 }), E({ time: '19:00', payee: '全家', amount: 12 })] },
+    { label: 'R3', doc_type: 'payment_history', entries: [E({ date: '2026-11-09', time: '20:00', payee: '张三', amount: 128 })] },
+    { label: 'R4', doc_type: 'e_receipt', card_last4: '1234', entries: [] },
+    { label: 'R5', doc_type: 'other', entries: [] }] };
+  const r = A.score('回答\n```json\n' + JSON.stringify(ans) + '\n```', exp);
+  assert.ok(r.ok);
+  assert.deepStrictEqual([r.docType.ok, r.docType.n], [4, 5], '種類の誤り（カード明細 → 電子領収書）');
+  assert.deepStrictEqual([r.entries.expected, r.entries.found, r.entries.missed, r.entries.extra], [5, 4, 1, 1]);
+  assert.deepStrictEqual([r.fields.time.ok, r.fields.time.n], [3, 4], '時刻の誤り');
+  assert.deepStrictEqual([r.fields.payee.ok, r.fields.payee.n], [4, 4], '別名・部分一致の店名は正解');
+  assert.deepStrictEqual([r.fields.incoming.ok, r.fields.incoming.n], [3, 4], '受け取ったお金の見落とし');
+  assert.ok(/取りこぼし/.test(A.report(r)) && /余分/.test(A.report(r)));
+  assert.ok(!A.score('', exp).ok);
+});
 console.log('\n' + n + ' unit tests passed');
