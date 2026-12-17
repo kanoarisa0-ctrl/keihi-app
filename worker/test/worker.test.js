@@ -277,6 +277,30 @@ await t('カード利用明細（画像1ページ・テキスト）を読み取�
   const st = await (await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).json();
   assert.strictEqual(st.reservedUsd, 0, '予約が残っている');
 });
+await t('スクリーンショット・領収書の混在（1枚）を読み取る。種類の判別と複数の決済の形式を強制し、2枚以上・ログインなしは Claude API を呼ばない', async () => {
+  const env = makeEnv();
+  const { token } = await registerAndLogin(env);
+  const images = [{ label: 'R1', doc_type: 'payment_history', service: 'alipay', card_last4: null, entries: [
+    { date: '2026-11-05', date_certain: true, time: '12:35', payee: '星巴克', payee_alt: ['Starbucks'], amount: 38, currency: 'CNY', amount_jpy: null, fee_jpy: null, card_last4: null, payment_method: 'emoney', service: 'alipay', order_no: null, refund: false, category: null, description: null },
+    { date: '2026-11-05', date_certain: true, time: '18:02', payee: '海底捞', payee_alt: [], amount: 256.5, currency: 'CNY', amount_jpy: null, fee_jpy: null, card_last4: null, payment_method: 'emoney', service: 'alipay', order_no: null, refund: false, category: null, description: null }] }];
+  upstreamReply = { status: 200, body: { id: 'msg_m', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ batch: null, images }) }], usage: { input_tokens: 5000, output_tokens: 900 } } };
+  const n0 = upstreamCalls.length;
+  const r = await post(env, '/v1/extract-shots', { items: [item('R1')], context: { categories: ['食費'] } }, token);
+  const j = await r.json();
+  assert.strictEqual(r.status, 200, JSON.stringify(j));
+  assert.strictEqual(j.shots.kind, 'shots'); assert.strictEqual(j.shots.images[0].entries.length, 2);
+  assert.ok(j.costUsd > 0 && j.spentUsd > 0);
+  const sent = upstreamCalls[n0].body;
+  assert.deepStrictEqual(sent.output_config.format.schema.properties.images.items.properties.doc_type.enum, ['paper_receipt', 'e_receipt', 'payment_history', 'card_statement', 'other']);
+  assert.ok(/Alipay/.test(sent.messages[0].content.at(-1).text) && /食費/.test(sent.messages[0].content.at(-1).text));
+  const n1 = upstreamCalls.length;
+  assert.strictEqual((await post(env, '/v1/extract-shots', { items: [item('R1'), item('R2')] }, token)).status, 400);
+  assert.strictEqual((await post(env, '/v1/extract-shots', { items: [] }, token)).status, 400);
+  assert.strictEqual((await post(env, '/v1/extract-shots', { items: [item('R1')] }, '')).status, 401);
+  assert.strictEqual(upstreamCalls.length, n1);
+  const st = await (await call(env, '/v1/status', { headers: { authorization: 'Bearer ' + token } })).json();
+  assert.strictEqual(st.reservedUsd, 0, '予約が残っている');
+});
 await t('設定が欠けていれば使えない（安全側に倒す）', async () => {
   for (const over of [{ GUARD: undefined }, { MONTHLY_BUDGET_USD: '' }, { MODEL: 'unknown-model' }, { ANTHROPIC_API_KEY: '' }, { SETUP_CODE: '' }]) {
     const r = await post(makeEnv(over), '/v1/extract', extractBody([item('R1')]), 'x');

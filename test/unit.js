@@ -1003,4 +1003,87 @@ t('自動更新（v2.14.1）: 旧版の画面（v2.14.0 以前）の判定・HTT
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(html.includes('<script src="./js/updater.js"></script>') && !html.includes('serviceWorker.register'), 'index.html の登録が二重');
 });
+t('まとめ取り込み（2026-12-17）: 回答の判別（M…）・種類・複数の決済・不正な値の除外', () => {
+  const SC = require('../js/shotcore.js');
+  const E = (o) => Object.assign({ date: '2026-11-05', date_certain: true, time: null, payee: null, payee_alt: [], amount: null, currency: null, amount_jpy: null, fee_jpy: null, card_last4: null, payment_method: 'unknown', service: null, order_no: null, refund: false, category: null, description: null }, o);
+  const ans = { batch: 'M261217-ABCD', kind: 'shots', images: [
+    { label: 'R1', doc_type: 'payment_history', service: '支付宝 Alipay', card_last4: null, entries: [E({ time: '12:35', payee: '星巴克', payee_alt: ['Starbucks', '星巴克'], amount: '38.00', currency: 'cny', card_last4: '尾号1234' }), E({ time: '18:02', payee: '海底捞', amount: 256.5, currency: 'CNY' }), E({ date: null, amount: 10 }), E({ amount: null })] },
+    { label: 'R9', doc_type: 'other', service: null, card_last4: null, entries: [] },
+    { label: 'R2', doc_type: 'weird', service: null, card_last4: null, entries: [E({ amount: 5 })] }] };
+  const text = 'どうぞ\n```json\n' + JSON.stringify(ans) + '\n```';
+  assert.strictEqual(AiPrompt.classifyAnswer(text).type, 'shots');
+  assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ batch: 'M261217-ABCD', images: [] })).type, 'shots', 'kind が無くても M… で判別');
+  assert.strictEqual(AiPrompt.extractJson(text), null, 'まとめ取り込みの回答を領収書として読まない');
+  const p = AiPrompt.parseShots(text, { labels: ['R1', 'R2'], today: '2026-12-17' });
+  assert.ok(p.ok); assert.strictEqual(p.images.length, 2, '依頼に無い番号（R9）は除く');
+  const im = p.images[0];
+  assert.strictEqual(im.docType, 'payment_history'); assert.strictEqual(im.service, 'alipay');
+  assert.strictEqual(im.entries.length, 2, '1枚の複数の決済を取り出し、日付・金額の無い行は除く');
+  assert.deepStrictEqual([im.entries[0].amount, im.entries[0].cur, im.entries[0].card4, im.entries[0].time], [38, 'CNY', '1234', '12:35']);
+  assert.deepStrictEqual(im.entries[0].alts, ['Starbucks'], '同じ表記の別名は除く');
+  assert.strictEqual(p.images[1].docType, 'other', '知らない種類は other');
+  const sp = AiPrompt.shotsPrompt({ batchId: 'M261217-ABCD', labels: ['R1'], categories: ['食費'] });
+  assert.ok(/M261217-ABCD/.test(sp) && /payment_history/.test(sp) && /payee_alt/.test(sp) && /食費/.test(sp));
+  assert.ok(/撮影日や今日の日付で補わない/.test(AiPrompt.shotRules({})) && /推測しない/.test(AiPrompt.shotRules({})));
+  assert.deepStrictEqual(SC.DOC_LABEL.payment_history, '決済履歴');
+});
+t('まとめ取り込み: 同じ決済をまとめる（複数のスクショ・決済履歴と紙の領収書）・同じ画像の同じ内容は別の決済・カード明細の重なりを除く', () => {
+  const SC = require('../js/shotcore.js');
+  const e = o => Object.assign({ date: '2026-11-05', dateConfident: true, time: null, payee: null, alts: [], amount: 0, cur: 'CNY', jpy: null, fee: null, card4: null, method: null, service: null, orderNo: null, refund: false, cat: null, desc: null }, o);
+  const img = (docType, entries, card4) => ({ docType, service: null, card4: card4 || null, entries });
+  const shots = [
+    { rcId: 'a', image: img('payment_history', [e({ time: '12:35', payee: '星巴克', alts: ['Starbucks'], amount: 38, service: 'alipay', method: 'emoney', card4: '1234' }), e({ time: '18:02', payee: '海底捞', amount: 256.5 }), e({ time: '19:10', payee: '全家', amount: 12 }), e({ time: '19:40', payee: '全家', amount: 12 })]) },
+    { rcId: 'b', image: img('payment_history', [e({ time: '18:02', payee: '海底捞火锅', amount: 256.5 }), e({ time: '19:10', payee: '全家', amount: 12 })]) }, // a と重なったスクショ
+    { rcId: 'c', image: img('paper_receipt', [e({ time: '12:31', payee: 'STARBUCKS COFFEE 上海', amount: 38, cat: '食費' })]) },
+    { rcId: 'd', image: img('paper_receipt', [e({ payee: 'TAXI 上海', amount: 50 })]) },
+    { rcId: 'f', image: img('payment_history', [e({ payee: '滴滴出行', amount: 50 })]) }, // d と金額・日付だけ一致（別名なし・時刻なし）
+    { rcId: 's1', image: img('card_statement', [e({ payee: 'ALIPAY*STARBUCKS', amount: 38, jpy: 812 }), e({ date: '2026-11-06', payee: 'HOTEL', amount: 500, jpy: 10650 }), e({ date: '2026-11-06', payee: 'HOTEL', amount: 500, jpy: 10650 })], '1234') },
+    { rcId: 's2', image: img('card_statement', [e({ date: '2026-11-06', payee: 'HOTEL', amount: 500, jpy: 10650 }), e({ date: '2026-11-07', payee: 'MUSEUM', amount: 60, jpy: 1290 })], '1234') },
+    { rcId: 'x', image: img('other', []) },
+  ];
+  const b = SC.build(shots, { txs: [], cardBy4: l => (l === '1234' ? { id: 'card1' } : null), tripFor: () => 'trip1' });
+  const by = p => b.cands.filter(c => (c.payee || '').includes(p));
+  const sb = by('STARBUCKS');
+  assert.strictEqual(sb.length, 1, '決済履歴と紙の領収書（中国語と英語の店名）を1件に');
+  assert.deepStrictEqual(sb[0].rcIds.sort(), ['a', 'c']); assert.ok(sb[0].alts.includes('星巴克'));
+  assert.strictEqual(sb[0].method, 'card'); assert.strictEqual(sb[0].cardId, 'card1'); assert.strictEqual(sb[0].tripId, 'trip1'); assert.strictEqual(sb[0].cat, '食費');
+  assert.strictEqual(sb[0].conf, 'high');
+  assert.strictEqual(by('海底捞').length, 1, '重なったスクショの同じ決済は1件');
+  assert.strictEqual(b.cands.filter(c => c.payee === '全家').length, 2, '同じ画像の同じ店・同じ金額の2回の決済は別々');
+  const fm = b.cands.filter(c => c.payee === '全家').find(c => c.rcIds.length === 2); assert.ok(fm, '別の画像の同じ時刻の決済はまとめる');
+  const taxi = by('TAXI')[0], didi = by('滴滴')[0];
+  assert.ok(taxi && didi && taxi !== didi, '決め手が無いものはまとめない');
+  assert.strictEqual(taxi.conf, 'low'); assert.ok(taxi.reasons.some(r => /同じ決済の可能性/.test(r)), '要確認にする');
+  // カード明細: 重なって写った行は除き、同じ画像の中の同じ行（2泊分など）は残す
+  const g = b.stmt.groups; assert.strictEqual(g.length, 1); assert.strictEqual(g[0].card4, '1234');
+  assert.strictEqual(g[0].lines.length, 4, JSON.stringify(g[0].lines)); assert.strictEqual(g[0].lines.filter(l => l.payee === 'HOTEL').length, 2); assert.strictEqual(b.stmt.dup, 1);
+  const P = Fin.parseAiStatement({ card_last4: g[0].card4, lines: g[0].lines }); assert.ok(P.ok && P.lines.length === 4 && P.lines[0].foreign === 38 && P.lines[0].cur === 'CNY');
+  assert.strictEqual(b.counts.byType.other, 1);
+  // 候補 → 支出
+  const tx = SC.txOf(sb[0], { burden: 'adv_company', method: '楽天カード', importId: 'M1' });
+  assert.deepStrictEqual([tx.amount, tx.cur, tx.card, tx.burden, tx.src, tx.time], [38, 'CNY', 'card1', 'adv_company', 'shots', '12:35']);
+  assert.ok(tx.receiptIds.length === 2 && tx.payeeAlt.includes('星巴克'));
+});
+t('まとめ取り込み: 登録済みの支出と同じ決済を見つける（二重登録の防止）・別表記の店名でカード明細と照合できる', () => {
+  const SC = require('../js/shotcore.js');
+  const c = { date: '2026-11-05', dateConfident: true, time: '12:35', payee: '星巴克', alts: ['Starbucks'], amount: 38, cur: 'CNY' };
+  const tx = (o) => Object.assign({ kind: 'exp', date: '2026-11-05', cur: 'CNY', amount: 38, rate: 21, jpy: 798, payee: 'Starbucks Coffee' }, o);
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't1' })])[0].id, 't1');
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't2', amount: 39 })]).length, 0, '金額が違う');
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't3', payee: 'KFC' })]).length, 0, '店名も時刻も違う');
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't4', payee: 'KFC', time: '12:40' })])[0].id, 't4', '時刻が一致');
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't5', del: '2026-11-06' })]).length, 0, 'ごみ箱は対象外');
+  const b = SC.build([{ rcId: 'r', image: { docType: 'paper_receipt', entries: [Object.assign({ fee: null, jpy: null, refund: false }, c)] } }], { txs: [tx({ id: 't1' }), tx({ id: 't9', payee: 'STARBUCKS 2' })] });
+  assert.ok(b.cands[0].existingAmb && b.cands[0].conf === 'low', '登録済みの候補が複数なら要確認');
+  // 別表記・決済サービスの接頭辞
+  assert.strictEqual(Fin.payeeSim('ALIPAY*STARBUCKS SHANGHAI', 'Starbucks'), 1);
+  assert.ok(Fin.payeeSim('WECHAT PAY*HAIDILAO', '海底捞') < 0.5);
+  assert.strictEqual(Fin.payeeSimT('WECHAT PAY*HAIDILAO', { payee: '海底捞', payeeAlt: ['Haidilao Hot Pot'] }), 1);
+  const line = { idx: 0, date: '2026-11-05', payee: 'ALIPAY*HAIDILAO', amount: 5480, foreign: 256.5, cur: 'CNY', fp: 'x' };
+  const t1 = { id: 'h1', kind: 'exp', date: '2026-11-05', payee: '海底捞', payeeAlt: ['Haidilao'], cur: 'CNY', amount: 256.5, rate: 0, jpy: 0, method: 'クレジットカード' };
+  const r = Fin.matchStatement([line], [t1], {}, { rateHints: { CNY: 21 } });
+  assert.strictEqual(r[0].status, 'matched', JSON.stringify(r[0]));
+  const ap = Fin.buildApply(r, new Map([[0, 'h1']]), id => (id === 'h1' ? t1 : null), { at: 'now', impId: 'm1', newId: () => 'n' });
+  assert.strictEqual(ap.updates[0].after.billed, 5480); assert.strictEqual(ap.updates[0].after.rate, 21.3645, 'カード明細の円の請求額から実質の為替レートを逆算');
+});
 console.log('\n' + n + ' unit tests passed');

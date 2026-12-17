@@ -31,6 +31,8 @@ const APP_ASSETS = [
   './js/finance.js',
   './js/views3.js',
   './js/bulk.js',
+  './js/shotcore.js',
+  './js/shots.js',
   './js/gptq.js',
   './js/clip.js',
   './js/todo.js',

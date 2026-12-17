@@ -55,6 +55,34 @@ const AiPrompt = (() => {
     additionalProperties: false,
   };
 
+  /* スクリーンショット・領収書の混在の一括取り込み（2026-12-17〜）。1枚の画像から複数の決済を取り出す。
+     doc_type: paper_receipt（紙の領収書）/ e_receipt（電子領収書・注文確認）/ payment_history（Alipay・WeChat Pay などの決済履歴）/ card_statement（カード利用明細）/ other */
+  const SHOT_DOC_TYPES = ['paper_receipt', 'e_receipt', 'payment_history', 'card_statement', 'other'];
+  const SHOT_ENTRY_SCHEMA = {
+    type: 'object',
+    properties: {
+      date: nullable('string'), date_certain: { type: 'boolean' }, time: nullable('string'),
+      payee: nullable('string'), payee_alt: { type: 'array', items: { type: 'string' } },
+      amount: nullable('number'), currency: nullable('string'), amount_jpy: nullable('number'), fee_jpy: nullable('number'),
+      card_last4: nullable('string'), payment_method: { type: 'string', enum: ['cash', 'card', 'emoney', 'unknown'] }, service: nullable('string'),
+      order_no: nullable('string'), refund: { type: 'boolean' }, category: nullable('string'), description: nullable('string'),
+    },
+    required: ['date', 'date_certain', 'time', 'payee', 'payee_alt', 'amount', 'currency', 'amount_jpy', 'fee_jpy', 'card_last4', 'payment_method', 'service', 'order_no', 'refund', 'category', 'description'],
+    additionalProperties: false,
+  };
+  const SHOT_IMAGE_SCHEMA = {
+    type: 'object',
+    properties: { label: { type: 'string' }, doc_type: { type: 'string', enum: SHOT_DOC_TYPES }, service: nullable('string'), card_last4: nullable('string'), entries: { type: 'array', items: SHOT_ENTRY_SCHEMA } },
+    required: ['label', 'doc_type', 'service', 'card_last4', 'entries'],
+    additionalProperties: false,
+  };
+  const SHOTS_SCHEMA = {
+    type: 'object',
+    properties: { batch: nullable('string'), images: { type: 'array', items: SHOT_IMAGE_SCHEMA } },
+    required: ['batch', 'images'],
+    additionalProperties: false,
+  };
+
   const clean = (a, n, len) => (Array.isArray(a) ? a : []).map(x => String(x == null ? '' : x).replace(/[\r\n"`]/g, ' ').trim().slice(0, len || 40)).filter(Boolean).slice(0, n || 60);
 
   /* 読み取りルール（API・ChatGPT 共通）。安全ルール（撮影日を利用日にしない／支払い方法を推測しない等）をAIにも課す */
@@ -141,6 +169,99 @@ const AiPrompt = (() => {
       .concat(text ? ['', '明細のテキスト（コピーした明細・PDF の文字。列は空白で区切られています）:', '```', text, '```'] : []).join('\n');
   }
 
+  /* 混在の一括取り込みの読み取りルール（API・ChatGPT 共通）。安全ルール（撮影日で補わない・支払い方法を推測しない・読めない値は null）は領収書と同じ */
+  function shotRules(ctx) {
+    ctx = ctx || {};
+    const cats = clean(ctx.categories);
+    return [
+      '経費登録のために、領収書・決済履歴・カード利用明細の画像を読み取ってください。日本語・英語・中国語（簡体字・繁体字）が混ざっています。',
+      '各画像の種類（doc_type）を判別してください: paper_receipt＝紙の領収書・レシートの写真、e_receipt＝電子領収書・注文確認・メールの領収書の画面、payment_history＝Alipay（支付宝）・WeChat Pay（微信支付）・PayPay などの決済サービスの支払い履歴・支払い完了の画面、card_statement＝クレジットカードの利用明細（カード会社のアプリ・サイト・PDF）、other＝それ以外（経費と関係ない画像）。',
+      'service: 決済サービスの名前（alipay / wechat / paypay / unionpay / applepay など小文字の英字）。分からなければ null。card_last4: 画像に書かれたカード番号の下4桁（「****1234」「尾号1234」「末尾1234」など）。なければ null。カード番号全体は書かない。',
+      '',
+      'entries: 画像に写っている決済・利用を1件ずつすべて入れてください。1枚の画面に複数の決済（履歴の一覧・明細の複数行）があれば、すべて別々の entry にします。紙の領収書は通常1件。other の画像は entries を空にします。',
+      '- date: 利用日（YYYY-MM-DD・西暦）。「今天」「昨天」「今日」などの相対表記や、年の無い日付で年を推定した場合は date_certain を false。撮影日や今日の日付で補わない。読めなければ null。',
+      '- time: 利用時刻（24時間表記 HH:MM）。決済履歴の時刻は必ず入れる。なければ null。',
+      '- payee: 店名・加盟店名を画像の表記のまま（翻訳しない）。決済履歴の「支付宝-」「财付通-」「ALIPAY*」などの決済サービスの接頭辞は除く。',
+      '- payee_alt: 同じ店の別の言語・表記（中国語・英語・日本語・ローマ字・チェーンの正式名）。画像に書かれている別表記と、よく知られた別名（例: 星巴克 → Starbucks、麦当劳 → McDonald\'s、全家 → FamilyMart）を最大4つ。分からなければ空の配列。',
+      '- amount: 支払った金額（現地通貨、正の数、桁区切りなし・小数点はピリオド）。currency: ISO 4217 の3文字（CNY, HKD, TWD, USD, EUR, JPY など）。「¥」「元」は中国の決済履歴・中国の店なら CNY。判断できなければ null。',
+      '- amount_jpy: カード利用明細で日本円の請求額が書かれていればその数値（外貨の利用でも円の請求額）。それ以外は null。fee_jpy: 海外事務手数料が別に書かれていれば円の金額、なければ null。',
+      '- payment_method: 画像に書かれている場合のみ。現金→cash、クレジットカード（VISA・Master・JCB・AMEX・信用卡）→card、決済サービス・電子マネー→emoney。カード利用明細の行は card。書かれていなければ unknown（推測しない）。',
+      '- order_no: 注文番号・取引番号・交易单号・商户单号・領収書番号（あれば。同じ決済が別の画像にも写っているかの判定に使う）。',
+      '- refund: 返金・取消・退款・マイナスの金額なら true（amount は正の数で書く）。',
+      '- category: 次の一覧から最も適切なものを1つ（判断できなければ null）: ' + (cats.length ? cats.join(' / ') : '（一覧なし: null）'),
+      '- description: 品目の要約（20文字以内、なければ null）。',
+      '合計・残高・ポイント・前回請求額・広告・「余额」などの利用ではない行は入れない。画面の上端・下端で切れている行は、日付（または時刻）と金額の両方が読める場合だけ入れる。読めない項目は null にし、推測で埋めないこと。',
+    ].join('\n');
+  }
+  /* ChatGPT（半自動）用。バッチ番号は M で始まる（K＝領収書・S＝カード明細と区別して取り込み先を決める） */
+  function shotsPrompt(ctx) {
+    const labels = clean(ctx.labels, 50, 8);
+    return [
+      '【経費アプリ用・スクリーンショットと領収書のまとめ読み取り】バッチID: ' + ctx.batchId + '（画像 ' + labels.length + ' 枚: ' + labels.join(', ') + '）',
+      '',
+      shotRules(ctx),
+      '',
+      '各画像の上部の白い帯に、番号（R1 など）とバッチID が印字されています。label には帯の番号を、image_batch には帯に印字されたバッチIDをそのまま入れてください。帯のバッチIDが ' + ctx.batchId + ' ではない画像は結果から除いてください。',
+      '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。画像の枚数分（' + labels.length + ' 件）の images を必ず返してください。',
+      '{"batch":"' + ctx.batchId + '","kind":"shots","images":[{"label":"R1","image_batch":"' + ctx.batchId + '","doc_type":"payment_history","service":"alipay","card_last4":null,"entries":[{"date":"2026-11-05","date_certain":true,"time":"12:35","payee":"星巴克","payee_alt":["Starbucks"],"amount":38.00,"currency":"CNY","amount_jpy":null,"fee_jpy":null,"card_last4":null,"payment_method":"emoney","service":"alipay","order_no":null,"refund":false,"category":null,"description":"コーヒー"}]}]}',
+    ].join('\n');
+  }
+  function shotsApiPrompt(ctx) {
+    return shotRules(ctx) + '\n\n画像は ' + ((ctx && ctx.count) || 1) + ' 枚です。各画像の直前のテキストがその画像の番号（label）です。batch には null を入れてください。';
+  }
+  const isShotsObj = v => !!v && typeof v === 'object' && !Array.isArray(v) && (/^shots?$/i.test(String(v.kind || '')) || (!v.kind && /^M\d{6}-/i.test(String(v.batch || ''))) || (!v.kind && Array.isArray(v.images) && !Array.isArray(v.receipts) && !Array.isArray(v.lines)));
+  /* 回答の1画像分を正規化する。不正な値は捨てる（金額・日付が読めない決済は除外して数を返す） */
+  function normalizeShotImage(raw, ctx) {
+    ctx = ctx || {};
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const docType = SHOT_DOC_TYPES.includes(r.doc_type) ? r.doc_type : 'other';
+    const l4 = v => { const d = String(v == null ? '' : v).replace(/\D/g, ''); return d.length >= 4 ? d.slice(-4) : null; };
+    const svc = v => { const s = String(v == null ? '' : v).toLowerCase().replace(/[^a-z]/g, ''); return !s ? null : /alipay|zhifubao/.test(s) ? 'alipay' : /wechat|weixin|tenpay|wxpay/.test(s) ? 'wechat' : s.slice(0, 20); };
+    const imgSvc = svc(r.service), imgCard = l4(r.card_last4);
+    const cats = Array.isArray(ctx.categories) ? ctx.categories : null;
+    const entries = [], bad = [];
+    const rawN = Array.isArray(r.entries) ? r.entries.length : 0;
+    // 画像全体のカード番号は、カード明細と1件だけの画面にだけ当てはめる（決済履歴の一覧では一部の決済のカードのことがある）
+    const imgCardFor = docType === 'card_statement' || rawN === 1 ? imgCard : null;
+    (Array.isArray(r.entries) ? r.entries : []).forEach((e, i) => {
+      if (!e || typeof e !== 'object') return;
+      const amount = numOrNull(e.amount), jpy = numOrNull(e.amount_jpy), date = validDate(e.date, ctx.today);
+      const amt = amount != null && Math.abs(amount) > 0 && Math.abs(amount) < 1e9 ? Math.round(Math.abs(amount) * 100) / 100 : null;
+      const yen = jpy != null && Math.abs(jpy) > 0 && Math.abs(jpy) < 1e9 ? Math.round(Math.abs(jpy)) : null;
+      if (!date || (amt == null && yen == null)) { bad.push(i); return; }
+      let cur = typeof e.currency === 'string' && /^[A-Za-z]{3}$/.test(e.currency.trim()) ? e.currency.trim().toUpperCase() : null;
+      const payee = str(e.payee, 60);
+      const alts = (Array.isArray(e.payee_alt) ? e.payee_alt : []).map(x => str(x, 60)).filter(x => x && x !== payee).filter((x, j, a) => a.indexOf(x) === j).slice(0, 4);
+      const time = typeof e.time === 'string' && /^([01]?\d|2[0-3]):[0-5]\d/.test(e.time.trim()) ? e.time.trim().slice(0, 5).padStart(5, '0') : null;
+      const o = { date, dateConfident: e.date_certain === true, time, payee, alts, amount: amt != null ? amt : yen, cur: amt != null ? cur : 'JPY',
+        jpy: docType === 'card_statement' ? (yen != null ? yen : (cur === 'JPY' && amt != null ? Math.round(amt) : null)) : null,
+        fee: numOrNull(e.fee_jpy) > 0 ? Math.round(numOrNull(e.fee_jpy)) : null,
+        card4: l4(e.card_last4) || imgCardFor, method: ['cash', 'card', 'emoney'].includes(e.payment_method) ? e.payment_method : null,
+        service: svc(e.service) || imgSvc, orderNo: str(e.order_no, 40), refund: e.refund === true,
+        cat: e.category && (!cats || cats.includes(e.category)) ? String(e.category) : null, desc: str(e.description, 30) };
+      if (docType === 'card_statement' && o.jpy == null && o.cur && o.cur !== 'JPY') { /* 円の請求額が無い外貨の行（未確定の利用など）: 外貨のまま */ }
+      entries.push(o);
+    });
+    return { label: normLabel(r.label), docType, service: imgSvc, card4: imgCard, entries, bad: bad.length };
+  }
+  /* 回答全体を検証。labels（このバッチの番号）に無い番号・重複は無視する */
+  function parseShots(textOrObj, ctx) {
+    ctx = ctx || {};
+    const obj = typeof textOrObj === 'string' ? extractAny(textOrObj) : textOrObj;
+    const list = obj && (Array.isArray(obj.images) ? obj.images : Array.isArray(obj) ? obj : null);
+    if (!list) return { ok: false, error: '読み取り結果（JSON の images）が見つかりませんでした。ChatGPT の回答全体をコピーしたか確認してください。' };
+    const allowed = ctx.labels ? new Set(ctx.labels.map(normLabel)) : null, seen = new Set(), images = [];
+    list.forEach((raw, i) => {
+      const im = normalizeShotImage(raw, ctx);
+      if (!im.label && ctx.labels && list.length === ctx.labels.length) im.label = normLabel(ctx.labels[i]);
+      if (!im.label || seen.has(im.label) || (allowed && !allowed.has(im.label))) return;
+      im.imageBatch = raw && typeof raw.image_batch === 'string' ? raw.image_batch.trim().toUpperCase() : null;
+      seen.add(im.label); images.push(im);
+    });
+    const missing = ctx.labels ? ctx.labels.map(normLabel).filter(l => !seen.has(l)) : [];
+    return { ok: images.length > 0, batch: obj && typeof obj.batch === 'string' ? obj.batch : null, images, missing, error: images.length ? null : '読み取り結果に、このバッチの画像の番号が含まれていませんでした。' };
+  }
+
   /* 明細のテキストを API の1回分（3万文字まで）ずつ、行の区切りで分ける */
   const STMT_TEXT_CHUNK = 30000;
   function splitStatementText(text) {
@@ -177,6 +298,7 @@ const AiPrompt = (() => {
   function classifyAnswer(text) {
     const v = extractAny(text);
     if (!v) return { type: 'unknown', obj: null, batch: null };
+    if (isShotsObj(v)) return { type: 'shots', obj: v, batch: v.batch || null };
     if (isStatementObj(v)) return { type: 'statement', obj: v, batch: v.batch || null };
     if (Array.isArray(v) || Array.isArray(v.receipts) || Array.isArray(v.items) || /^receipts?$/i.test(String(v.kind || '')) || /^K\d{6}-/i.test(String(v.batch || '')) || v.label || v.total != null) return { type: 'receipt', obj: v, batch: (!Array.isArray(v) && v.batch) || null };
     return { type: 'unknown', obj: v, batch: v.batch || null };
@@ -199,7 +321,7 @@ const AiPrompt = (() => {
         if (Array.isArray(v)) return { batch: null, receipts: v };
         if (v && typeof v === 'object') {
           // カード利用明細の回答は領収書として読まない（中の lines の配列を領収書と誤認して、バッチ番号が無いと判定していた）
-          if (isStatementObj(v)) return null;
+          if (isStatementObj(v) || isShotsObj(v)) return null;
           if (Array.isArray(v.receipts)) return v;
           if (Array.isArray(v.items)) return { batch: v.batch || null, receipts: v.items };
           if (v.label || v.total != null) return { batch: v.batch || null, receipts: [v] };
@@ -319,6 +441,6 @@ const AiPrompt = (() => {
     return { model, name: p.name, perReceiptUsd: usd, perReceiptJpy: usd * USD_JPY, perReceiptUsdHigh: high, perReceiptJpyHigh: high * USD_JPY, monthly: [100, 300, 500].map(row), usdJpy: USD_JPY, receiptsPerDollar: Math.floor(1 / high) };
   }
 
-  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, STATEMENT_SCHEMA, rules, chatgptPrompt, statementPrompt, statementApiPrompt, splitStatementText, mergeStatementPages, apiPrompt, extractJson, extractAny, classifyAnswer, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
+  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, STATEMENT_SCHEMA, SHOTS_SCHEMA, SHOT_DOC_TYPES, shotRules, shotsPrompt, shotsApiPrompt, parseShots, normalizeShotImage, rules, chatgptPrompt, statementPrompt, statementApiPrompt, splitStatementText, mergeStatementPages, apiPrompt, extractJson, extractAny, classifyAnswer, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
 })();
 if (typeof module !== 'undefined') module.exports = AiPrompt;

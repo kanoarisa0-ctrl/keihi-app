@@ -39,7 +39,7 @@ const HomeTodo = (() => {
     const ready = typeof AI !== 'undefined' ? new Set(AI.readyForReview().map(r => r.id)) : new Set();
     let todo = 0;
     // Receipts.status は取引が無い（ごみ箱にある場合を含む）領収書だけを new / review にする
-    for (const rc of Store.rcs()) if (!ready.has(rc.id) && ['new', 'review'].includes(Receipts.status(rc))) todo++;
+    for (const rc of Store.rcs()) if (!ready.has(rc.id) && !rc.shot && ['new', 'review'].includes(Receipts.status(rc))) todo++; // まとめ取り込み中の画像は別の項目
     return { todo, ready: ready.size };
   }
 
@@ -57,6 +57,11 @@ const HomeTodo = (() => {
     }
     add({ id: 'receipts', icon: 'receipt', label: '未処理の領収書', count: rc.todo, tone: 'warn', href: '#receipts?tab=todo',
       hint: action ? '撮影した領収書をまとめて読み取って登録できます' : '撮影した領収書を取引として登録しましょう', action });
+    // まとめ取り込み（スクリーンショット・領収書の混在）の途中
+    if (typeof Shots !== 'undefined' && Shots.active()) {
+      const n = Store.rcs().filter(r => r.shot && ['new', 'review'].includes(Receipts.status(r))).length;
+      add({ id: 'shots', icon: 'image', label: 'まとめ取り込みの続き', count: n, tone: 'warn', href: '#home', hint: 'スクリーンショット・領収書の読み取りと登録の続き', action: { label: '続ける', fn: () => Shots.open() } });
+    }
     // 2. AIの読み取り結果の確認待ち
     add({ id: 'ai-review', icon: 'spark', label: 'AI読み取り結果の確認待ち', count: rc.ready, tone: 'warn', onclick: () => AI.openReview(), hint: '内容を確認して、まとめて登録できます' });
     // 2b. ChatGPT の回答待ち（領収書とカード利用明細の件数を区別。0件なら表示しない）

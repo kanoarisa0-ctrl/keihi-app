@@ -850,6 +850,7 @@ App.views.card = root => {
      領収書の回答（kind: receipts・バッチ K…）が貼り付けられたら、領収書の取り込みへ回す（どちらの画面から貼り付けても正しく処理する） */
   function importStatementText(text, m, onOk) {
     const kind = AiPrompt.classifyAnswer(text);
+    if (kind.type === 'shots') { if (onOk) onOk(); return typeof Shots !== 'undefined' ? Shots.importAnswer(text) : '読み取れませんでした'; }
     if (kind.type === 'receipt') {
       if (onOk) onOk();
       toast('領収書の読み取り結果です（バッチ ' + (kind.batch || '番号なし') + '）。領収書として取り込みます', 'ok');
