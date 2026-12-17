@@ -1,6 +1,8 @@
 /* 既存データの移行 E2E（実Chromium）。
    M1. 本番で使われていた v2.2.0 のアプリ本体（git の履歴から取り出す）でデータ・領収書画像・設定を作り、
        同じアドレスで最新版に更新しても、すべてそのまま読めて編集・保存できる（実際の公開と同じ流れ。Service Worker の更新を含む）
+   M4. 公開前の版（develop）で作ったまとめ取り込みの新しい項目（txIds・shot・shotRes・payeeAlt・返金）を、
+       本番 v2.14.2 に戻しても読めて、画面がすべて開き、旧版で編集しても新しい項目が消えない（公開後に戻す場合の安全確認）
    M2. 最初期（DB version 2）の形のデータベースからでも、データを消さずに現行の形へ移行できる
    実行: node test/migrate-e2e.js   （M1 は git が使えない環境では省略して表示する） */
 const { chromium } = require('playwright');
@@ -9,6 +11,7 @@ const { execSync } = require('child_process');
 const PORT = +process.env.MIGRATE_E2E_PORT || 8778, BASE = `http://localhost:${PORT}/keihi-app/`;
 const ROOT_NEW = path.join(__dirname, '..');
 const OLD_COMMIT = '1fd060b'; // 本番 v2.2.0（2026-12-02 時点の main）
+const PROD_COMMIT = '7d9d2e6'; // 本番 v2.14.2（2026-12-16 公開）。公開後に戻す先
 const results = [];
 async function step(name, f) {
   try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
@@ -133,6 +136,79 @@ const server = http.createServer((req, res) => {
     await ctx.close();
   });
 
+
+  /* 公開後に不具合が出て本番 v2.14.2 に戻した場合でも、新しい版で作ったデータが読めて壊れないこと */
+  let prodDir = null;
+  try {
+    prodDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keihi-prod-'));
+    execSync(`git archive ${PROD_COMMIT} index.html manifest.json service-worker.js js vendor icons | tar -x -C "${prodDir}"`, { cwd: ROOT_NEW, stdio: 'pipe' });
+  } catch (e) { prodDir = null; console.log('（git の履歴から v2.14.2 を取り出せないため M4 を省略します: ' + String(e.message).split('\n')[0] + '）'); }
+  if (prodDir) await step('M4. 新しい版のまとめ取り込みのデータ（txIds・shot・shotRes・payeeAlt・返金）を本番 v2.14.2 に戻しても読めて、全画面が開き、旧版で編集しても新しい項目が消えない', async () => {
+    root = ROOT_NEW;
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await ctx.newPage();
+    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    await page.goto(BASE, { waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+    const newVer = await page.evaluate(() => APP_VERSION);
+    const made = await page.evaluate(async () => {
+      const c = document.createElement('canvas'); c.width = 120; c.height = 160; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 120, 160);
+      const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+      const ref = await Store.saveImage('m4-rc', blob);
+      const at = new Date().toISOString();
+      Store.put('rc', Object.assign({ id: 'm4-rc', status: 'done', name: 'shot.png', size: blob.size, txId: 'm4-t1', txIds: ['m4-t1', 'm4-t2'], shot: { sess: 'M1', at },
+        shotRes: { at, via: 'chatgpt', docType: 'wallet', entries: [{ date: '2026-12-10', time: '12:30', payee: '星巴克', alts: ['Starbucks'], amount: 38, cur: 'CNY' }] } }, ref));
+      Store.put('tx', { id: 'm4-t1', kind: 'exp', date: '2026-12-10', time: '12:30', amount: 38, cur: 'CNY', rate: 21, jpy: 798, payee: '星巴克', payeeAlt: ['Starbucks'], cat: '食費', method: 'Alipay', burden: 'self', tax: 'review',
+        src: 'shots', importId: 'M1', receiptIds: ['m4-rc'], refunds: [{ date: '2026-12-11', jpy: 200, at, imp: 'M1', line: 'r1' }], refundJpy: 200 });
+      Store.put('tx', { id: 'm4-t2', kind: 'exp', date: '2026-12-10', amount: 12, cur: 'CNY', rate: 21, jpy: 252, payee: '全家', payeeAlt: ['FamilyMart'], cat: '食費', burden: 'self', tax: 'review', src: 'shots', importId: 'M1', receiptIds: ['m4-rc'] });
+      await Store.written('m4-t2'); await Store.written('m4-rc');
+      return { txs: Store.txs().length, size: blob.size };
+    });
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 30000 }).catch(() => {});
+    // ---- 本番 v2.14.2 に戻す（git revert で公開を取り消したのと同じ）----
+    root = prodDir;
+    let ver = newVer; const end = Date.now() + 90000;
+    while (Date.now() < end) {
+      try {
+        await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+        await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); }).catch(() => {});
+        await page.waitForTimeout(1500);
+        ver = await page.evaluate(() => APP_VERSION);
+        if (ver === '2.14.2') break;
+      } catch (e) { }
+    }
+    assert.strictEqual(ver, '2.14.2', '本番の版に戻らない');
+    await page.waitForFunction(() => typeof Store !== 'undefined' && Store.st && Store.st.tx && Store.st.tx.get('m4-t1'), null, { timeout: 30000 });
+    const old = await page.evaluate(async () => { const rc = Store.st.rc.get('m4-rc'); const b = await Store.imageBlob(rc); const t = Store.st.tx.get('m4-t1');
+      return { n: Store.txs().length, size: b && b.size, eff: Calc.eff ? Calc.eff(t) : null }; });
+    assert.strictEqual(old.n, made.txs, '旧版で取引の件数が変わった');
+    assert.strictEqual(old.size, made.size, '旧版で画像が読めない');
+    for (const h of ['home', 'tx', 'receipts', 'analysis', 'settle', 'card', 'trips', 'tax', 'export', 'config']) { await page.evaluate(x => { location.hash = x; }, h); await page.waitForTimeout(250); }
+    // 旧版で開いて編集・保存（新しい項目を知らない入力画面でも消さない）
+    await page.evaluate(() => openTxForm('exp', Store.st.tx.get('m4-t1'))); await page.waitForSelector('#f-cur');
+    await page.locator('#f-cat .pick-btn[data-v]', { hasText: '交通費' }).first().click();
+    await page.click('#tx-save'); await page.waitForTimeout(500);
+    await page.evaluate(() => Store.written('m4-t1'));
+    // ---- もう一度新しい版を公開 ----
+    root = ROOT_NEW; ver = '2.14.2'; const end2 = Date.now() + 90000;
+    while (Date.now() < end2) {
+      try {
+        await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+        await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); }).catch(() => {});
+        await page.waitForTimeout(1500);
+        ver = await page.evaluate(() => APP_VERSION);
+        if (ver === newVer) break;
+      } catch (e) { }
+    }
+    assert.strictEqual(ver, newVer, '新しい版に戻らない');
+    await page.waitForFunction(() => typeof Store !== 'undefined' && Store.st && Store.st.tx && Store.st.tx.get('m4-t1'), null, { timeout: 30000 });
+    const back = await page.evaluate(() => { const t = Store.st.tx.get('m4-t1'), rc = Store.st.rc.get('m4-rc');
+      return { cat: t.cat, alt: (t.payeeAlt || []).join(), refund: t.refundJpy, refunds: (t.refunds || []).length, src: t.src, txIds: (rc.txIds || []).join(), shot: !!rc.shot, res: !!rc.shotRes, n: Store.txs().length }; });
+    assert.deepStrictEqual(back, { cat: '交通費', alt: 'Starbucks', refund: 200, refunds: 1, src: 'shots', txIds: 'm4-t1,m4-t2', shot: true, res: true, n: made.txs }, '旧版での編集で新しい項目が消えた');
+    const pe = errors.filter(e => !/Failed to fetch|NetworkError|Load failed/.test(e));
+    assert.deepStrictEqual(pe, [], '画面エラー: ' + pe.join(' / '));
+    await ctx.close();
+  });
+
   await step('M2. 最初期（DB version 2：misc にキー指定なし・images のキーが assetId・settings ストアあり）のデータベースからでも、データを消さずに移行して保存できる', async () => {
     root = ROOT_NEW;
     const ctx = await browser.newContext({ serviceWorkers: 'block' });
@@ -201,6 +277,7 @@ const server = http.createServer((req, res) => {
 
   await browser.close(); server.close();
   if (oldDir) fs.rmSync(oldDir, { recursive: true, force: true });
+  if (prodDir) fs.rmSync(prodDir, { recursive: true, force: true });
   const pass = results.filter(r => r[0] === 'PASS').length;
   console.log('\n=== 結果（データ移行） ===\n' + pass + '/' + results.length + ' PASS');
   process.exit(pass === results.length ? 0 : 1);

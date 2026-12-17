@@ -55,6 +55,7 @@ iPhone / Mac のアプリ（端末の IndexedDB が常に正本）
 
 中継サーバーの公開（Cloudflare のアカウント作成・公開）は Claude API の設定と共通です（`worker/README.md`）。同期のためだけの追加の設定はありません（`wrangler.toml` に同期の保存先が入っているので、公開すると一緒に有効になります）。
 
+   > 2026-12-17：Claude API の設定（docs/AI_SETUP_STEPS.md ①〜⑥）を先に済ませると、下の2・3の URL の入力と Face ID は不要（同期の画面が AI の URL を自動で入れ、本人確認も共有する）。短縮版の手順は docs/RELEASE_SAFETY_CHECK.md 5章
 1. **iPhone で暗号化バックアップ**（2026-12-13 作成済み。始める直前にもう一度作るのがおすすめ）
 2. **iPhone**：ホーム画面のアプリ → メニュー → 設定 →「iPhone と Mac の同期」に中継サーバーの URL を入れて「保存」
 3. 「本人確認して同期を始める」→ Face ID（初回は「この端末を登録」で登録コード → Face ID）
