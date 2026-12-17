@@ -87,7 +87,8 @@
 
 ### 3. iPhone と Mac の同期を使う（無料）
 - **2026-12-14：Cloudflare 版に変更**（本人が A を選択、K-36）。手順は docs/cloudflare/SYNC_SETUP.md 4章。下の Supabase の手順（2026-12-14 以前）は予備として残す。Mac の確認は手元に戻ってから
-- [ ] 中継サーバーの公開（Claude API と共通。⑤のスレッドが案内）
+- [x] 中継サーバーの公開（2026-12-17、本人の承認。MY FINANCE 専用の Cloudflare アカウント）
+- [ ] 登録コード（SETUP_CODE）を Cloudflare に登録（⑤のスレッドが案内中。登録すると同期も使える）
 - [ ] アプリの本番公開（同期の設定画面の Cloudflare 対応は `develop` にだけある。公開の前に暗号化バックアップ →「公開して」の指示）
 - [ ] iPhone：設定 →「iPhone と Mac の同期」に中継サーバーの URL →「本人確認して同期を始める」→ 件数の確認で「送って同期を始める」（**直前に最終確認**）
 - [ ] Mac（手元に戻ってから）：Mac のデータを確認 → 同じ URL → Touch ID / Face ID → 同期
