@@ -550,6 +550,7 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=registered] b') && document.querySelector('#gpt-prog [data-k=registered] b').textContent === '4', null, { timeout: 15000 });
     // v2.14.1 の端末の設定（写真の方式・送り方ごとの枚数）に戻してから「更新」（読み込み直し）
     await page.evaluate(() => { const c = AI.cfg(); delete c.gptViaV; delete c.gptChunk; c.gptVia = 'photos'; c.gptChunkPhotos = 4; localStorage.setItem('kh_ai_cfg', JSON.stringify(c)); Sheet.closeAll(); });
+    await page.evaluate(() => Store.flush()); // 登録の書き込みが端末に保存されてから読み込み直す（待たないと、保存の途中で読み込み直して結果が毎回変わる）
     await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
     assert.deepStrictEqual(await page.evaluate(() => [AI.cfg().gptVia, AI.cfg().gptChunk]), ['share', 4]);
     await page.click('#ai-run-continue'); await waitReady();

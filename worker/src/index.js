@@ -16,6 +16,7 @@
      POST /v1/auth/logout-all                                  … すべての端末をログアウト
      GET  /v1/status                                           … 今月の利用額・上限・登録端末
      POST /v1/extract                                          … 領収書画像（最大5枚）を読み取る
+     POST /v1/extract-statement                                … カード利用明細（画像1〜2ページ または 明細のテキスト）を読み取る（2026-12-16〜）
      iPhone と Mac の同期（sync.js。同じ本人確認のセッションを使う。2026-12-14〜）:
      GET  /v1/sync/me                                          … 利用者ID・使用量
      GET  /v1/sync/pull?after=N&limit=M                        … 受信（rev の順）
@@ -94,6 +95,18 @@ function validateItems(body) {
   return null;
 }
 
+/* Claude API のエラーをアプリ向けの理由に変える（領収書・明細で共通） */
+function upstreamError(e) {
+  // クレジット残高の不足・Console で本人が設定した月の上限・利用段階の月上限：続けて送っても失敗するので、アプリに止めてもらう
+  if (isBillingStop(e)) return json({ error: 'upstream_billing', message: 'Anthropic のクレジット残高が不足しているか、Console の月の利用上限に達しました（Console の Billing・Spend limits を確認）。画像は端末に保存されています' }, 402);
+  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return json({ error: 'upstream_auth', message: 'Claude API のキーが無効か、権限がありません（中継サーバーの ANTHROPIC_API_KEY を確認）' }, 502);
+  if (e instanceof Anthropic.RateLimitError) return json({ error: 'upstream_rate_limit', message: 'Claude API が混み合っています。しばらくしてから再度お試しください' }, 503);
+  if (e instanceof Anthropic.BadRequestError) return json({ error: 'upstream_bad_request', message: 'Claude API が要求を受け付けませんでした: ' + String(e.message || '').slice(0, 200) }, 502);
+  if (e instanceof Anthropic.APIConnectionError) return json({ error: 'upstream_unreachable', message: 'Claude API に接続できませんでした' }, 503);
+  if (e instanceof Anthropic.APIError) return json({ error: 'upstream_error', message: 'Claude API でエラーが発生しました（' + e.status + '）' }, 502);
+  return json({ error: 'internal', message: '読み取り中にエラーが発生しました' }, 500);
+}
+
 async function handleExtract(request, env, cfg, deps) {
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: 'bad_request', message: 'JSONではありません' }, 400); }
@@ -125,14 +138,7 @@ async function handleExtract(request, env, cfg, deps) {
   } catch (e) {
     // API が要求を処理しなかった場合（認証・混雑・接続エラー等）は課金されないため、予約を0円で確定する
     await guard(env, 'settle', { reservation, actualUsd: 0 }).catch(() => {});
-    // クレジット残高の不足・Console で本人が設定した月の上限・利用段階の月上限：続けて送っても失敗するので、アプリに止めてもらう
-    if (isBillingStop(e)) return json({ error: 'upstream_billing', message: 'Anthropic のクレジット残高が不足しているか、Console の月の利用上限に達しました（Console の Billing・Spend limits を確認）。画像は端末に保存されています' }, 402);
-    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return json({ error: 'upstream_auth', message: 'Claude API のキーが無効か、権限がありません（中継サーバーの ANTHROPIC_API_KEY を確認）' }, 502);
-    if (e instanceof Anthropic.RateLimitError) return json({ error: 'upstream_rate_limit', message: 'Claude API が混み合っています。しばらくしてから再度お試しください' }, 503);
-    if (e instanceof Anthropic.BadRequestError) return json({ error: 'upstream_bad_request', message: 'Claude API が要求を受け付けませんでした: ' + String(e.message || '').slice(0, 200) }, 502);
-    if (e instanceof Anthropic.APIConnectionError) return json({ error: 'upstream_unreachable', message: 'Claude API に接続できませんでした' }, 503);
-    if (e instanceof Anthropic.APIError) return json({ error: 'upstream_error', message: 'Claude API でエラーが発生しました（' + e.status + '）' }, 502);
-    return json({ error: 'internal', message: '読み取り中にエラーが発生しました' }, 500);
+    return upstreamError(e);
   }
 
   // 実際の使用量から費用を確定（読み取り結果が使えなくても、課金された分は必ず記録する）
@@ -151,6 +157,54 @@ async function handleExtract(request, env, cfg, deps) {
   if (!parsed || !Array.isArray(parsed.receipts)) return json(Object.assign({ error: 'bad_output', message: 'AIの回答を解釈できませんでした' }, meta), 502);
   // 検証・正規化はアプリ側で AiPrompt.parseResult を使って行う（サーバーとアプリで同じ規則）
   return json(Object.assign({ receipts: parsed.receipts }, meta));
+}
+
+/* カード利用明細の読み取り（2026-12-16〜）。画像（PDF はアプリで画像か文字にしてから送る）または明細のテキスト。
+   無料プランの CPU 時間の制限があるため、アプリは1ページずつ送る。費用の予約・確定・エラーの扱いは領収書と同じ */
+const STMT_MAX_IMAGES = 2, STMT_MAX_TEXT = 40000, STMT_MAX_OUTPUT_TOKENS = 12000;
+async function handleStatement(request, env, cfg, deps) {
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'bad_request', message: 'JSONではありません' }, 400); }
+  const items = Array.isArray(body && body.items) ? body.items : [], text = typeof (body && body.text) === 'string' ? body.text.trim() : '';
+  if (!items.length && !text) return json({ error: 'bad_request', message: '明細の画像かテキストがありません' }, 400);
+  if (items.length > STMT_MAX_IMAGES) return json({ error: 'bad_request', message: '一度に送れる明細の画像は ' + STMT_MAX_IMAGES + ' ページまでです' }, 400);
+  if (text.length > STMT_MAX_TEXT) return json({ error: 'bad_request', message: '明細のテキストが長すぎます（' + STMT_MAX_TEXT + '文字まで）' }, 400);
+  for (const it of items) {
+    if (!it || typeof it.data !== 'string' || !/^[A-Za-z0-9+/=]+$/.test(it.data.slice(0, 200))) return json({ error: 'bad_request', message: '画像データの形式が正しくありません' }, 400);
+    if (!ALLOWED_MIME.has(it.mime) || it.mime === 'application/pdf') return json({ error: 'bad_request', message: '対応していないファイル形式です: ' + it.mime }, 400);
+    if (it.data.length > MAX_ITEM_B64) return json({ error: 'bad_request', message: '画像が大きすぎます（1枚5MBまで）' }, 400);
+  }
+  const price = priceOf(cfg.model);
+  // テキストは1文字1トークン以上にはならない（日本語でも多めの見積もり）
+  const worst = costUsd(price, WORST_INPUT_TOKENS_PER_ITEM * items.length + text.length + 3000, STMT_MAX_OUTPUT_TOKENS);
+  const { reservation } = await guard(env, 'reserve', { token: bearer(request), worstUsd: worst, items: Math.max(1, items.length), budgetUsd: cfg.budget, dailyMax: cfg.dailyMax });
+  const card = body.context && typeof body.context.card === 'string' ? body.context.card : '';
+  const content = items.map(it => ({ type: 'image', source: { type: 'base64', media_type: it.mime, data: it.data } }));
+  content.push({ type: 'text', text: AiPrompt.statementApiPrompt({ card, text }) });
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, baseURL: env.ANTHROPIC_BASE_URL || undefined, maxRetries: 1, timeout: 90 * 1000, fetch: deps && deps.fetch });
+  let msg;
+  try {
+    msg = await client.messages.create({
+      model: cfg.model,
+      max_tokens: STMT_MAX_OUTPUT_TOKENS,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: AiPrompt.STATEMENT_SCHEMA } },
+      messages: [{ role: 'user', content }],
+    });
+  } catch (e) {
+    await guard(env, 'settle', { reservation, actualUsd: 0 }).catch(() => {});
+    return upstreamError(e);
+  }
+  const u = msg.usage || {};
+  const inTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), outTok = u.output_tokens || 0;
+  const spent = costUsd(price, inTok, outTok);
+  const settled = await guard(env, 'settle', { reservation, actualUsd: spent });
+  const meta = { model: msg.model || cfg.model, costUsd: Math.round(spent * 1e6) / 1e6, spentUsd: Math.round((settled.spentUsd || 0) * 10000) / 10000, budgetUsd: cfg.budget, usage: { input: inTok, output: outTok } };
+  if (msg.stop_reason === 'refusal') return json(Object.assign({ error: 'refused', message: 'AIがこの明細の読み取りを断りました' }, meta), 422);
+  if (msg.stop_reason === 'max_tokens') return json(Object.assign({ error: 'truncated', message: '明細の行が多すぎて途中で切れました。ページを分けて読み取ってください' }, meta), 422);
+  let parsed = null;
+  try { parsed = JSON.parse((msg.content || []).filter(b => b.type === 'text').map(b => b.text).join('')); } catch (e) { /* 下でエラー */ }
+  if (!parsed || !Array.isArray(parsed.lines)) return json(Object.assign({ error: 'bad_output', message: 'AIの回答を解釈できませんでした' }, meta), 502);
+  return json(Object.assign({ statement: { kind: 'card_statement', card_last4: parsed.card_last4 || null, lines: parsed.lines } }, meta));
 }
 
 /* 同期：Guard でセッションを確認して利用者IDを得てから、SyncStore（1つのインスタンス）に渡す */
@@ -200,12 +254,13 @@ async function route(request, env, cfg, deps) {
   if (m === 'GET' && p === '/v1/auth/devices') return json(await guard(env, 'devices', { token: bearer(request) }));
   if (m === 'POST' && p === '/v1/auth/revoke') return json(await guard(env, 'revokeDevice', { token: bearer(request), deviceId: body.deviceId }));
   if (m === 'POST' && p === '/v1/auth/logout-all') return json(await guard(env, 'logoutAll', { token: bearer(request) }));
-  if (cfg.aiProblems.length && (p === '/v1/extract' || p === '/v1/status')) return json({ error: 'not_configured', message: '中継サーバーの設定が完了していません: ' + cfg.aiProblems.join(' / ') }, 503);
+  if (cfg.aiProblems.length && (p === '/v1/extract' || p === '/v1/extract-statement' || p === '/v1/status')) return json({ error: 'not_configured', message: '中継サーバーの設定が完了していません: ' + cfg.aiProblems.join(' / ') }, 503);
   if (m === 'GET' && p === '/v1/status') {
     const st = await guard(env, 'status', { token: bearer(request) });
     return json(Object.assign({ ok: true, problems: [], model: cfg.model, modelName: (priceOf(cfg.model) || {}).name || cfg.model, budgetUsd: cfg.budget, dailyMax: cfg.dailyMax, estimate: AiPrompt.estimate(cfg.model) }, st, { spentUsd: Math.round(st.spentUsd * 10000) / 10000 }));
   }
   if (m === 'POST' && p === '/v1/extract') return handleExtract(request, env, cfg, deps);
+  if (m === 'POST' && p === '/v1/extract-statement') return handleStatement(request, env, cfg, deps);
   return json({ error: 'not_found' }, 404);
 }
 
