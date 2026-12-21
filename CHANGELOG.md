@@ -122,6 +122,11 @@
 - 公開前の安全確認・戻す場合の確認・データ保護の再確認・実機確認の振り分け・同期の開始の短縮手順を **docs/RELEASE_SAFETY_CHECK.md** にまとめた
 - テスト: `test/migrate-e2e.js` M4（新しい版のまとめ取り込みのデータを本番 v2.14.2 に戻しても読めて、旧版で編集しても新しい項目が消えない）
 
+## 未公開（`develop`）— 2026-12-21 — 本人の操作・実機確認の一本化（資料のみ。アプリのファイルは変更なし）
+- docs/OWNER_RUNBOOK.md を新設：Claude API の設定・本番公開の承認・同期（iPhone・Mac）・精度確認・請求書の再取り込み（C9）・予納金と遠征費の精算（C10）・カード明細の照合（B・内訳の照合）を、同じ操作が1回で済む順番 S1〜S9 にまとめ、優先順位と所要時間を付けた。承認は S2 の1回にまとめる（本番公開・中継サーバーの更新・同期の開始・Claude API への実際の書類の送信）
+- 公開前の安全確認を K-39・K-40（PR 20 の時点）の分まで再実行：manifest・アイコン・js/db.js は `main` から変更なし、取引・画像・設定を消す処理の追加なし
+- HANDOFF.md 7-1・docs/OWNER_ACTIONS.md・DEVICE_CHECK.md・TODO.md・PROGRESS.md から参照
+
 ## 未公開（`develop`）— 2026-12-17 — スクリーンショット・領収書のまとめ取り込み（K-38）
 
 - **精度確認の準備（同日夜）**：実際の画像での読み取り精度の確認の手順 `docs/accuracy/ACCURACY_CHECK.md`、正解表の雛形 `docs/accuracy/expected-template.csv`（合成）、採点 `scripts/shots-accuracy.js`（AI の回答と正解表を比べ、種類・取りこぼし／余分・項目ごとの正解率。端末内で完結し外部に送らない）。unit 1件。実際の画像の送信は本人の承認後
