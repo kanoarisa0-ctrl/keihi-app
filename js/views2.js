@@ -181,6 +181,7 @@ App.views.tax = root => {
       h('div', { class: 'stats' }, stat('申告対象の収入', yen(r.miscIncome), { sub: '副業・雑所得（給与・現物除く）' }), stat('申告対象の経費', yen(r.miscExpense), { sub: '自己負担×算入割合' }), stat('差引', yen(r.net), { tone: r.net < 0 ? 'neg' : '' }), stat('要確認', r.review.length + '件', { tone: r.review.length ? 'warn' : '' })),
       h('div', { class: 'stats' }, stat('個人負担分', yen(r.self)), stat('会社負担分', yen(r.company)), stat('立替精算分', yen(r.advSettled)), stat('申告対象外', r.excluded.length + '件')));
     if (r.missing.length) out.append(h('p', { class: 'note warn-note', id: 'tax-miss', text: '申告対象のうち円換算未確定 ' + r.missing.length + '件は、上の金額に含まれていません。為替レートの取得かカード明細の取り込みで確定してください。' }), btn('円換算未確定の取引を見る', { cls: 'sm', onclick: () => { location.hash = 'tx?f=ratemissing'; } }));
+    if (r.unpaid.length) out.append(h('p', { class: 'note warn-note', id: 'tax-unpaid', text: 'この年の取引に未払いの請求が ' + r.unpaid.length + '件あります（' + yen(r.unpaid.reduce((n, t) => n + Calc.eff(t), 0)) + '）。経費に計上する年は、取引の「経費計上日」で変えられます（支払った年に固定しません。税理士に確認してください）。' }), btn('未払いの請求を見る', { cls: 'sm', id: 'tax-unpaid-open', onclick: () => { location.hash = 'tx?f=billunpaid'; } }));
     if (r.salary || r.inkind) out.append(h('p', { class: 'note', text: '別集計: ' + [r.salary ? '給与 ' + yen(r.salary) : '', r.inkind ? '現物支援 ' + yen(r.inkind) : ''].filter(Boolean).join(' / ') }));
     if (r.review.length) {
       [...picked].forEach(id => { if (!r.review.find(t => t.id === id)) picked.delete(id); });

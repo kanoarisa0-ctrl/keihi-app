@@ -362,7 +362,7 @@ function openTxForm(kind, existing, pre) {
 
   /* 支出専用 */
   let fBurden, fMethod, fSettle, fSelf, fRatio, settleField, fSettleDate, fSettleAmt, settleExtra;
-  let fDue, fPaid, fPayStatus, fType, fCls;
+  let fDue, fPaid, fPayStatus, fType, fCls, billBox;
   if (isExp) {
     fMethod = pickGrid('f-method', S.methods.map(m => [m, m]), t.method || '', { priority: methodPriority, noneLabel: null, onChange: v => { touched.add('method'); onMethodChange(v); } });
     // 登録したカード（名称と下4桁だけ）。カード払いのとき、どのカードかを選ぶ（明細の照合で使う）
@@ -380,6 +380,7 @@ function openTxForm(kind, existing, pre) {
     fBurden = seg('f-burden', BURDENS.map(([v, l]) => [v, l.replace('その他団体への立替', '他団体立替').replace('会社への立替', '会社立替')]), t.burden, v => { settleField.hidden = !(v === 'adv_company' || v === 'adv_other'); });
     fSelf = inp('f-self', 'text', t.selfJpy != null ? t.selfJpy : '', { inputmode: 'numeric', placeholder: '自動計算' });
     fRatio = inp('f-ratio', 'number', t.taxRatio == null ? 100 : t.taxRatio, { min: 0, max: 100, inputmode: 'numeric' });
+    billBox = billFields(t, existing);
   } else {
     fDue = inp('f-due', 'date', t.dueDate || '');
     fPaid = inp('f-paid', 'date', t.paidDate || '');
@@ -533,6 +534,7 @@ function openTxForm(kind, existing, pre) {
     isExp ? settleField : null,
     isExp ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: '支払い方法' }), fMethod) : null,
     isExp ? cardField : null,
+    isExp && billBox.prominent ? billBox.el : null,
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: '大会・遠征' }), fTrip),
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'プロジェクト' }), fProj),
     h('details', { class: 'more' },
@@ -545,6 +547,8 @@ function openTxForm(kind, existing, pre) {
       h('div', { class: 'field' }, h('span', { class: 'field-label', text: '管理区分' }), fScope, h('span', { class: 'field-hint', text: '「個人」以外の取引は個人の収支に含めません。通常はプロジェクトの管理区分（' + scopeOf() + '）に従います' })),
       h('div', { class: 'field' }, h('span', { class: 'field-label', text: '確定申告上の取り扱い' }), fTax, h('span', { class: 'field-hint', text: 'アプリは判断しません。ご自身で設定してください' })),
       isExp ? field('経費算入割合（%）', fRatio, '家事按分する場合') : null,
+      isExp && !billBox.prominent ? billBox.el : null,
+      isExp ? billBox.book : null,
       field('メモ', fMemo)));
 
   const saveBtn = h('button', { type: 'submit', form: 'tx-form', class: 'btn primary big', id: 'tx-save', text: isNew ? '保存' : '変更を保存' });
@@ -628,6 +632,7 @@ function openTxForm(kind, existing, pre) {
         o.settle = Object.assign({}, prev, { status: fSettle.value });
         if (fSettle.value === 'settled') { o.settle.date = fSettleDate.value || today(); o.settle.amount = fSettleAmt.value.trim() === '' ? null : num(fSettleAmt.value); }
       } else o.settle = null;
+      billBox.apply(o);
       if (o.method) Prefs.set({ method: o.method, cur, curAt: Date.now() });   // 外貨は24時間だけ次回の初期値にする（遠征中の連続入力用）
     } else {
       o.dueDate = fDue.value || null; o.paidDate = fPaid.value || null; o.payStatus = fPayStatus.value; o.incType = fType.value; o.incCls = fCls.value;
@@ -667,6 +672,50 @@ function openTxForm(kind, existing, pre) {
     return true;
   }
   return sheet;
+}
+
+/* 支出の支払状況・請求書の情報（予納金・遠征後の請求書など、K-40）。
+   未払い・請求書の支出では目立つ位置に、それ以外は「詳細設定」の中に出す。payStatus が無い支出は支払済み（今までどおり） */
+function billFields(t, existing) {
+  const isBillTx = !!(t.bill || t.payStatus === 'unpaid');
+  const fPay = seg('f-paystat-exp', [['paid', '支払済み'], ['unpaid', '未払い']], t.payStatus === 'unpaid' ? 'unpaid' : 'paid', v => { if (v === 'paid' && !fPaid.value) fPaid.value = today(); });
+  const fDue = inp('f-due-exp', 'date', t.dueDate || ''), fPaid = inp('f-paid-exp', 'date', t.paidDate || '');
+  const fBook = inp('f-book', 'date', t.bookDate || '');
+  const fStage = pickGrid('f-stage', Billing.STAGES, (t.bill && t.bill.stage) || '', { noneLabel: t.bill ? null : '請求書ではない' });
+  const b = t.bill || {};
+  const AMT = { deposit: '予納金', total_cost: '遠征費総額', additional: '追加請求額', refund: '返金額', paid: '支払済み額', billed: '請求額' };
+  const info = [b.event ? '大会: ' + b.event + (b.eventNo ? '（' + b.eventNo + '）' : '') : '', b.from ? '遠征期間: ' + fmtDate(b.from) + (b.to ? '〜' + fmtDate(b.to) : '') : '', b.issue ? '発行日: ' + fmtDate(b.issue) : '',
+    b.amounts ? Object.keys(b.amounts).map(k => (AMT[k] || k) + ' ' + yen(b.amounts[k])).join('・') : '', b.refundDue ? '返金予定 ' + yen(b.refundDue) + (t.refundJpy > 0 ? '（返金済み ' + yen(t.refundJpy) + '）' : '') : '',
+    b.final ? '遠征後の精算書を記録済み' : '', b.part ? '内訳: ' + b.part + '（分けた請求の一部。合計 ' + yen(b.groupTotal || 0) + '）' : ''].filter(Boolean);
+  const bd = b.breakdown || [];
+  const canSplit = !!existing && !b.group && bd.length >= 2 && (t.cur || 'JPY') === 'JPY' && !(t.refundJpy > 0);
+  const el = h('div', { class: 'stack', id: 'f-bill' },
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: '支払状況' }), fPay, h('span', { class: 'field-hint', text: '請求書を読み取っただけでは支払済みにしません。振込明細・カード明細と照合すると支払済みになります' })),
+    h('div', { class: 'grid2' }, field('支払期限', fDue), field('実際の支払日', fPaid)),
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: '請求の段階' }), fStage),
+    info.length ? h('p', { class: 'note', id: 'f-bill-info', text: info.join(' / ') }) : null,
+    bd.length ? h('div', { class: 'field', id: 'f-bill-breakdown' }, h('span', { class: 'field-label', text: '請求書の内訳（読み取り結果）' }),
+      h('ul', { class: 'note' }, bd.map(x => h('li', { text: x.item + ' ' + yen(x.amount) }))),
+      canSplit ? btn('内訳ごとに支出を分ける', { cls: 'sm', id: 'f-bill-split', onclick: () => splitBill(t.id) }) : null) : null);
+  const book = field('経費計上日（確定申告）', fBook, '空欄なら利用日。支払った年に固定しません。税理士と相談して変えられます');
+  return { el, book, prominent: isBillTx, apply: o => {
+    const wasUnpaid = !!(existing && existing.payStatus === 'unpaid');
+    if (fPay.value === 'unpaid') { o.payStatus = 'unpaid'; if (fPaid.value) o.paidDate = fPaid.value; else delete o.paidDate; }
+    else if (wasUnpaid || o.payStatus) { o.payStatus = 'paid'; o.paidDate = fPaid.value || (wasUnpaid ? today() : o.paidDate || null); if (wasUnpaid) o.paidVia = 'manual'; }
+    else if (fPaid.value) o.paidDate = fPaid.value;
+    if (fDue.value) o.dueDate = fDue.value; else delete o.dueDate;
+    if (fBook.value) o.bookDate = fBook.value; else delete o.bookDate;
+    if (fStage.value) o.bill = Object.assign({}, o.bill || {}, { stage: fStage.value });
+  } };
+}
+/* 請求書の内訳ごとに支出を分ける（本人が選んだときだけ）。支払いは1回のままなので、まとめて支払済みにする */
+async function splitBill(id) {
+  const t = Store.st.tx.get(id); if (!t || t.del) return;
+  const parts = Billing.split(t, i => uid('t'));
+  if (!parts) { toast('この支出は内訳で分けられません（円の支出で、内訳の合計が金額以下のときだけ）', 'warn'); return; }
+  if (!(await confirmDlg('内訳ごとに ' + parts.length + '件の支出に分けますか？', { detail: parts.map(p => p.desc + ' ' + yen(p.amount)).join('\n') + '\n合計は変わりません（' + yen(t.amount) + '）。支払いは1回として扱い、まとめて支払済みになります。カテゴリーは分けた後に選んでください。', ok: '分ける' }))) return;
+  parts.forEach(p => Store.put('tx', p));
+  Sheet.closeAll(); toast(parts.length + '件に分けました', 'ok');
 }
 
 /* 本人の修正を次回以降に活かす: 領収書から読み取った支払先を本人が直した場合、その対応を覚える（端末の設定に保存・バックアップ対象） */

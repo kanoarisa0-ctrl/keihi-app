@@ -454,7 +454,9 @@ const Fin = (() => {
     }
     return res;
   }
-  const KEEP = ['billed', 'rate', 'jpy', 'rateMissing', 'fxSource', 'cardMatched', 'fee', 'card', 'refunds', 'refundJpy'];
+  const KEEP = ['billed', 'rate', 'jpy', 'rateMissing', 'fxSource', 'cardMatched', 'fee', 'card', 'refunds', 'refundJpy', 'payStatus', 'paidDate', 'paidVia'];
+  /* 未払いの請求（K-40）をカード明細で照合したら支払済みにする（支払日＝明細の利用日。照合を解除すると元に戻る） */
+  const paidByCard = (after, l) => { if (after.kind === 'exp' && after.payStatus === 'unpaid') Object.assign(after, { payStatus: 'paid', paidDate: l.date || after.paidDate || null, paidVia: 'card' }); return after; };
   /* 申請済み・確認中・精算済みの立替は、提出した金額が変わらないよう自動では書き換えない（照合の印と確定額の記録だけ。要確認） */
   const locked = t => !!(t && t.settle && ['filed', 'checking', 'settled'].includes(t.settle.status));
   /* 円換算の状態: jpy（円の取引）/ confirmed（カード確定請求額あり）/ provisional（暫定レート）/ missing（レート未確定） */
@@ -512,6 +514,7 @@ const Fin = (() => {
           after.cardMatched = Object.assign({ at, imp: opt.impId, line: lineRef, diff, fp: l.fp, before, group: mids, share }, lock && fx && !(t.billed > 0) ? { pendingBilled: share } : {});
           if (feeShare && setBilled) after.fee = feeShare;
           if (opt.card && opt.card.id && !t.card) after.card = opt.card.id;
+          paidByCard(after, l);
           const u = Object.assign({ id: t.id, before, after }, lock && (diff || (fx && !(t.billed > 0))) ? { review: 'locked' } : diff ? { review: 'diff' } : {});
           updates.push(u); byId.set(t.id, u);
         });
@@ -529,6 +532,7 @@ const Fin = (() => {
       after.cardMatched = Object.assign({ at, imp: opt.impId, line: lineRef, diff, fp: l.fp, before }, lock && fx && !(t.billed > 0) ? { pendingBilled: l.amount } : {});
       if (l.fee && setBilled) after.fee = l.fee;
       if (opt.card && opt.card.id && !t.card) after.card = opt.card.id;
+      paidByCard(after, l);
       const u = Object.assign({ id: t.id, before, after }, lock && (diff || (fx && !(t.billed > 0))) ? { review: 'locked' } : diff ? { review: 'diff' } : {});
       updates.push(u); byId.set(t.id, u);
       fps.push(l.fp);
@@ -690,11 +694,12 @@ const Fin = (() => {
   /* 申告対象の取引から仕訳を作る。合計は確定申告画面の「申告対象の収入」「申告対象の経費」と一致する */
   function journalRows(report, acc, fmt) {
     const rows = [], f = fmt || 'YYYY/MM/DD';
-    const list = [...report.targets].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    // 日付は経費計上日（bookDate。無ければ利用日。K-40）
+    const list = [...report.targets].sort((a, b) => C().bookDateOf(a).localeCompare(C().bookDateOf(b)));
     for (const t of list) {
       if (t.kind === 'exp') {
         const v = C().taxAmt(t); if (!v) continue;
-        rows.push({ '日付': fmtDateBy(t.date, f), '借方勘定科目': acc.exp[t.cat] || acc.expDefault, '借方金額': v, '貸方勘定科目': acc.expCredit, '貸方金額': v, '摘要': [t.cat, t.desc].filter(Boolean).join(' ') || '経費', '取引先': t.payee || '', '税区分': acc.taxClass });
+        rows.push({ '日付': fmtDateBy(C().bookDateOf(t), f), '借方勘定科目': acc.exp[t.cat] || acc.expDefault, '借方金額': v, '貸方勘定科目': acc.expCredit, '貸方金額': v, '摘要': [t.cat, t.desc].filter(Boolean).join(' ') || '経費', '取引先': t.payee || '', '税区分': acc.taxClass });
       } else {
         if (t.incCls === 'salary' || t.incType === 'inkind') continue; // 給与・現物支援は申告対象の収入に含めない（Calc.taxReport と同じ規則）
         const v = t.jpy || 0; if (!v) continue;

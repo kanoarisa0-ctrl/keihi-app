@@ -38,6 +38,8 @@ function txRow(t, opts) {
   if (isExp && t.cur !== 'JPY' && Fin.isCard(t) && !(t.billed > 0)) pills.push(pill(t.rateMissing ? 'カード請求額未確定・レート未確定' : 'カード請求額未確定', 'warn'));
   else if (t.rateMissing) pills.push(pill('レート未確定', 'warn'));
   if (isExp && t.refundJpy > 0) pills.push(pill('返金 ' + yen(t.refundJpy)));
+  if (isExp && t.bill) pills.push(pill(Billing.STAGE_LABEL[t.bill.stage] || '請求'));
+  if (isExp && t.payStatus === 'unpaid') pills.push(pill('未払い' + (t.dueDate ? '・期限 ' + shortDate(t.dueDate) : ''), 'warn'));
   return h('button', { type: 'button', class: 'tx-row', 'data-id': t.id, onclick: () => (opts && opts.onTap ? opts.onTap(t) : openTxForm(t.kind, t)) },
     h('span', { class: 'tx-date', text: shortDate(t.date) }),
     // 店名は2行まで表示し、状態の表示は店名の下にまとめる（右側の金額欄で店名を圧迫しない）
@@ -68,7 +70,8 @@ App.views.home = root => {
     const block = (title, s, id) => h('div', { class: 'hero', id },
       h('div', { class: 'hero-top' }, h('span', { class: 'hero-l', text: title + 'の収支' }), h('span', { class: 'hero-v ' + (s.balance < 0 ? 'neg' : ''), text: (s.balance < 0 ? '−' : '') + yen(Math.abs(s.balance)) })),
       h('div', { class: 'hero-row' }, h('span', {}, h('small', { text: '収入' }), h('b', { class: 'pos', text: yen(s.income) })), h('span', {}, h('small', { text: '支出（自己負担）' }), h('b', { text: yen(s.expense) }))),
-      s.nMissing + s.nMissingInc ? h('p', { class: 'hero-note', text: '円換算未確定 ' + (s.nMissing + s.nMissingInc) + '件は含まれていません' }) : null);
+      s.nMissing + s.nMissingInc ? h('p', { class: 'hero-note', text: '円換算未確定 ' + (s.nMissing + s.nMissingInc) + '件は含まれていません' }) : null,
+      s.nUnpaidExp ? h('p', { class: 'hero-note', id: id + '-unpaid', text: '未払いの請求 ' + yen(s.unpaidExp) + '（' + s.nUnpaidExp + '件）は支払うまで支出に含めません' }) : null);
     if (App.mode === 'month') out.append(block(ymLabel(App.period), cur, 'hero-month'));
     out.append(block(App.year() + '年', yr, 'hero-year'));
     if (yr.salary || yr.inkind) out.append(h('p', { class: 'note', text: '上記の収入に含めていないもの（' + App.year() + '年）: ' + [yr.salary ? '給与 ' + yen(yr.salary) : '', yr.inkind ? '現物支援 ' + yen(yr.inkind) : ''].filter(Boolean).join(' / ') }));
@@ -100,7 +103,7 @@ App.views.home = root => {
 
 /* ================= 取引一覧 ================= */
 /* ホームの「やること」から開く絞り込み（#tx?f=...）。判定は Calc.txFlag（ホームの件数と同じ定義） */
-const TX_SPECIAL = { review: '要確認（カテゴリー・支払先が未入力／未来の日付）', ratemissing: '為替レート未確定', cardbill: 'カード請求額未確定', unpaid: '未入金', unfiled: '未申請の立替', unsettled: '精算待ちの立替（申請済み・確認中）' };
+const TX_SPECIAL = { review: '要確認（カテゴリー・支払先が未入力／未来の日付）', ratemissing: '為替レート未確定', cardbill: 'カード請求額未確定', unpaid: '未入金', billunpaid: '未払いの請求（予納金・遠征費など）', unfiled: '未申請の立替', unsettled: '精算待ちの立替（申請済み・確認中）' };
 const V = { tx: { picked: new Set(), selecting: false, special: '', q: '', kind: 'all', range: 'period', cat: '', trip: '', proj: '', burden: '', status: '', from: '', to: '', sort: 'date-desc' }, rc: { tab: 'all', q: '', selecting: false, picked: new Set() }, settle: { tab: 'unfiled', target: 'adv_company', picked: new Set() } };
 /* 検索用の文字列（取引ごとに作ってとっておく。取引が保存し直されると別のオブジェクトになるので自動的に作り直される） */
 const hayCache = new WeakMap();
@@ -421,6 +424,48 @@ function openTripForm(trip, onSaved) {
   if (trip) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この遠征を削除しますか？', { detail: '紐付いた取引は削除されません。遠征はごみ箱に移り、ごみ箱から戻すと取引との紐付けも元どおりになります。', ok: '削除', danger: true })) { Store.trash('misc', t.id); Sheet.closeAll(); } } }));
   const sh = Sheet.open({ title: trip ? '遠征・大会の編集' : '遠征・大会を追加', body: h('div', { class: 'form' }, field('大会・合宿名', name), field('種別', kind), h('div', { class: 'grid2' }, field('国', country), field('都市', city)), h('div', { class: 'field' }, h('span', { class: 'field-label', text: '使用通貨' }), curPick), h('div', { class: 'grid2' }, field('開始日', s), field('終了日', e)), field('メモ', memo)), footer: foot });
 }
+/* 予納金・遠征費の精算の状況（K-40）。請求書から登録した支出・未払いの支出がある遠征だけ表示する。
+   遠征費総額は未払いを含む（実際の支出の集計とは別）。予納金と最終請求書の「遠征費総額」は二重に数えない（支払い1回＝支出1件） */
+function tripBillSection(trip, txs) {
+  const b = Billing.tripStatus(trip, txs);
+  if (!b.nBills && !b.nUnpaid && !b.done) return null;
+  const status = b.done ? '完了（' + fmtDate(b.doneAt) + '）' : b.ready ? '請求・支払い・返金が済んでいます' : !b.hasFinal ? '遠征後の請求書（最終精算）を待っています' : b.nUnpaid ? '未払いがあります' : b.refundDue ? '返金を待っています' : '未完了';
+  const toggle = async () => {
+    const tr = misc(trip.id); if (!tr) return;
+    if (tr.billDone) { Store.put('misc', Object.assign({}, tr, { billDone: null })); toast('最終精算を「未完了」に戻しました'); return; }
+    if (!b.ready && !(await confirmDlg('最終精算を完了にしますか？', { detail: [b.nUnpaid ? '未払いが ' + b.nUnpaid + '件あります' : '', b.refundDue ? '返金予定 ' + yen(b.refundDue) + ' が未受領です' : '', !b.hasFinal ? '遠征後の請求書（最終精算）が登録されていません' : ''].filter(Boolean).join('。') + '。', ok: '完了にする' }))) return;
+    Store.put('misc', Object.assign({}, tr, { billDone: today() })); toast('最終精算を完了にしました', 'ok');
+  };
+  return section('予納金・遠征費の精算', null, h('div', { class: 'stack', id: 'trip-bill' },
+    h('div', { class: 'stats' },
+      stat('遠征費総額', yen(b.total), { sub: '支払済み＋未払い（返金済みを除く）' }),
+      stat('支払済み', yen(b.paid)),
+      stat('未払い', yen(b.unpaid), { tone: b.unpaid ? 'warn' : '', sub: b.due ? '支払期限 ' + fmtDate(b.due) + (b.overdue ? '（期限切れ ' + b.overdue + '件）' : '') : '' }),
+      stat('返金予定', yen(b.refundDue), { tone: b.refundDue ? 'warn' : '' }),
+      stat('返金済み', yen(b.refunded))),
+    h('p', { class: 'note', id: 'trip-bill-breakdown', text: '予納金 ' + yen(b.deposit) + ' / 追加請求 ' + yen(b.additional) + (b.refundDue ? ' / 返金を受け取った後の遠征費 ' + yen(b.total - b.refundDue) : '') + '。実際の支出の集計（ホーム・分析）には、支払うまで未払いを含めません。' }),
+    b.docTotal != null ? h('p', { class: 'note' + (b.docDiff ? ' warn-note' : ''), id: 'trip-bill-doc', text: '遠征後の請求書の遠征費総額 ' + yen(b.docTotal) + (b.docDiff ? '。登録した支払い（予納金＋追加請求−返金）と ' + yen(Math.abs(b.docDiff)) + ' 違います。予納金の二重計上・登録漏れがないか確認してください' : '。登録した支払い（予納金＋追加請求−返金）と一致しています（予納金の二重計上なし）') }) : null,
+    b.bills.length ? h('div', { class: 'tx-list', id: 'trip-bill-list' }, b.bills.map(t => h('div', { class: 'bill-row', 'data-id': t.id }, txRow(t),
+      Billing.isUnpaid(t) ? h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn sm', 'data-pay': t.id, text: '支払済みにする', onclick: () => openPaidDialog(t.id) })) : null))) : null,
+    b.docs.length ? h('div', { class: 'field', id: 'trip-bill-docs' }, h('span', { class: 'field-label', text: '請求書・精算書・振込明細・領収書（' + b.docs.length + '枚）' }),
+      h('div', { class: 'rc-strip' }, b.docs.map(id => Store.st.rc.get(id)).filter(rc => rc && !rc.del).map(rc => h('button', { type: 'button', class: 'rc-open', 'aria-label': '画像を表示', onclick: () => Receipts.view(rc) }, Receipts.thumb(rc))))) : null,
+    h('div', { class: 'banner ' + (b.done ? 'ok' : 'info'), id: 'trip-bill-status' }, h('span', { text: '最終精算: ' + status }),
+      h('button', { type: 'button', class: 'link', id: 'trip-bill-done', text: b.done ? '未完了に戻す' : '完了にする', onclick: toggle }))));
+}
+/* 未払いの請求を支払済みにする（支払日・支払い方法）。内訳ごとに分けた請求はまとめて支払済みにする */
+function openPaidDialog(id) {
+  const t = Store.st.tx.get(id); if (!t || t.del) return;
+  const S = Store.st.settings, grp = Billing.groupOf(t, Store.txs());
+  const date = inp('paid-date', 'date', today());
+  const method = pickGrid('paid-method', (S.methods || []).map(m => [m, m]), t.method || '', { noneLabel: '変更しない' });
+  const sh = Sheet.open({ title: '支払済みにする', body: h('div', { class: 'form' },
+    h('p', { class: 'note', text: fmtDate(t.date) + ' ' + (t.payee || '') + ' ' + yen(grp.reduce((n, x) => n + Calc.eff(x), 0)) + (grp.length > 1 ? '（内訳 ' + grp.length + '件をまとめて）' : '') + '。振込明細・カード明細を取り込むと自動で支払済みになります。' }),
+    field('支払日', date), h('div', { class: 'field' }, h('span', { class: 'field-label', text: '支払い方法' }), method)),
+  footer: [h('button', { type: 'button', class: 'btn primary big', id: 'paid-save', text: '支払済みにする', onclick: () => {
+    for (const x of grp) { const cur = Store.st.tx.get(x.id); if (!cur || cur.del) continue; const o = Billing.markPaid(cur, date.value || today(), 'manual'); if (method.value) o.method = method.value; Store.put('tx', o); }
+    sh.close(); toast('支払済みにしました', 'ok');
+  } })] });
+}
 /* 遠征・プロジェクトの取引を、取引一覧の選択モードで開く（一覧と同じ「まとめて操作」を使う） */
 function openTxSelect(key, id) {
   Sheet.closeAll();
@@ -434,6 +479,7 @@ function openTripDetail(id) {
     const trip = misc(id); clear(body); if (!trip || trip.del) return;
     const txs = Store.txs().filter(t => t.tripId === id).sort(byDateDesc), r = Calc.tripSummary(trip, txs);
     body.append(h('p', { class: 'note', text: [trip.kind, [trip.country, trip.city].filter(Boolean).join(' '), trip.start ? fmtDate(trip.start) + '〜' + fmtDate(trip.end) : ''].filter(Boolean).join(' / ') }),
+      tripBillSection(trip, txs), // 予納金から最終精算までの状況を先頭に（請求のある遠征だけ）
       h('div', { class: 'stats' }, stat('総費用', yen(r.total)), stat('実際の自己負担額', yen(r.self)), stat('会社負担額', yen(r.company)), stat('立替額', yen(r.advance)), stat('精算済み', yen(r.settled)), stat('未精算', yen(r.unsettled), { tone: r.unsettled ? 'warn' : '' })),
       r.overpaid ? h('p', { class: 'note warn-note', id: 'trip-overpaid', text: '精算後の返金などで、受け取った精算額が支払額を ' + yen(r.overpaid) + ' 上回っています（返金が必要か確認してください）。' }) : null,
       r.nProvisional || r.nMissing ? h('p', { class: 'note warn-note', id: 'trip-fx-note', text: (r.nProvisional ? '総費用のうち ' + yen(r.provisional) + '（' + r.nProvisional + '件）は為替レートによる暫定額です' : '総費用は確定額です') + (r.nMissing ? '。ほかに為替レート未確定の外貨の支出が ' + r.nMissing + '件あり、総費用に含まれていません' : '') + '。カード明細を取り込むと、実際の円の請求額で確定します。' }) : null,
