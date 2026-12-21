@@ -182,6 +182,40 @@ t('AI読み取り: ChatGPTの回答（コードブロック・前後の説明文
   assert.deepStrictEqual([tr.fields.time, tr.fields.taxRate], ['09:05', 10], '利用時刻・税率');
   assert.strictEqual(AiPrompt.normalizeItem({ label: 'R1', time: '25:99', tax_rate: 80 }, {}).fields.time, undefined);
 });
+t('AI読み取り: 請求書・遠征費精算書・振込明細・返金の書類（2026-12-21、K-39）: 発行日・支払期限を利用日にしない・請求書は支払済みにしない・予納金を差し引き直さない・失敗の判定', () => {
+  const ctx = { labels: ['R1', 'R2', 'R3', 'R4', 'R5'], categories: ['遠征費'], today: '2026-12-21' };
+  const r = AiPrompt.parseResult({ batch: null, receipts: [
+    { label: 'R1', is_receipt: true, doc_type: 'invoice', billing_stage: 'final', payment_status: 'unpaid', date: null, total: 163780, currency: 'JPY', payee: 'テスト協会', payment_method: 'card', category: '遠征費',
+      issue_date: '2026-12-01', due_date: '2027-01-10', period_start: '2026-11-10', period_end: '2026-11-18', event_name: 'テスト大会', event_no: '12',
+      amounts: [{ kind: 'total_cost', amount: 313780 }, { kind: 'deposit', amount: '150,000' }, { kind: 'additional', amount: 163780 }, { kind: 'bogus', amount: 1 }, { kind: 'refund', amount: -5 }],
+      breakdown: [{ item: '航空券', amount: 210000 }, { item: '', amount: 1 }] },
+    { label: 'R2', is_receipt: true, doc_type: 'invoice', payment_status: 'paid', date: '2026-12-05', total: 100, currency: 'JPY', payment_method: 'cash', issue_date: '', due_date: '', amounts: [], breakdown: [] },
+    { label: 'R3', is_receipt: true, doc_type: 'receipt', payment_status: 'paid', date: '2026-12-05', total: 100, currency: 'JPY', payment_method: 'cash', issue_date: '', amounts: [], breakdown: [] },
+    { label: 'R4', is_receipt: true, date: null, total: null, payee: null },
+    { label: 'R5', is_receipt: true, doc_type: 'other', date: '2026-12-05', total: 100 },
+  ] }, ctx);
+  const [a, b, c, d, e] = r.items;
+  assert.strictEqual(a.fields.date, undefined, '発行日を利用日にしない');
+  assert.strictEqual(a.fields.issueDate, '2026-12-01'); assert.strictEqual(a.fields.dueDate, '2027-01-10', '支払期限は未来でもよい');
+  assert.strictEqual(a.fields.periodFrom, '2026-11-10'); assert.strictEqual(a.fields.periodTo, '2026-11-18');
+  assert.strictEqual(a.fields.paid, 'unpaid'); assert.strictEqual(a.fields.method, undefined, '未払いの請求書から支払い方法を決めない');
+  assert.strictEqual(a.fields.amount, 163780, '請求額（予納金差引後）をそのまま使う');
+  assert.deepStrictEqual(a.fields.amounts, { total_cost: 313780, deposit: 150000, additional: 163780 }, '不正な種類・負の金額は捨てる');
+  assert.deepStrictEqual(a.fields.breakdown, [{ item: '航空券', amount: 210000 }]);
+  assert.strictEqual(a.fields.event, 'テスト大会'); assert.strictEqual(a.fields.eventNo, '12'); assert.strictEqual(a.fields.stage, 'final');
+  assert.strictEqual(b.fields.paid, 'paid'); assert.strictEqual(b.fields.method, 'cash', '支払済みの記載がある請求書は支払い方法を使う');
+  assert.strictEqual(b.fields.issueDate, undefined, '空文字は「記載なし」');
+  assert.strictEqual(c.fields.docType, undefined, '領収書は従来と同じ形（docType なし）'); assert.strictEqual(c.fields.paid, undefined);
+  assert.ok(AiPrompt.isFailed(d.isReceipt, d.fields), '何も読めない結果は失敗'); assert.ok(AiPrompt.isFailed(e.isReceipt, e.fields), 'other は失敗');
+  assert.ok(!AiPrompt.isFailed(a.isReceipt, a.fields) && !AiPrompt.isFailed(c.isReceipt, c.fields));
+  assert.ok(AiPrompt.isFailed(true, { issueDate: undefined }) && !AiPrompt.isFailed(true, { issueDate: '2026-12-01' }));
+  // 構造化出力の形: 新しい項目は必須で、union 型（null）を増やさない
+  const P = AiPrompt.RECEIPT_ITEM_SCHEMA.properties;
+  for (const k of ['doc_type', 'billing_stage', 'payment_status', 'issue_date', 'due_date', 'period_start', 'period_end', 'event_name', 'event_no', 'amounts', 'breakdown']) { assert.ok(AiPrompt.RECEIPT_ITEM_SCHEMA.required.includes(k), k); assert.ok(!P[k].anyOf, k + ' に null を許すと union 型が増える'); }
+  const p = AiPrompt.chatgptPrompt({ batchId: 'K261221-ABCD', labels: ['R1'], categories: ['遠征費'] });
+  for (const s of ['請求書', '遠征費精算書', '予納金', '振込', '返金', '支払済みと判断しない', '発行日・請求日・支払期限を date に入れない', '予納金をもう一度差し引かない']) assert.ok(p.includes(s), s);
+  assert.ok(AiPrompt.apiPrompt({ count: 1 }).includes('支払済みと判断しない'), 'API の指示文にも同じルール');
+});
 t('AI読み取り: 安全ルール（未来日・不正な日付は捨てる／一覧外カテゴリーは使わない／支払方法は推測させない）', () => {
   const ctx = { labels: ['R1', 'R2', 'R3'], categories: ['食費'], today: '2026-12-02' };
   const r = AiPrompt.parseResult({ batch: null, receipts: [

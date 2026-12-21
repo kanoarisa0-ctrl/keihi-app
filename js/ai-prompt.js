@@ -8,6 +8,12 @@
 const AiPrompt = (() => {
   const FORMAT_VERSION = 1;
   const nullable = t => ({ anyOf: [{ type: t }, { type: 'null' }] });
+  /* 書類の種類（2026-12-21〜）。receipt＝領収書・レシート、e_receipt＝電子領収書、invoice＝請求書（予納金の請求・遠征後の請求を含む）、
+     expense_report＝遠征費精算書、payment_statement＝支払明細書・支払証明書、bank_transfer＝銀行振込の明細・控え、refund＝返金の書類、other＝経費と関係ない画像 */
+  const DOC_TYPES = ['receipt', 'e_receipt', 'invoice', 'expense_report', 'payment_statement', 'bank_transfer', 'refund', 'other'];
+  const BILL_DOCS = ['invoice', 'expense_report']; // 読み取っただけでは支払済みと判断しない書類
+  /* 書類に書かれた金額の種類: deposit＝予納金額、total_cost＝遠征費総額、additional＝追加請求額（予納金差引後の請求額）、refund＝返金額、paid＝支払済み額、billed＝今回の請求額 */
+  const AMOUNT_KINDS = ['deposit', 'total_cost', 'additional', 'refund', 'paid', 'billed'];
   const RECEIPT_ITEM_SCHEMA = {
     type: 'object',
     properties: {
@@ -27,8 +33,21 @@ const AiPrompt = (() => {
       receipt_number: nullable('string'),
       invoice_reg_no: nullable('string'),
       notes: nullable('string'),
+      // 2026-12-21〜 請求書・遠征費精算書・予納金・振込明細・返金の書類（K-39）。構造化出力の union 型を増やさないよう、
+      // 文字列は空文字・配列は空で「記載なし」を表す（null を使わない）
+      doc_type: { type: 'string', enum: DOC_TYPES },
+      billing_stage: { type: 'string', enum: ['deposit', 'final', 'none'] },
+      payment_status: { type: 'string', enum: ['paid', 'unpaid', 'unknown'] },
+      issue_date: { type: 'string' },
+      due_date: { type: 'string' },
+      period_start: { type: 'string' },
+      period_end: { type: 'string' },
+      event_name: { type: 'string' },
+      event_no: { type: 'string' },
+      amounts: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: AMOUNT_KINDS }, amount: { type: 'number' } }, required: ['kind', 'amount'], additionalProperties: false } },
+      breakdown: { type: 'array', items: { type: 'object', properties: { item: { type: 'string' }, amount: { type: 'number' } }, required: ['item', 'amount'], additionalProperties: false } },
     },
-    required: ['label', 'is_receipt', 'date', 'date_certain', 'time', 'total', 'currency', 'tax', 'tax_rate', 'payee', 'payment_method', 'category', 'description', 'receipt_number', 'invoice_reg_no', 'notes'],
+    required: ['label', 'is_receipt', 'date', 'date_certain', 'time', 'total', 'currency', 'tax', 'tax_rate', 'payee', 'payment_method', 'category', 'description', 'receipt_number', 'invoice_reg_no', 'notes', 'doc_type', 'billing_stage', 'payment_status', 'issue_date', 'due_date', 'period_start', 'period_end', 'event_name', 'event_no', 'amounts', 'breakdown'],
     additionalProperties: false,
   };
   const RESULT_SCHEMA = {
@@ -90,26 +109,38 @@ const AiPrompt = (() => {
   function rules(ctx) {
     const cats = clean(ctx.categories), methods = clean(ctx.methods), curs = clean(ctx.currencies, 40, 3);
     return [
-      '領収書・レシートの画像を読み取り、経費登録用のデータにしてください。日本語・英語・中国語（簡体字・繁体字）などの領収書があります。',
+      '領収書・レシートのほか、請求書・遠征費精算書・支払明細書・支払証明書・電子領収書・銀行振込の明細・返金の書類の画像を読み取り、経費登録用のデータにしてください。日本語・英語・中国語（簡体字・繁体字）などがあります。',
       '各画像の左上に番号（R1, R2 …）が書かれています。label にはその番号を入れ、画像1枚につき1件を返してください（1枚に複数の領収書が写っている場合も、主なもの1件）。',
       '',
+      '書類の種類（doc_type）:',
+      '- receipt＝領収書・レシート、e_receipt＝電子領収書・注文確認・メールの領収書、invoice＝請求書（予納金の請求書・遠征終了後の請求書を含む）、expense_report＝遠征費精算書・精算明細、payment_statement＝支払明細書・支払証明書、bank_transfer＝銀行振込の明細・振込の控え・振込完了の画面、refund＝返金の通知・返金明細、other＝経費と関係ない画像。',
+      '- 請求書・精算書・振込明細・返金の書類も経費の書類です。is_receipt は true にしてください（false は経費と関係ない画像だけ）。',
+      '- billing_stage: 予納金（前払い金・預り金・デポジット）の請求なら deposit、遠征・大会の終了後の最終的な請求・精算なら final、どちらでもなければ none。',
+      '- payment_status: 書類に「領収済」「支払済」「入金を確認」「振込完了」などの記載があるか、領収書・振込明細・支払証明なら paid。請求書・精算書で支払済みの記載が無ければ unpaid（請求書を読み取っただけで支払済みと判断しない）。判断できなければ unknown。',
+      '',
       '読み取りルール:',
-      '- total: 実際に支払った最終的な合計金額（税込・サービス料込・チップ込）。小計・税抜額・お預り・お釣り・ポイント・割引前の金額は使わない。合計の候補が複数ある場合は「合計 / 総計 / 合計金額 / 價稅合計 / 价税合计 / 實收 / 应收 / 總額 / TOTAL / Total TTC / Gesamt / Summe / Totale / À payer / Amount Due」などの最終的な支払額を選ぶ。数値のみ（桁区切りなし、小数点はピリオド）。',
+      '- total: 実際に支払った最終的な合計金額（税込・サービス料込・チップ込）。請求書・精算書では「今回お支払いいただく金額」（請求金額。予納金を差し引いた後の追加請求額が書かれていればその額で、予納金をもう一度差し引かない）。返金の書類では返金額、振込明細では振込金額（振込手数料は含めない）。小計・税抜額・お預り・お釣り・ポイント・割引前の金額は使わない。合計の候補が複数ある場合は「合計 / 総計 / 合計金額 / 價稅合計 / 价税合计 / 實收 / 应收 / 總額 / TOTAL / Total TTC / Gesamt / Summe / Totale / À payer / Amount Due」などの最終的な支払額を選ぶ。数値のみ（桁区切りなし、小数点はピリオド）。',
       '- 欧州などの「28,50」「1.234,56」は小数点がカンマ（28.50、1234.56）。日本・中国・台湾・香港の「1,234」は桁区切り。',
       '- currency: ISO 4217 の3文字コード（JPY, USD, EUR, GBP, CHF, CNY, TWD, HKD, MOP, KRW, SGD など）。記号の読み方: 「¥」「円」は日本なら JPY、中国本土なら CNY（「元」「人民币」「RMB」）。「HK$」「港幣」「港元」→ HKD。「NT$」「新台幣」「元」（台湾）→ TWD。「MOP」「澳門元」→ MOP。「€」→ EUR、「£」→ GBP、「CHF」「Fr.」→ CHF。「$」だけの場合は店舗所在地（住所・電話番号の国番号・言語・税の種類）から判断する。判断できなければ null。',
       '- 店舗所在地の手がかり: 日本（消費税・T+13桁の登録番号・〒）、中国本土（发票・增值税・简体字・+86）、香港（繁体字＋英語・+852・九龍/香港島）、台湾（統一發票・統一編號・繁体字・+886）、欧州（VAT/TVA/MwSt/IVA・+33/+49/+39 など）。',
       '- date: 利用日を YYYY-MM-DD（西暦）で。和暦（令和7年＝2025年）・民國紀年（民國115年／115年＝2026年。民國年＋1911）は西暦に変換。香港・欧州・英国の「03/12/2026」は日/月/年、米国は月/日/年。日と月の順番が判断できない場合は date_certain を false。日付が印字されていなければ null。年が印字されておらず推定した場合は date_certain を false。読めない・自信がない場合も date_certain を false。',
+      '- 請求書・精算書の date は、利用日（宿泊・移動・大会の日。遠征費は遠征期間の初日）が書かれている場合だけ。発行日・請求日・支払期限を date に入れない。振込明細・支払証明書の date は振込日・支払日。',
+      '- issue_date: 書類の発行日・請求日（YYYY-MM-DD）。due_date: 支払期限・振込期限（YYYY-MM-DD）。書かれていなければ空文字 ""。',
+      '- period_start / period_end: 遠征・大会・宿泊の期間（YYYY-MM-DD）。書かれていなければ空文字 ""。',
+      '- event_name: 大会名・遠征名（書かれている表記のまま）。event_no: 大会番号（書かれていれば）。書かれていなければ空文字 ""。',
+      '- amounts: 書類に書かれている金額を種類ごとに（total と同じ通貨の数値）。deposit＝予納金額（支払済みの予納金・差し引かれた予納金）、total_cost＝遠征費の総額、additional＝追加請求額（予納金を差し引いた後の請求額）、refund＝返金額、paid＝支払済み額・入金済み額、billed＝今回の請求額。書かれている金額だけを入れ、計算して埋めない。無ければ空の配列 []。',
+      '- breakdown: 費用の内訳（航空券・宿泊費・参加費・交通費など）。item は書類の表記のまま、amount は数値。無ければ空の配列 []。',
       '- 撮影日や今日の日付で補完しないこと。',
       '- time: 利用時刻（24時間表記 HH:MM）。印字されていなければ null。',
-      '- payee: 店名・会社名（支店名は短く含めてよい）。領収書に印字されている表記のまま（翻訳しない）。中国語・英語の両方がある場合は短く分かりやすい方。住所・電話番号・「領収書」「發票」「Receipt」「Tax Invoice」などの見出しは含めない。',
-      '- payment_method: 領収書に支払い方法が印字されている場合のみ。現金/CASH/お預り→cash、クレジット/VISA/Master/JCB/AMEX/カード→card、電子マネー/交通系IC/QR決済（PayPay, Alipay, WeChat Pay など）→emoney。書かれていなければ unknown（推測しない）。',
+      '- payee: 店名・会社名（請求書・精算書は発行元・請求元の団体名。振込明細は振込先。支店名は短く含めてよい）。領収書に印字されている表記のまま（翻訳しない）。中国語・英語の両方がある場合は短く分かりやすい方。住所・電話番号・「領収書」「發票」「Receipt」「Tax Invoice」などの見出しは含めない。',
+      '- payment_method: 書類に支払い方法が印字されている場合のみ（請求書の「お振込先」の口座は支払い方法ではない。振込明細は unknown）。現金/CASH/お預り→cash、クレジット/VISA/Master/JCB/AMEX/カード→card、電子マネー/交通系IC/QR決済（PayPay, Alipay, WeChat Pay など）→emoney。書かれていなければ unknown（推測しない）。',
       '- tax: 消費税・VAT・GST などの税額（分かる場合のみ、total と同じ通貨の数値）。',
       '- tax_rate: 主な税率（%の数値。例: 10, 8, 20）。複数ある場合は金額の大きい方。分からなければ null。',
       '- category: 次の一覧から最も適切なものを1つ（一覧にない場合や判断できない場合は null）: ' + (cats.length ? cats.join(' / ') : '（一覧なし: null）'),
       '- description: 品目の要約（例: 「昼食」「タクシー」「ホテル2泊」）。20文字以内。',
       '- receipt_number: 領収書番号・レシート番号（あれば）。invoice_reg_no: 日本の適格請求書発行事業者登録番号（T+13桁、あれば）。',
       '- notes: 判読が難しかった点・不確かな点を短く（なければ null）。',
-      '- 領収書ではない画像は is_receipt を false にし、他の項目は null / unknown。',
+      '- 経費と関係ない画像は is_receipt を false、doc_type を other にし、他の項目は null / unknown / 空文字 / 空の配列。',
       '- 読めない項目は null にする。推測で埋めないこと。',
       methods.length ? '（参考: 利用者が使う支払い方法 ' + methods.join(' / ') + '）' : '',
       curs.length ? '（参考: よく使う通貨 ' + curs.join(' / ') + '）' : '',
@@ -120,12 +151,12 @@ const AiPrompt = (() => {
   function chatgptPrompt(ctx) {
     const labels = clean(ctx.labels, 50, 8);
     return [
-      '【経費アプリ用・領収書の読み取り】バッチID: ' + ctx.batchId + '（画像 ' + labels.length + ' 枚: ' + labels.join(', ') + '）',
+      '【経費アプリ用・領収書・請求書の読み取り】バッチID: ' + ctx.batchId + '（画像 ' + labels.length + ' 枚: ' + labels.join(', ') + '）',
       '',
       rules(ctx),
       '',
       '出力形式: 説明文は書かず、次の形の JSON を1つだけ、```json のコードブロックで出力してください。',
-      '{"batch":"' + ctx.batchId + '","receipts":[{"label":"R1","image_batch":"' + ctx.batchId + '","is_receipt":true,"date":"2026-01-31","date_certain":true,"time":"12:35","total":1234,"currency":"JPY","tax":112,"tax_rate":10,"payee":"店名","payment_method":"cash","category":"食費","description":"昼食","receipt_number":null,"invoice_reg_no":null,"notes":null}]}',
+      '{"batch":"' + ctx.batchId + '","receipts":[{"label":"R1","image_batch":"' + ctx.batchId + '","is_receipt":true,"date":"2026-01-31","date_certain":true,"time":"12:35","total":1234,"currency":"JPY","tax":112,"tax_rate":10,"payee":"店名","payment_method":"cash","category":"食費","description":"昼食","receipt_number":null,"invoice_reg_no":null,"notes":null,"doc_type":"receipt","billing_stage":"none","payment_status":"paid","issue_date":"","due_date":"","period_start":"","period_end":"","event_name":"","event_no":"","amounts":[],"breakdown":[]}]}',
       '各画像の上部の白い帯に、番号（R1 など）とバッチID が印字されています。label には帯の番号を、image_batch には帯に印字されたバッチIDをそのまま入れてください（読めなければ null）。',
       '帯のバッチIDが ' + ctx.batchId + ' ではない画像は、読み取らずに結果から除いてください。',
       '画像の枚数分（' + labels.length + ' 件）を必ず返してください。',
@@ -403,8 +434,41 @@ const AiPrompt = (() => {
     if (no) f.number = no;
     const reg = typeof r.invoice_reg_no === 'string' ? r.invoice_reg_no.replace(/\s/g, '').toUpperCase() : '';
     if (/^T\d{13}$/.test(reg)) f.regNo = reg;
+    // 請求書・精算書・振込明細・返金の書類（2026-12-21〜）。書かれていない項目は入れない（推測で埋めない）
+    if (DOC_TYPES.includes(r.doc_type) && r.doc_type !== 'receipt') f.docType = r.doc_type;
+    if (r.billing_stage === 'deposit' || r.billing_stage === 'final') f.stage = r.billing_stage;
+    // 請求書・精算書は、支払済みの記載が無い限り「未払い」として扱う（読み取っただけで支払済みにしない）
+    const pay = ['paid', 'unpaid', 'unknown'].includes(r.payment_status) ? r.payment_status : null;
+    if (BILL_DOCS.includes(f.docType)) f.paid = pay === 'paid' ? 'paid' : pay === 'unknown' ? 'unknown' : 'unpaid';
+    else if (pay && f.docType) f.paid = pay;
+    const d2 = (v, future) => validDate(v, future ? null : ctx.today);
+    const iss = d2(r.issue_date), due = d2(r.due_date, true), ps = d2(r.period_start, true), pe = d2(r.period_end, true);
+    if (iss) f.issueDate = iss;
+    if (due) f.dueDate = due;
+    if (ps) f.periodFrom = ps;
+    if (pe && (!ps || pe >= ps)) f.periodTo = pe;
+    const ev = str(r.event_name, 60), evNo = str(r.event_no, 30);
+    if (ev) f.event = ev;
+    if (evNo) f.eventNo = evNo;
+    const amounts = {};
+    for (const a of Array.isArray(r.amounts) ? r.amounts : []) {
+      const v = a && numOrNull(a.amount);
+      if (a && AMOUNT_KINDS.includes(a.kind) && v != null && v > 0 && v < 1e9 && amounts[a.kind] == null) amounts[a.kind] = Math.round(v * 100) / 100;
+    }
+    if (Object.keys(amounts).length) f.amounts = amounts;
+    const bd = (Array.isArray(r.breakdown) ? r.breakdown : []).map(x => ({ item: str(x && x.item, 40), amount: numOrNull(x && x.amount) }))
+      .filter(x => x.item && x.amount != null && Math.abs(x.amount) < 1e9).slice(0, 30).map(x => ({ item: x.item, amount: Math.round(x.amount * 100) / 100 }));
+    if (bd.length) f.breakdown = bd;
+    // 請求書を読み取っただけで支払い方法を決めない（支払済みの記載がある場合だけ、本文の支払い方法を使う）
+    if (BILL_DOCS.includes(f.docType) && f.paid !== 'paid') delete f.method;
     const notes = str(r.notes, 120);
-    return { label: normLabel(r.label), isReceipt: r.is_receipt !== false, fields: f, notes, issues };
+    return { label: normLabel(r.label), isReceipt: r.is_receipt !== false && r.doc_type !== 'other', fields: f, notes, issues };
+  }
+  /* 読み取りに失敗した結果か（経費の書類と判定されなかった、または金額・利用日・支払先・発行日がどれも読めなかった）。
+     失敗した結果は「取り込み済み」に数えず、修正された回答の取り込みや再読み取りを受け付ける */
+  function isFailed(isReceipt, f) {
+    f = f || {};
+    return isReceipt === false || (f.amount == null && !f.payee && !f.date && !f.issueDate);
   }
 
   /* 回答全体を検証。labels（このバッチの番号一覧）に無い番号・重複は無視する */
@@ -429,15 +493,16 @@ const AiPrompt = (() => {
      1枚あたりのトークン数（2026-12-02 実測ベースの見積もり）:
        画像: 長辺1600pxに縮小。⌈幅/28⌉×⌈高さ/28⌉ → 一般的なレシート 1200×1600 ＝ 2,494、最大（正方形1600）＝ 3,364
        指示文 約1,650（2026-12-03 に香港・中国・台湾・欧州の通貨・日付の規則を追加）、出力形式（JSON Schema）と構造化出力の付帯分 約750
-       出力: 読み取り結果のJSON 約150 ＋ 思考（effort: low）0〜1,000程度
-     → 標準: 入力 約4,900・出力 約500 ／ 多めの見積もり: 入力 約5,800・出力 約1,200 */
+       2026-12-21: 請求書・精算書・予納金・振込明細・返金の書類の規則と項目を追加（指示文 約+1,300・出力形式 約+300・出力 約+100）
+       出力: 読み取り結果のJSON 約250 ＋ 思考（effort: low）0〜1,000程度
+     → 標準: 入力 約6,500・出力 約600 ／ 多めの見積もり: 入力 約7,400・出力 約1,300 */
   const PRICES = {
     'claude-haiku-5-5': { name: 'Claude Haiku 5.5', in: 0.10, out: 0.50 },
     'claude-sonnet-5-5': { name: 'Claude Sonnet 5.5', in: 2.00, out: 10.00 },
     'claude-opus-5-5': { name: 'Claude Opus 5.5', in: 4.00, out: 20.00 },
   };
-  const PER_RECEIPT_TOKENS = { in: 4900, out: 500 };
-  const PER_RECEIPT_TOKENS_HIGH = { in: 5800, out: 1200 };
+  const PER_RECEIPT_TOKENS = { in: 6500, out: 600 };
+  const PER_RECEIPT_TOKENS_HIGH = { in: 7400, out: 1300 };
   const USD_JPY = 150; // 円換算の前提（目安）
   function estimate(model) {
     const p = PRICES[model];
@@ -448,6 +513,6 @@ const AiPrompt = (() => {
     return { model, name: p.name, perReceiptUsd: usd, perReceiptJpy: usd * USD_JPY, perReceiptUsdHigh: high, perReceiptJpyHigh: high * USD_JPY, monthly: [100, 300, 500].map(row), usdJpy: USD_JPY, receiptsPerDollar: Math.floor(1 / high) };
   }
 
-  return { FORMAT_VERSION, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, STATEMENT_SCHEMA, SHOTS_SCHEMA, SHOT_DOC_TYPES, shotRules, shotsPrompt, shotsApiPrompt, parseShots, normalizeShotImage, rules, chatgptPrompt, statementPrompt, statementApiPrompt, splitStatementText, mergeStatementPages, apiPrompt, extractJson, extractAny, classifyAnswer, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
+  return { FORMAT_VERSION, DOC_TYPES, BILL_DOCS, AMOUNT_KINDS, isFailed, RESULT_SCHEMA, RECEIPT_ITEM_SCHEMA, STATEMENT_SCHEMA, SHOTS_SCHEMA, SHOT_DOC_TYPES, shotRules, shotsPrompt, shotsApiPrompt, parseShots, normalizeShotImage, rules, chatgptPrompt, statementPrompt, statementApiPrompt, splitStatementText, mergeStatementPages, apiPrompt, extractJson, extractAny, classifyAnswer, parseResult, normalizeItem, normLabel, validDate, estimate, PRICES, PER_RECEIPT_TOKENS, PER_RECEIPT_TOKENS_HIGH, USD_JPY };
 })();
 if (typeof module !== 'undefined') module.exports = AiPrompt;

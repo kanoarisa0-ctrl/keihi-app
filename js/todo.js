@@ -37,10 +37,11 @@ const HomeTodo = (() => {
   /* 未登録の領収書（AIの読み取り結果が確認待ちのものは別項目にするので除く） */
   function receiptCounts() {
     const ready = typeof AI !== 'undefined' ? new Set(AI.readyForReview().map(r => r.id)) : new Set();
+    const failed = typeof AI !== 'undefined' && AI.failedRcs ? new Set(AI.failedRcs().map(r => r.id)) : new Set();
     let todo = 0;
-    // Receipts.status は取引が無い（ごみ箱にある場合を含む）領収書だけを new / review にする
-    for (const rc of Store.rcs()) if (!ready.has(rc.id) && !rc.shot && ['new', 'review'].includes(Receipts.status(rc))) todo++; // まとめ取り込み中の画像は別の項目
-    return { todo, ready: ready.size };
+    // Receipts.status は取引が無い（ごみ箱にある場合を含む）領収書だけを new / review にする。読み取りに失敗した画像は別の項目
+    for (const rc of Store.rcs()) if (!ready.has(rc.id) && !failed.has(rc.id) && !rc.shot && ['new', 'review'].includes(Receipts.status(rc))) todo++; // まとめ取り込み中の画像は別の項目
+    return { todo, ready: ready.size, failed: failed.size };
   }
 
   /* 表示する項目の一覧（件数0の項目は含めない）。テストからも参照する */
@@ -64,6 +65,8 @@ const HomeTodo = (() => {
     }
     // 2. AIの読み取り結果の確認待ち
     add({ id: 'ai-review', icon: 'spark', label: 'AI読み取り結果の確認待ち', count: rc.ready, tone: 'warn', onclick: () => AI.openReview(), hint: '内容を確認して、まとめて登録できます' });
+    // 2a. AIの読み取りに失敗した画像（取り込み済みには数えない。修正された回答の取り込み・再読み取り・手入力）
+    add({ id: 'ai-failed', icon: 'alert', label: 'AI読み取りの失敗', count: rc.failed, tone: 'warn', onclick: () => AI.openFailed(), hint: '修正された回答の取り込み・再読み取り・手入力ができます' });
     // 2b. ChatGPT の回答待ち（領収書とカード利用明細の件数を区別。0件なら表示しない）
     if (typeof GptQueue !== 'undefined') { try { const g = GptQueue.todoItem(); if (g) add(g); } catch (e) { console.warn('[HomeTodo] gpt', e); } }
     // 3. 要確認の取引

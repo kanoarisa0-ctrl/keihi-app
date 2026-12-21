@@ -13,7 +13,7 @@
 |---|---|
 | 本番（ユーザーが iPhone で使用中） | `main` ブランチ ＝ **v2.14.2（2026-12-16 公開、PR #7・merge commit 7d9d2e6・BUILD_ID 659ea4ec6ddf。本人の暗号化バックアップ作成と公開の指示の後）**：ChatGPT 一括読み取りの修正だけ（途中で写真の方式に切り替わらない・「共有で送る」が基本で送り方と枚数を記憶・戻ったときの自動再開・次の回の先読み。CHANGELOG 67・K-37）。**`develop` の Cloudflare 同期・Claude API 導入準備の変更は含めていない**（`main` から作った `release/v2.14.2` に PR #6 のアプリの変更だけを載せた）。公開前に `npm test` の Chromium 分（22ファイル）と `npm run test:worker` 16件が合格（WebKit はこの環境で未実行）。公開は GitHub Actions の成功・デプロイ状態（success）・version.json（2.14.2 / 659ea4ec6ddf）で確認。IndexedDB・manifest は変更なし。v2.14.1 の自動更新で、再インストールなしに切り替わる。以前：v2.14.1（2026-12-09 公開、commit 5397794・BUILD_ID d613378d9f2d） |
 | 統合ブランチ（2026-12-10〜） | **`develop`**（`main` から作成。公開前の変更はここに集め、公開時に `main` へ反映。PROGRESS.md 3章）。以前の開発ブランチ `feature/update-management` は本番と同じ v2.14.1 のまま残す（新しい作業には使わない） |
-| 未公開の変更（`develop`） | **スクリーンショット・領収書のまとめ取り込み（K-38、2026-12-17。実装・模擬テスト済み・実機未確認）**・Cloudflare 同期（K-36）・Claude API 導入準備・Supabase 準備。v2.14.2 の ChatGPT の修正は PR #6 で `develop` にも反映済み（2026-12-16。`develop` と `main` の差はこの未公開の変更だけ）。2026-12-16 夜：既存機能の総点検（回帰テスト全件合格・全画面の表示の点検 `npm run test:layout`・実機の状態からの更新を再現する gptrun G13） |
+| 未公開の変更（`develop`） | **請求書の読み取り・読み取り失敗後の再取り込み（K-39、2026-12-21。実装・自動テスト済み（Chromium）・実機未確認。PR は `develop` 宛て）**・**スクリーンショット・領収書のまとめ取り込み（K-38、2026-12-17。実装・模擬テスト済み・実機未確認）**・Cloudflare 同期（K-36）・Claude API 導入準備・Supabase 準備。v2.14.2 の ChatGPT の修正は PR #6 で `develop` にも反映済み（2026-12-16。`develop` と `main` の差はこの未公開の変更だけ）。2026-12-16 夜：既存機能の総点検（回帰テスト全件合格・全画面の表示の点検 `npm run test:layout`・実機の状態からの更新を再現する gptrun G13） |
 | 開発の優先順位（2026-12-10〜） | ①引き継ぎ資料の整備 ②実機確認・カード明細の照合 ③実際の利用で発見した不具合の修正 ④Supabase 同期 ⑤Claude API ⑥精算書の書式調整 ⑦PRIVATE STUDIO・総合ダッシュボード連携（PROGRESS.md 2章・MASTER_BRIEF K-35） |
 | 公開の条件 | テスト全件合格 → **本人の暗号化バックアップの確認と明示的な「公開して」の指示** → `develop` から `main` へ反映（DEPLOYMENT_GUIDE.md）。並行作業の調整のために無断で `main` へ反映しない（2026-12-10） |
 | 実データ | ユーザーの端末（Safari の IndexedDB）にだけある。GitHub・開発環境には無い（コードと実データは分離） |
@@ -75,6 +75,8 @@
 | 項目 | 状態・理由 |
 |---|---|
 | ~~v2.4.0 の本番公開~~ | **完了**（2026-12-03 公開。以後 v2.14.1 まで公開済み。2026-12-10 の整理で取り消し線にした） |
+| 請求書の読み取り・再取り込み（K-39） | **実装・自動テスト済み（reimport R1〜R8・unit、Chromium。WebKit は未実行）・未公開・実機未確認**。Claude API の指示文の変更は中継サーバーを公開し直すまで AI自動には入らない（ChatGPT はアプリの公開で入る） |
+| 予納金・遠征費精算の管理（K-39 追加） | **方針の案だけ（docs/EXPEDITION_BILLING_PLAN.md）・未実装**。本人の回答（Q1〜Q4：未払いを合計・確定申告に含める時期／利用日／予納金の登録の時点／内訳を分けるか）待ち |
 | スクリーンショット・領収書のまとめ取り込み（K-38） | **`develop` 統合済み（PR 11）・実装・自動テスト済み（模擬の AI の回答）・未公開・実機未確認**（2026-12-17。同日の追加の指示で返金（元の支出に記録）・割引・手数料・読み取り結果の保持（`rc.shotRes`）と確認画面での修正を追加）。本物の AI（Claude・ChatGPT）での読み取り精度（決済履歴の一覧の複数の決済・中国語の店名の別名・カード番号の下4桁）は、本人の承認後に実際の画像で確認が必要。WebKit の shots-e2e はこの環境で未実行（GitHub Actions で実行） |
 | Supabase 同期の本番運用 | コードは完成。2026-12-10 に導入の準備（再点検・修正2件・開始手順 docs/supabase/ROLLOUT.md）。本人のアカウント作成と外部送信の承認待ち → 実際の2端末で確認が必要 |
 | Claude API の本番運用 | コードは完成（2026-12-10 に上限到達時の停止・二重送信の防止を追加、`develop`・未公開）。料金・上限の動作・手順は worker/README.md（2026-12-10 再確認）。ユーザーの承認・Cloudflare/Anthropic 設定待ち → 実際の領収書で精度・費用確認 |
@@ -150,6 +152,8 @@
 - 同期（④）：**2026-12-14 から Cloudflare 版**（K-36）。中継サーバーの公開（Claude API と共通・⑤のスレッドが案内）→ **アプリの本番公開**（同期の画面の Cloudflare 対応は `develop` にだけある。暗号化バックアップと「公開して」の指示の後）→ iPhone の設定で URL を保存 → Face ID → 件数を確認して送信（**実データの送信の直前に最終確認**）→ Mac は手元に戻ってから（docs/cloudflare/SYNC_SETUP.md 4章）。（経緯）Supabase 版の手順は docs/supabase/ROLLOUT.md 3章
 - Claude API（⑤）：**2026-12-17 時点：中継サーバーは公開済み（登録コード・APIキーは未登録＝誰も使えない）。本人の次の操作は docs/AI_SETUP_STEPS.md 1章の①〜⑥（画像は送らない）、⑦同期・⑧5枚の試験は承認の後**。（以下は経緯）2026-12-16 時点で本人の設定は Console（上限 $1・Ultra 付帯クレジット）・Cloudflare の MY FINANCE 専用アカウント・APIトークン（MY FINANCE だけに限定）・GitHub のシークレット（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）まで完了。シークレットを使うのは `deploy-worker.yml` だけで、アプリの公開（`deploy.yml`）・テスト（`test.yml`）は使わない（既存の自動処理への影響なし）。次は**中継サーバーの公開の承認**（`deploy/worker` への push。公開の前にトークンが MY FINANCE だけに限定されていること・workers.dev のサブドメインを自動で確認し、違えば何も変えずに止まる）→ Cloudflare の画面で `SETUP_CODE`・`ANTHROPIC_API_KEY` を登録 → アプリの設定・Face ID → 5枚の試験（外部送信の承認）。2026-12-16 夜：カード明細を Claude API で自動で読み取る機能（`/v1/extract-statement`・`AI.readStatement`）、今月の利用額の表示を追加（実装済み・模擬テスト済み・実機未確認・未公開）。Ultra 解約（2027年1月予定）前後の運用と維持費は docs/AI_COST_PLAN.md。`deploy/worker` への push は Claude の実行環境の安全機能で止まったため、本人の承認で再実行する
 - まとめ取り込み（K-38、`develop` 統合済み・未公開）：本番公開の後に、海外遠征の画像で試して報告する（DEVICE_CHECK C8）。本物の AI での読み取り精度の確認は、実際の領収書を外部に送るので本人の承認後
+- 請求書の読み取り・再取り込み（K-39、2026-12-21）：PR を確認して `develop` に統合 → 次の本番公開の後に、実際の請求書で読み取り・失敗時の再取り込みを確認（DEVICE_CHECK C9）
+- 予納金・遠征費精算の管理（K-39 追加）：docs/EXPEDITION_BILLING_PLAN.md 5章の Q1〜Q4 に答える（実装はその後）
 - 提出先の精算書の書式（⑥）：共有できるときに（個人情報は伏せる）
 
 ### 7-2. 以前の案内（1〜1c は経緯、2〜4 は現在も有効）
