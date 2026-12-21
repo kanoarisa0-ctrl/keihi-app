@@ -7,6 +7,7 @@
    B5. 予納金が余った: 精算書で返金予定を予納金の支出に記録 → 返金の書類で返金済み（支出は作らない）
    B6. 同じ回に読み取った請求書と振込明細: 請求書を登録して支払済みに（支出は1件だけ）。保存済みの回答をもう一度取り込んでも二重登録しない
    B7. 入力画面: 未払いの支出の支払状況・支払期限・支払日・経費計上日（確定申告の年）・内訳ごとに分ける
+   B9. 内訳ごとに分けた請求（1回の支払い）をカード明細の1件の決済と合計で自動照合（支払済みに・金額は変えない・新しい支出を作らない）
    B8. 既存のデータ（支払状況・請求の項目が無い支出）は今までどおり（支払済み・遠征の画面に精算の欄を出さない）
    実行: node test/billing-e2e.js（ポート BILLING_E2E_PORT、既定 8910。BILLING_BROWSER=webkit で Safari と同じエンジン） */
 const pw = require('playwright');
@@ -97,6 +98,7 @@ async function main() {
     await page.click('#todo-billunpaid .home-todo-main');
     await page.waitForSelector('.tx-row[data-id="' + depId + '"]');
     assert.ok(/未払い/.test(await page.textContent('.tx-row[data-id="' + depId + '"]')));
+    await page.waitForFunction(() => document.querySelectorAll('#view .tx-row').length === 1, null, { timeout: 5000 }).catch(() => {});
     assert.strictEqual(await page.$$eval('#view .tx-row', a => a.length), 1, '絞り込みに未払い以外が入っている');
   });
 
@@ -154,11 +156,13 @@ async function main() {
     await page.click('#paid-save');
     await page.waitForFunction(id => Store.st.tx.get(id).payStatus === 'paid', finId);
     assert.strictEqual(await page.evaluate(id => Store.st.tx.get(id).paidDate, finId), '2026-12-20');
-    // 未払いが残っている状態で完了にする → 確認
+    await page.waitForFunction(() => !document.querySelector('#paid-save'), null, { timeout: 5000 });
+    // 未払いが残っている状態で完了にする → 確認（再描画の前に押してもその時点のデータで数える）
     await page.click('#trip-bill-done');
     await page.waitForSelector('.dlg-wrap #dlg-ok');
-    assert.ok(/未払いが 1件あります/.test(await page.textContent('.dlg-wrap')));
-    await page.click('.dlg-wrap #dlg-ok');
+    const dlg = await page.evaluate(() => { const a = document.querySelectorAll('.dlg-wrap'); return a[a.length - 1].textContent; });
+    assert.ok(/未払いが 1件あります/.test(dlg), dlg);
+    await page.click('.dlg-wrap:last-child #dlg-ok');
     await page.waitForFunction(() => !!Store.st.misc.get('trip_b').billDone);
     await page.waitForFunction(() => /最終精算: 完了/.test(document.querySelector('#trip-bill-status').textContent), null, { timeout: 5000 });
     await page.click('#trip-bill-done');
@@ -240,6 +244,33 @@ async function main() {
     await page.waitForFunction(() => Store.txs().filter(x => x.bill && x.bill.group === 'dep_d').length === 2);
     const parts = await page.evaluate(() => Store.txs().filter(x => x.bill && x.bill.group === 'dep_d').map(x => [x.desc, x.amount]).sort());
     assert.deepStrictEqual(parts, [['宿泊費', 25000], ['航空券', 65000]], '内訳の残り（5,000円）は最初の内訳に含める');
+  });
+
+  await step('B9. 内訳ごとに分けた請求をカード明細の1件の決済と自動で照合（合計で比べる・支払済みに・金額は変えない）', async () => {
+    // B7 で分けた dep_d（航空券 65,000＋宿泊費 25,000＝90,000）を、未払いに戻してカードで払ったことにする
+    await page.evaluate(() => Store.txs().filter(x => x.bill && x.bill.group === 'dep_d').forEach(x => Store.put('tx', Object.assign({}, x, { payStatus: 'unpaid', paidDate: null, paidVia: undefined }))));
+    const n0 = await nTx();
+    await page.goto(BASE + '#home'); await ready();
+    await page.click('#q-card'); await page.waitForSelector('#ci-json');
+    await page.click('#ci-json');
+    await page.waitForSelector('#ci-ai-answer', { state: 'attached' });
+    await page.evaluate(() => document.querySelectorAll('details.manual-paste').forEach(d => { d.open = true; }));
+    await page.fill('#ci-ai-answer', JSON.stringify({ batch: 'S261221-BL', kind: 'card_statement', card_last4: '1111', lines: [{ date: '2026-12-22', payee: 'テスト競技協会', amount_jpy: 90000, refund: false }] }));
+    await page.click('#ci-ai-import');
+    await page.waitForSelector('#cm-dock-n');
+    const dbg = await page.evaluate(() => JSON.stringify(CardUI.imp.results.map(r => ({ st: r.status, pick: r.pick, best: r.best, multi: r.multi, cands: r.cands.map(c => [c.id, c.score]) })).concat(Store.txs().filter(x => x.bill && x.bill.group).map(x => [x.id, x.amount, x.payStatus, x.dueDate, x.date, !!x.cardMatched, x.bill.issue]))));
+    assert.match(await page.textContent('.cm-line .cm-match'), /確実/, '確実な一致になっていない: ' + dbg);
+    assert.match(await page.textContent('.cm-line .cm-match'), /2件の合計/);
+    await page.check('.cm-line .cm-pick');
+    assert.match(await page.textContent('#cm-dock-n'), /確定対象 1件/, dbg);
+    await shot('9-card-group');
+    await page.click('#cm-confirm');
+    await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok');
+    await page.waitForFunction(() => Store.txs().filter(x => x.bill && x.bill.group === 'dep_d').every(x => x.cardMatched && x.payStatus === 'paid'), null, { timeout: 10000 });
+    const parts = await page.evaluate(() => Store.txs().filter(x => x.bill && x.bill.group === 'dep_d').map(x => [x.amount, x.paidVia, x.paidDate]).sort());
+    assert.deepStrictEqual(parts, [[25000, 'card', '2026-12-22'], [65000, 'card', '2026-12-22']]);
+    assert.strictEqual(await nTx(), n0, 'カード明細から新しい支出を作った（二重計上）');
+    await page.evaluate(() => Sheet.closeAll());
   });
 
   await step('B8. 既存のデータは今までどおり（支払済み・精算の欄を出さない）。画面のエラーなし', async () => {

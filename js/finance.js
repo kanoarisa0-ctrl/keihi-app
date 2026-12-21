@@ -204,6 +204,16 @@ const Fin = (() => {
   /* 取引の店名と別表記（payeeAlt：中国語・英語・日本語などの別名。スクリーンショットの一括取り込みで AI が読み取る）のうち、最も近いもの */
   function payeeSimT(p, t) { let m = payeeSim(p, t && t.payee); for (const a of (t && Array.isArray(t.payeeAlt) ? t.payeeAlt : [])) { if (m >= 1) break; m = Math.max(m, payeeSim(p, a)); } return m; }
   const DAY_WINDOW = 5, DAY_WINDOW_MAX = 10, AUTO_SCORE = 70, AUTO_GAP = 15;
+  /* 請求書の支出（予納金・追加請求など、K-40）の利用日は遠征の初日なので、支払った日とは離れている。
+     明細の日付は支払いの時期と比べる: 支払日が分かればその日、未払いなら発行日（無ければ利用日の90日前）〜支払期限の30日後の間を0日とする */
+  const payDays = (date, t) => {
+    if (!t || !t.bill) return null;
+    const d = dayNum(date); if (!isFinite(d)) return null;
+    if (t.payStatus !== 'unpaid') { const p = dayNum(t.paidDate || ''); return isFinite(p) ? Math.abs(d - p) : null; }
+    const iss = dayNum(t.bill.issue || ''), due = dayNum(t.dueDate || ''), td = dayNum(t.date);
+    const from = isFinite(iss) ? iss : td - 90, to = isFinite(due) ? due + 30 : (isFinite(iss) ? iss + 90 : td + 30);
+    return d < from ? from - d : d > to ? d - to : 0;
+  };
   /* ---------- 為替レートによる照合（v2.8.1） ----------
      カードの請求額（円）÷ 現地通貨の金額 ＝ 逆算レート。利用日ごろの参考レートと比べ、現実的でない候補は通常の表示から外す。
      カード会社の換算は市場レートに海外事務手数料（おおむね1.6〜3%）を上乗せするため、参考レートの約1.02倍を最も自然とみなす。
@@ -251,7 +261,8 @@ const Fin = (() => {
     opt = opt || {};
     if (!t || t.del || t.kind !== 'exp' || t.cardMatched) return null;
     // 利用日と明細記載日（計上日）のずれ: どちらか近い方で比べる。海外利用は計上が遅れるため最大10日まで（離れるほど低い点）
-    const dd = Math.min(Math.abs(dayNum(line.date) - dayNum(t.date)), line.post ? Math.abs(dayNum(line.post) - dayNum(t.date)) : Infinity);
+    const pd = payDays(line.date, t);
+    const dd = Math.min(Math.abs(dayNum(line.date) - dayNum(t.date)), line.post ? Math.abs(dayNum(line.post) - dayNum(t.date)) : Infinity, pd != null ? pd : Infinity);
     const fxT = t.cur && t.cur !== 'JPY';
     if (!(dd <= (fxT || line.foreign ? DAY_WINDOW_MAX : DAY_WINDOW))) return null;
     // 利用したカード・通貨: 両方わかっていて違えば対象外
@@ -341,6 +352,19 @@ const Fin = (() => {
       };
       const walk = start => { if (pick.length >= 2) test(); if (pick.length === MULTI_MAX || out.length > 50) return; for (let i = start; i < list.length; i++) { pick.push(list[i]); walk(i + 1); pick.pop(); } };
       walk(0);
+    }
+    // 内訳ごとに分けた請求（同じ bill.group、K-40）は1回の支払い: 内訳の合計を明細の金額と比べる（円の請求だけ。日付は支払いの時期）
+    const groups = new Map();
+    for (const t of txs) if (t && !t.del && t.kind === 'exp' && t.bill && t.bill.group && !t.cardMatched && !(t.billed > 0) && (t.cur || 'JPY') === 'JPY') { if (!groups.has(t.bill.group)) groups.set(t.bill.group, []); groups.get(t.bill.group).push(t); }
+    for (const [g, ts] of groups) {
+      if (ts.length < 2 || line.foreign > 0 || ts.some(t => used && used.has(t.id))) continue;
+      const sum = ts.reduce((n, t) => n + C().eff(t), 0); if (Math.abs(sum - line.amount) > 1) continue;
+      const lead = ts.find(t => t.id === g) || ts[0], tc = opt.cardOf ? opt.cardOf(lead) : null;
+      if ((tc && opt.card && tc.id !== opt.card.id) || (tc && tc.last4 && line.card4 && tc.last4 !== line.card4)) continue;
+      const pd = payDays(line.date, lead), dd = Math.min(Math.abs(dayNum(line.date) - dayNum(lead.date)), pd != null ? pd : Infinity);
+      if (!(dd <= DAY_WINDOW_MAX)) continue;
+      const ps = Math.max(...ts.map(t => payeeSimT(line.payee, t))), ids = ts.map(t => t.id);
+      out.push({ id: 'multi:' + ids.join(','), ids, how: 'multi', by: 'group', sum, cur: 'JPY', ps: Math.round(ps * 100) / 100, score: 62 + Math.round(ps * 25) - dd * 2 });
     }
     return out.sort((a, b) => b.score - a.score).slice(0, 3);
   }
@@ -443,6 +467,10 @@ const Fin = (() => {
       const m = r.multi.find(x => x.ids.every(id => !inMulti.has(id)));
       if (!m) continue;
       m.ids.forEach(id => inMulti.add(id)); r.best = m.id; r.bestScore = m.score; r.status = 'cands';
+      // 内訳ごとに分けた請求（K-40）: 合計が一致し、店名が近く、ほかに紛らわしい候補（別の組み合わせ・1件の支出・同じ請求を狙う別の行）が無ければ確実な一致
+      const groupsHere = r.multi.filter(x => x.by === 'group');
+      if (m.by === 'group' && m.ps >= 0.5 && groupsHere.length === 1 && r.multi.length === 1 && !r.cands.some(c => !c.weak && c.score >= m.score - AUTO_GAP)
+        && !open.some(o => o !== r && (o.multi || []).some(x => x.ids.some(id => m.ids.includes(id))))) { r.status = 'matched'; r.pick = m.id; }
     }
     if (inMulti.size) {
       const bests = new Set(open.map(r => r.best).filter(Boolean));
@@ -542,7 +570,8 @@ const Fin = (() => {
   /* 領収書から登録しようとしている支出と同じ利用が、カード明細から（領収書なしで）登録済みか。二重計上の防止用。1件に絞れたときだけ返す */
   function findCardTwin(o, txs) {
     const c = txs.filter(t => t && !t.del && t.id !== o.id && t.kind === 'exp' && t.src === 'card-import' && !(t.receiptIds || []).length).map(t => {
-      const dd = Math.abs(dayNum(t.date) - dayNum(o.date)); if (!(dd <= DAY_WINDOW_MAX)) return null;
+      // 請求書（K-40）は支払いの時期（発行日〜支払期限）とカード明細の日付を比べる（予納金・追加請求をカード明細から登録済みなら二重にしない）
+      const pd = payDays(t.date, o), dd = Math.min(Math.abs(dayNum(t.date) - dayNum(o.date)), pd != null ? pd : Infinity); if (!(dd <= DAY_WINDOW_MAX)) return null;
       const same = o.cur && o.cur !== 'JPY' ? (t.cur === o.cur && Math.abs((t.amount || 0) - (o.amount || 0)) < 0.01) : Math.abs(C().eff(t) - (o.amount || 0)) <= 1;
       if (!same) return null;
       const ps = o.payee ? Math.max(payeeSimT(o.payee, t), ...(o.payeeAlt || []).map(a => payeeSimT(a, t))) : 0.5;

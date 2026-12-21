@@ -63,7 +63,7 @@ main（本番。push ＝ 本人の iPhone に配信）
 | スクリーンショット・領収書のまとめ取り込み（K-38、2026-12-17 本人指示） | **`develop` に統合（2026-12-17、PR 11）。実装・模擬テスト合格（unit 5・shots-e2e 10（Chromium・WebKit）・worker 1）。未公開・実機未確認**。重点ケース（二重計上・返金・手数料・計上日・受け取ったお金・修正の記録・要確認）も確認済み。追加の指示（同日）の返金・割引・手数料・読み取り結果の保持と修正にも対応。`js/shots.js`・`js/shotcore.js`（新規）、`js/ai-prompt.js`・`js/finance.js`（店名の別名）・`js/ai.js`・`js/views3.js`（回答の振り分け）・`js/forms.js`・`js/todo.js`・`worker/src/index.js`（`/v1/extract-shots`）。カード明細の照合は既存の画面を使う | `claude/project-thread-611khe` → `develop`（PR） | ⑤（Claude API 方式は中継サーバーの設定後。ChatGPT 方式は今すぐ使える） | 2026-12-17 |
 | 請求書の読み取り・読み取り失敗後の再取り込み（K-39、2026-12-21 本人報告） | **`develop` に統合（2026-12-21、PR 19。GitHub Actions の `npm test` 全件合格を確認）**。実機未確認。本番は実機確認の後 | `claude/project-thread-xwt4pa` | Claude API の指示文の変更は中継サーバーの公開し直しで反映（⑤） | 2026-12-21 |
 | 予納金・遠征費精算の管理（K-39 追加、2026-12-21） | **方針の案だけ**（docs/EXPEDITION_BILLING_PLAN.md）。本人の回答（Q1〜Q4）待ち。読み取り項目は上の作業で先に対応 | 同上 | 上の作業 | 2026-12-21 |
-| 予納金・遠征費精算の管理（K-40、2026-12-21 本人の回答で確定） | **実装・テスト合格（Chromium：billing B1〜B8・reimport・unit・既存の E2E 全件。WebKit は PR の GitHub Actions で確認）・PR を `develop` 宛てに作成**。未公開・実機未確認（DEVICE_CHECK C10）。上の行の方針の案はこれで実装済み | `claude/project-thread-xwt4pa`（PR 19 の統合後に `develop` から作り直し） | 本番公開は本人の暗号化バックアップと公開の指示の後 | 2026-12-21 |
+| 予納金・遠征費精算の管理（K-40、2026-12-21 本人の回答で確定） | **PR 20 で `develop` に統合（GitHub Actions 全件合格を確認）。同日の追加（内訳の合計でカード明細を自動照合・支払いの時期で照合・同じ請求の二重登録の防止）は次の PR**。未公開・実機未確認（DEVICE_CHECK C10）。上の行の方針の案はこれで実装済み | `claude/project-thread-xwt4pa`（PR 19 の統合後に `develop` から作り直し） | 本番公開は本人の暗号化バックアップと公開の指示の後 | 2026-12-21 |
 | ⑥ 精算書の書式調整 | 未着手 | 未作成 | 本人から提出先の書式 | — |
 | ⑦ PRIVATE STUDIO・総合ダッシュボード連携 | 未着手 | 未作成 | 相手側の準備 | — |
 

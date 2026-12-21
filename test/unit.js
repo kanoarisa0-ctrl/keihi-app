@@ -1311,4 +1311,36 @@ t('予納金・遠征費の精算（2026-12-21、K-40）: 未払いの請求・�
   const back = Fin.revert(after, plan.updates[0].before);
   assert.deepStrictEqual([back.payStatus, back.paidDate], ['unpaid', undefined]);
 });
+t('予納金・遠征費の精算とカード明細（2026-12-21、K-40 追加）: 内訳ごとに分けた請求の合計で照合・支払いの時期で比べる・同じ請求の二重登録', () => {
+  const B = require('../js/billing.js');
+  const base = { kind: 'exp', cur: 'JPY', rate: 1, payee: 'テスト競技協会', tripId: 'tr1', burden: 'self', tax: 'review', date: '2026-11-10', payStatus: 'unpaid', dueDate: '2026-10-20' };
+  const dep = Object.assign({}, base, { id: 'd', amount: 150000, jpy: 150000, bill: { stage: 'deposit', issue: '2026-10-01', breakdown: [{ item: '航空券', amount: 100000 }, { item: '宿泊費', amount: 50000 }] } });
+  const parts = B.split(dep, i => 'p' + i);
+  const line = (o) => Object.assign({ idx: 0, date: '2026-10-18', payee: 'テスト競技協会', amount: 150000, fp: 'f' + Math.random() }, o);
+  // 内訳ごとに分けた請求: 合計（150,000）とカード明細を照合。店名が近く紛らわしい候補が無ければ確実な一致
+  let r = Fin.matchStatement([line()], parts, {}, {})[0];
+  assert.deepStrictEqual([r.status, r.pick], ['matched', 'multi:d,p0'], JSON.stringify(r.multi));
+  assert.strictEqual(r.multi[0].by, 'group');
+  // 反映: 各内訳に照合の印・支払済み。金額は変えない（合計を二重に計上しない）
+  const plan = Fin.buildApply([r], new Map([[0, r.pick]]), id => parts.find(t => t.id === id), { at: 'x', impId: 'i', newId: i => 'n' + i });
+  assert.strictEqual(plan.creates.length, 0);
+  assert.deepStrictEqual(plan.updates.map(u => [u.id, u.after.amount, u.after.payStatus, u.after.paidDate, u.after.cardMatched.share]), [['d', 100000, 'paid', '2026-10-18', 100000], ['p0', 50000, 'paid', '2026-10-18', 50000]]);
+  // 店名が違う（判断が難しい）: 候補には出すが確実にはしない
+  r = Fin.matchStatement([line({ payee: 'ZZZ TRAVEL' })], parts, {}, {})[0];
+  assert.ok(r.status !== 'matched' && (r.multi || []).some(m => m.by === 'group'), '店名が違っても候補には出す');
+  // 金額が違えば候補にしない・支払期限から離れすぎた日付も候補にしない
+  assert.ok(!(Fin.matchStatement([line({ amount: 149000 })], parts, {}, {})[0].multi || []).length);
+  assert.ok(!(Fin.matchStatement([line({ date: '2027-03-01' })], parts, {}, {})[0].multi || []).length);
+  // 分けていない請求（利用日＝遠征の初日）も、支払いの時期（発行日〜支払期限）の明細と照合する
+  r = Fin.matchStatement([line()], [dep], {}, {})[0];
+  assert.deepStrictEqual([r.status, r.pick], ['matched', 'd']);
+  // 請求書を後から登録: カード明細から登録済みの同じ支払いに紐付ける（予納金を二重に計上しない）
+  const cardTx = { id: 'c1', kind: 'exp', src: 'card-import', date: '2026-10-18', payee: 'テスト競技協会', amount: 150000, jpy: 150000, cur: 'JPY', receiptIds: [] };
+  assert.strictEqual(Fin.findCardTwin(Object.assign({}, dep, { id: 'new', receiptIds: ['rc'] }), [cardTx]).id, 'c1');
+  assert.strictEqual(Fin.findCardTwin(Object.assign({}, dep, { id: 'new', bill: undefined, payStatus: undefined }), [cardTx]), null, '請求書でない支出は今までどおり利用日で比べる');
+  // 同じ請求書の二重登録（予納金・追加請求・最終精算書）
+  assert.strictEqual(B.sameBill({ amount: 150000, stage: 'deposit', tripId: 'tr1' }, [dep]).id, 'd');
+  assert.strictEqual(B.sameBill({ amount: 163780, stage: 'final', tripId: 'tr1' }, [dep]), null);
+  assert.strictEqual(B.sameBill({ amount: 150000, stage: 'deposit', tripId: 'tr2', payee: '別の団体' }, [dep]), null);
+});
 console.log('\n' + n + ' unit tests passed');

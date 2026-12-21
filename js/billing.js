@@ -151,6 +151,12 @@ const Billing = (() => {
       memo: '「' + (t.payee || '') + '」の請求の内訳（' + (t.bill.event || '') + '）', bill: Object.assign({}, t.bill, { group, part: x.item, groupTotal: total, rcIds: t.bill.rcIds }) }));
     return [first].concat(rest).map(o => { Object.keys(o).forEach(k => o[k] === undefined && delete o[k]); return o; });
   }
+  /* 同じ遠征（または同じ支払先・大会）に、同じ段階・同じ金額の請求がすでにあるか（同じ請求書の二重登録の防止。予納金・追加請求・最終精算書） */
+  function sameBill(p, txs) {
+    const amt = +p.amount || 0; if (!(amt > 0)) return null;
+    return (txs || []).find(t => t && !t.del && t.kind === 'exp' && t.bill && Math.abs((t.amount || 0) - amt) <= 1 && (t.bill.stage === p.stage || (t.bill.issue && p.issue && t.bill.issue === p.issue))
+      && ((p.tripId && t.tripId === p.tripId) || sim(p.payee, t.payee) >= 0.8 || (p.event && t.bill.event && sim(p.event, t.bill.event) >= 0.8))) || null;
+  }
   const groupOf = (t, txs) => t && t.bill && t.bill.group ? (txs || []).filter(x => !x.del && x.bill && x.bill.group === t.bill.group) : [t];
 
   /* 遠征ごとの請求・支払いの状況。txs は削除済みを除いた配列。
@@ -185,6 +191,6 @@ const Billing = (() => {
     return (txs || []).filter(t => isUnpaid(t) && !t.del && t.dueDate && t.dueDate <= lim).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   }
   function addDays(d, n) { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
-  return { STAGES, STAGE_LABEL, BILL_DOCS, PAY_DOCS, isUnpaid, isBill, bookDate, fromFields, defaultDate, tripFor, finalCheck, payCands, refundCands, depositCands, best, refunded, refundPending, markPaid, addRefund, addRefundDue, split, groupOf, tripStatus, dueSoon, sim };
+  return { STAGES, STAGE_LABEL, BILL_DOCS, PAY_DOCS, isUnpaid, isBill, bookDate, fromFields, defaultDate, tripFor, finalCheck, sameBill, payCands, refundCands, depositCands, best, refunded, refundPending, markPaid, addRefund, addRefundDue, split, groupOf, tripStatus, dueSoon, sim };
 })();
 if (typeof module !== 'undefined') module.exports = Billing;

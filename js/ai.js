@@ -1180,7 +1180,11 @@ const AI = (() => {
       const p = { amount: num(r.amount), cur: r.cur, payee: r.payee, event: f.event, tripId: bt ? bt.id : null, date: r.date, amounts: f.amounts };
       if (Billing.PAY_DOCS.includes(type)) { r.cands = Billing.payCands(p, txs); const b = Billing.best(r.cands); if (b) { r.mode = 'pay'; r.target = b.id; } }
       else if (type === 'refund') { r.cands = Billing.refundCands(p, txs); const b = Billing.best(r.cands); r.mode = 'refund'; r.target = b ? b.id : null; r.on = !!b; }
-      else if (r.billDoc && f.stage === 'final' && !(num(r.amount) > 0) && f.amounts && f.amounts.refund > 0) { r.cands = Billing.depositCands(p, txs); const b = Billing.best(r.cands); r.mode = 'refundDue'; r.target = b ? b.id : null; r.on = !!b; }
+      if (r.billDoc && !r.mode) { // 同じ請求書の二重登録の防止（予納金・追加請求・最終精算書）: 既定では登録しない（本人がチェックすれば登録できる）
+        r.same = Billing.sameBill({ amount: num(r.amount), stage: f.stage === 'deposit' ? 'deposit' : f.stage === 'final' ? 'final' : 'other', issue: f.issueDate, tripId: bt ? bt.id : null, payee: r.payee, event: f.event }, txs);
+        if (r.same) r.on = false;
+      }
+      if (r.billDoc && f.stage === 'final' && !(num(r.amount) > 0) && f.amounts && f.amounts.refund > 0) { r.cands = Billing.depositCands(p, txs); const b = Billing.best(r.cands); r.mode = 'refundDue'; r.target = b ? b.id : null; r.on = !!b; }
     }
     const txLabel = t => fmtDate(t.date) + ' ' + (t.payee || '（支払先なし）') + ' ' + yen(Calc.eff(t)) + (t.bill ? '（' + Billing.STAGE_LABEL[t.bill.stage] + (Billing.isUnpaid(t) ? '・未払い' : '') + '）' : '');
     const validOf = r => r.mode === 'pay' ? !!(r.target || r.payRow) && r.isReceipt
@@ -1204,8 +1208,9 @@ const AI = (() => {
         r.cands && r.cands.length ? btn('予納金の支出を選ぶ', { cls: 'sm', id: 'air-pick-' + i, onclick: () => pick('予納金の支出', r.cands, v => { r.target = v; r.on = true; }) }) : null);
       if (r.billDoc) {
         const fc = Billing.finalCheck(r.doc.f, num(r.amount), txs, rowTrip(r) && rowTrip(r).id);
+        const same = r.same;
         const lines = [r.doc.f.paid === 'paid' ? '支払済みとして登録します' : '「未払い」として登録します' + (r.doc.f.dueDate ? '（支払期限 ' + fmtDate(r.doc.f.dueDate) + '）' : ''), r.dateFrom ? '利用日は' + (r.dateFrom === 'period' ? '遠征期間' : '遠征') + 'の初日です（発行日・支払期限・支払日は別に記録します）' : ''].filter(Boolean).join('。');
-        return box((fc ? '⚠ ' + fc.warn + '。 ' : '') + lines, fc ? btn('追加請求額（' + money(fc.fix, r.cur) + '）にする', { cls: 'sm', id: 'air-fix-final-' + i, onclick: () => { r.amount = fc.fix; redraw(); } }) : null);
+        return box((same ? '⚠ 同じ請求が登録済みです（' + txLabel(same) + '）。二重に登録しないよう、既定では登録しません。 ' : '') + (fc ? '⚠ ' + fc.warn + '。 ' : '') + lines, fc ? btn('追加請求額（' + money(fc.fix, r.cur) + '）にする', { cls: 'sm', id: 'air-fix-final-' + i, onclick: () => { r.amount = fc.fix; redraw(); } }) : null);
       }
       return null;
     }

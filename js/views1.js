@@ -433,6 +433,8 @@ function tripBillSection(trip, txs) {
   const toggle = async () => {
     const tr = misc(trip.id); if (!tr) return;
     if (tr.billDone) { Store.put('misc', Object.assign({}, tr, { billDone: null })); toast('最終精算を「未完了」に戻しました'); return; }
+    // 画面の再描画より先に押されても、その時点のデータで確認する
+    const b = Billing.tripStatus(tr, Store.txs().filter(t => t.tripId === tr.id));
     if (!b.ready && !(await confirmDlg('最終精算を完了にしますか？', { detail: [b.nUnpaid ? '未払いが ' + b.nUnpaid + '件あります' : '', b.refundDue ? '返金予定 ' + yen(b.refundDue) + ' が未受領です' : '', !b.hasFinal ? '遠征後の請求書（最終精算）が登録されていません' : ''].filter(Boolean).join('。') + '。', ok: '完了にする' }))) return;
     Store.put('misc', Object.assign({}, tr, { billDone: today() })); toast('最終精算を完了にしました', 'ok');
   };
