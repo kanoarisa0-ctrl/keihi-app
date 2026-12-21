@@ -84,6 +84,9 @@ const HomeTodo = (() => {
     add({ id: 'unsettled', icon: 'building', label: '未精算の経費', count: c.unsettled, tone: 'info', href: '#settle',
       onclick: () => { V.settle.tab = c.filed ? 'filed' : 'checking'; V.settle.picked.clear(); },
       hint: [c.filed ? '申請済み ' + c.filed + '件' : '', c.checking ? '確認中 ' + c.checking + '件' : ''].filter(Boolean).join('・') + '（' + yen(c.unsettledAmt) + (c.unsettledMiss ? '・円換算未確定 ' + c.unsettledMiss + '件' : '') + '）' });
+    // 7a. 未払いの請求（予納金・遠征後の請求書など、K-40）。支払期限が7日以内・過ぎたものがあれば強調
+    add({ id: 'billunpaid', icon: 'doc', label: '未払いの請求', count: c.billunpaid, tone: c.billDue ? 'warn' : 'info', href: '#tx?f=billunpaid',
+      hint: yen(c.billunpaidAmt) + (c.billDue ? '（支払期限が7日以内・過ぎたもの ' + c.billDue + '件' + (c.billOverdue ? '、うち期限切れ ' + c.billOverdue + '件' : '') + '）' : '') });
     // 8. 未入金
     add({ id: 'unpaid', icon: 'inc', label: '未入金', count: c.unpaid, tone: c.late ? 'warn' : 'info', href: '#tx?f=unpaid',
       hint: yen(c.unpaidAmt) + (c.unpaidMiss ? '・円換算未確定 ' + c.unpaidMiss + '件' : '') + (c.late ? '（入金予定日を過ぎたもの ' + c.late + '件・' + yen(c.lateAmt) + '）' : '') });

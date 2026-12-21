@@ -1105,9 +1105,9 @@ const AI = (() => {
     if (f.amounts) lines.push(Object.keys(f.amounts).map(k => AMT_LABEL[k] + ' ' + money(f.amounts[k], cur)).join('・'));
     if (f.breakdown) lines.push('内訳: ' + f.breakdown.map(x => x.item + ' ' + money(x.amount, cur)).join('、'));
     const warn = [];
-    if (bill) warn.push((DOC_LABEL[type]) + 'です。' + (f.paid === 'paid' ? '支払済みの記載があります。' : '読み取っただけでは支払済みにしません（支払い方法は空のまま。支払状況はメモに残します）。'));
+    if (bill) warn.push((DOC_LABEL[type]) + 'です。' + (f.paid === 'paid' ? '支払済みの記載があります。' : '「未払い」として登録します。読み取っただけでは支払済みにしません（支払い方法は空のまま。振込明細・カード明細と照合すると支払済みになります）。'));
     if (type === 'bank_transfer' || type === 'payment_statement') warn.push('支払いの証明です。同じ支払いを請求書から登録済みなら、二重に登録しないでください');
-    if (type === 'refund') warn.push('返金の書類です。支出としては登録しません（返金は取引の詳細で入力してください）');
+    if (type === 'refund') warn.push('返金の書類です。支出としては登録しません（元の支出に返金として記録します）');
     if (!f.date && (f.issueDate || f.periodFrom)) warn.push('利用日が書かれていません（発行日・支払期限は利用日ではありません）');
     const memo = lines.join(' / ').slice(0, 400);
     return { type, f, lines, warn, memo, refund: type === 'refund' };
@@ -1160,10 +1160,60 @@ const AI = (() => {
       if (!r.cat) { const sg = Ocr.suggestCat(r.payee, '', txs, 'exp'); if (sg && cats.includes(sg.cat)) r.cat = sg.cat; }
       r.time = f.time || null; r.taxRate = f.taxRate != null ? f.taxRate : null; r.tax = f.tax != null ? f.tax : null;
       r.doc = docInfo(f); // 請求書・精算書・振込明細・返金の書類の情報（領収書なら null）
-      if (r.doc && r.doc.refund) r.on = false;
       r.tripId = undefined; r.projId = null; r.burden = 'self'; // tripId: undefined＝利用日から自動提案
+      if (r.doc) planDoc(r, f);
       return r;
     });
+    // 同じ回に読み取った請求書と振込明細: 振込明細はその請求書（登録後）を支払済みにする（新しい支出を作らない）
+    for (const r of rows) if (!r.fill && r.doc && Billing.PAY_DOCS.includes(r.doc.type) && !r.mode) {
+      const sib = rows.find(x => x !== r && !x.fill && x.billDoc && !x.mode && x.cur === r.cur && Math.abs(num(x.amount) - num(r.amount)) <= 1 && (Billing.sim(x.payee, r.payee) >= 0.3 || (x.tripId && x.tripId === r.tripId)));
+      if (sib) { r.mode = 'pay'; r.payRow = sib; }
+    }
+    /* 請求書・振込明細・返金の書類（K-40）: 請求書は「未払い」の支出として登録（利用日は遠征期間の初日）、
+       振込明細・支払証明は未払いの請求を支払済みに（新しい支出は作らない）、返金の書類は元の支出に返金を記録する */
+    function planDoc(r, f) {
+      const type = r.doc.type;
+      r.billDoc = Billing.BILL_DOCS.includes(type);
+      const bt = Billing.tripFor(f, trips);
+      if (bt) r.tripId = bt.id;
+      if (r.billDoc && !r.date) { const d = Billing.defaultDate(f, bt); if (d) { r.date = d; r.dateConfident = true; r.dateFrom = f.periodFrom ? 'period' : 'trip'; } }
+      const p = { amount: num(r.amount), cur: r.cur, payee: r.payee, event: f.event, tripId: bt ? bt.id : null, date: r.date, amounts: f.amounts };
+      if (Billing.PAY_DOCS.includes(type)) { r.cands = Billing.payCands(p, txs); const b = Billing.best(r.cands); if (b) { r.mode = 'pay'; r.target = b.id; } }
+      else if (type === 'refund') { r.cands = Billing.refundCands(p, txs); const b = Billing.best(r.cands); r.mode = 'refund'; r.target = b ? b.id : null; r.on = !!b; }
+      if (r.billDoc && !r.mode) { // 同じ請求書の二重登録の防止（予納金・追加請求・最終精算書）: 既定では登録しない（本人がチェックすれば登録できる）
+        r.same = Billing.sameBill({ amount: num(r.amount), stage: f.stage === 'deposit' ? 'deposit' : f.stage === 'final' ? 'final' : 'other', issue: f.issueDate, tripId: bt ? bt.id : null, payee: r.payee, event: f.event }, txs);
+        if (r.same) r.on = false;
+      }
+      if (r.billDoc && f.stage === 'final' && !(num(r.amount) > 0) && f.amounts && f.amounts.refund > 0) { r.cands = Billing.depositCands(p, txs); const b = Billing.best(r.cands); r.mode = 'refundDue'; r.target = b ? b.id : null; r.on = !!b; }
+    }
+    const txLabel = t => fmtDate(t.date) + ' ' + (t.payee || '（支払先なし）') + ' ' + yen(Calc.eff(t)) + (t.bill ? '（' + Billing.STAGE_LABEL[t.bill.stage] + (Billing.isUnpaid(t) ? '・未払い' : '') + '）' : '');
+    const validOf = r => r.mode === 'pay' ? !!(r.target || r.payRow) && r.isReceipt
+      : r.mode === 'refund' ? !!r.target && num(r.amount) > 0
+      : r.mode === 'refundDue' ? !!r.target
+      : !!(r.date && num(r.amount) > 0 && r.isReceipt && !(r.doc && r.doc.refund));
+    function docAction(r, i, redraw) {
+      if (!r.doc) return null;
+      const pick = (title, cands, onPick) => pickSheet(title, cands.map(c => [c.id, txLabel(c.t)]), r.target || '', v => { onPick(v); redraw(); });
+      const box = (text, ...btns) => h('div', { class: 'doc-act', id: 'air-act-' + i, 'data-mode': r.mode || '' }, h('p', { class: 'note', text }), btns.some(Boolean) ? h('div', { class: 'btn-row' }, btns) : null);
+      const tgt = r.target && Store.st.tx.get(r.target);
+      if (r.mode === 'pay') return box(r.payRow ? '→ この回の請求書（' + (r.payRow.payee || '支払先なし') + ' ' + money(num(r.payRow.amount), r.payRow.cur) + '）を登録して「支払済み」にします。新しい支出は作りません（二重計上なし）'
+          : '→ 未払いの請求「' + (tgt ? txLabel(tgt) : '') + '」を「支払済み」にします（支払日 ' + (r.date ? fmtDate(r.date) : '未入力') + '）。新しい支出は作りません（二重計上なし）',
+        r.cands && r.cands.length > 1 ? btn('ほかの請求を選ぶ', { cls: 'sm', id: 'air-pick-' + i, onclick: () => pick('支払済みにする請求', r.cands, v => { r.target = v; r.payRow = null; }) }) : null,
+        btn('新しい支出として登録', { cls: 'sm', id: 'air-new-' + i, onclick: () => { r.mode = null; r.target = null; r.payRow = null; redraw(); } }));
+      if (Billing.PAY_DOCS.includes(r.doc.type) && r.cands && r.cands.length) return box('未払いの請求に同じ金額のものがあります。この書類で支払済みにできます。',
+        btn('未払いの請求を支払済みにする', { cls: 'sm', id: 'air-pick-' + i, onclick: () => pick('支払済みにする請求', r.cands, v => { r.target = v; r.mode = 'pay'; r.on = true; }) }));
+      if (r.mode === 'refund') return box(tgt ? '→ 「' + txLabel(tgt) + '」に返金 ' + money(num(r.amount), r.cur) + ' を記録します（支出は作りません。元の金額は変えません）' : '返金の元の支出が見つかりません。元の支出を登録してから取り込むか、取引の詳細で返金を入力してください。',
+        r.cands && r.cands.length ? btn('返金の元の支出を選ぶ', { cls: 'sm', id: 'air-pick-' + i, onclick: () => pick('返金の元の支出', r.cands, v => { r.target = v; r.on = true; }) }) : null);
+      if (r.mode === 'refundDue') return box(tgt ? '→ 予納金の支出「' + txLabel(tgt) + '」に返金予定 ' + money(r.doc.f.amounts.refund, r.cur) + ' と精算書を記録します（追加の支払いはありません）' : '予納金の支出が見つかりません。先に予納金の請求書を登録してください。',
+        r.cands && r.cands.length ? btn('予納金の支出を選ぶ', { cls: 'sm', id: 'air-pick-' + i, onclick: () => pick('予納金の支出', r.cands, v => { r.target = v; r.on = true; }) }) : null);
+      if (r.billDoc) {
+        const fc = Billing.finalCheck(r.doc.f, num(r.amount), txs, rowTrip(r) && rowTrip(r).id);
+        const same = r.same;
+        const lines = [r.doc.f.paid === 'paid' ? '支払済みとして登録します' : '「未払い」として登録します' + (r.doc.f.dueDate ? '（支払期限 ' + fmtDate(r.doc.f.dueDate) + '）' : ''), r.dateFrom ? '利用日は' + (r.dateFrom === 'period' ? '遠征期間' : '遠征') + 'の初日です（発行日・支払期限・支払日は別に記録します）' : ''].filter(Boolean).join('。');
+        return box((same ? '⚠ 同じ請求が登録済みです（' + txLabel(same) + '）。二重に登録しないよう、既定では登録しません。 ' : '') + (fc ? '⚠ ' + fc.warn + '。 ' : '') + lines, fc ? btn('追加請求額（' + money(fc.fix, r.cur) + '）にする', { cls: 'sm', id: 'air-fix-final-' + i, onclick: () => { r.amount = fc.fix; redraw(); } }) : null);
+      }
+      return null;
+    }
     // 補完する空欄も食い違いも無い取引は、確認不要として処理済みにする
     for (const r of rows.filter(x => x.fill && !Object.keys(x.props).length && !x.conflicts.length && x.isReceipt && !x.notes)) {
       const rc = Store.st.rc.get(r.rc.id); if (rc) Store.put('rc', Object.assign({}, rc, { ai: Object.assign({}, rc.ai, { filled: nowIso() }) }));
@@ -1198,11 +1248,11 @@ const AI = (() => {
       if (!r.date) warn.push('日付を入力してください'); else if (!r.dateConfident) warn.push('日付は推定です。確認してください');
       if (!(num(r.amount) > 0)) warn.push('金額を入力してください');
       if (r.cur !== 'JPY' && !S.currencies.includes(r.cur)) warn.push(r.cur + ' は通貨の一覧にありません');
-      const dup = dupOf(r);
+      const dup = r.mode ? [] : dupOf(r);
       if (dup.length) warn.push('同じ日付・金額の取引が登録済みです（重複の可能性）');
       if (r.doc) warn.push(...r.doc.warn);
       if (r.notes) warn.push('AIのメモ: ' + r.notes);
-      const valid = r.date && num(r.amount) > 0 && r.isReceipt && !(r.doc && r.doc.refund);
+      const valid = validOf(r);
       if (!valid) r.on = false;
       const chk = h('input', { type: 'checkbox', class: 'ai-check', checked: r.on && valid, disabled: !valid, onchange: e => { r.on = e.target.checked; updateCount(); } });
       const set = (k, v) => { r[k] = v; if (k === 'date') r.dateConfident = true; redraw(); };
@@ -1213,7 +1263,7 @@ const AI = (() => {
       const trip = rowTrip(r);
       const proj = r.projId ? projs.find(p => p.id === r.projId) : null;
       return h('div', { class: 'ai-row' + (r.on && valid ? '' : ' off'), 'data-rc': r.rc.id },
-        h('div', { class: 'ai-row-head' }, h('label', { class: 'check' }, chk, h('span', { text: '登録する' })),
+        h('div', { class: 'ai-row-head' }, h('label', { class: 'check' }, chk, h('span', { text: r.mode ? '反映する' : '登録する' })),
           h('button', { type: 'button', class: 'rc-open', 'aria-label': '画像を表示', onclick: () => Receipts.view(r.rc) }, Receipts.thumb(r.rc))),
         h('div', { class: 'ai-row-grid' },
           field('利用日', dateEl), field('金額', h('div', { class: 'amt-row' }, amtEl, chip(r.cur, true, () => pickSheet('通貨', [...new Set([r.cur, ...S.currencies])].map(c => [c, c]), r.cur, v => set('cur', v))))),
@@ -1222,6 +1272,7 @@ const AI = (() => {
           chip(r.cat || 'カテゴリーを選ぶ', r.cat, () => pickSheet('カテゴリー', cats.map(c => [c, c]), r.cat, v => set('cat', v))),
           chip(r.method || '支払い方法（未選択）', r.method, () => pickSheet('支払い方法', [['', '未選択'], ...(S.methods || []).map(m => [m, m])], r.method, v => set('method', v)))),
         r.doc ? h('p', { class: 'note doc-info', 'data-doc': r.doc.type, text: r.doc.lines.join(' / ') }) : null,
+        docAction(r, i, redraw),
         r.doc && !r.date && (r.doc.f.periodFrom || r.doc.f.issueDate) ? h('div', { class: 'btn-row' },
           r.doc.f.periodFrom ? btn('期間の初日（' + fmtDate(r.doc.f.periodFrom) + '）を利用日にする', { cls: 'sm', id: 'air-use-period-' + i, onclick: () => { r.on = true; set('date', r.doc.f.periodFrom); } }) : null,
           r.doc.f.issueDate ? btn('発行日（' + fmtDate(r.doc.f.issueDate) + '）を利用日にする', { cls: 'sm', id: 'air-use-issue-' + i, onclick: () => { r.on = true; set('date', r.doc.f.issueDate); } }) : null) : null,
@@ -1283,11 +1334,30 @@ const AI = (() => {
         Store.put('rc', Object.assign({}, rc, { ai: Object.assign({}, rc.ai, { filled: nowIso() }) }));
         recordAccuracy(r.rc.id, t); // 補完前の値（本人の入力）とだけ比べる（AIが埋めた値で一致率を水増ししない）
       }
-      for (const r of targets.filter(x => !x.fill)) {
-        const amount = num(r.amount);
-        if (!(amount > 0) || !r.date) continue;
+      const savedByRc = new Map(), kept = [], nDoc = { pay: 0, refund: 0, refundDue: 0 };
+      /* 振込明細・返金の書類: 新しい支出は作らず、既存の支出を支払済みにする・返金を記録する（K-40） */
+      function applyDoc(r) {
+        const rcId = r.rc.id, tid = r.target || (r.payRow && savedByRc.get(r.payRow.rc.id));
+        const t = tid && Store.st.tx.get(tid);
+        if (!t || t.del) return false;
+        if (r.mode === 'pay') {
+          for (const x of Billing.groupOf(t, Store.txs())) { const o = Billing.markPaid(x, r.date || null, 'transfer', x.id === t.id ? rcId : null); if (x.id === t.id && r.method && !o.method) o.method = r.method; Store.put('tx', o); }
+        } else if (r.mode === 'refund') {
+          if (Fin.locked(t)) { toast('精算を申請済みの支出には返金を自動で記録しません（取引の詳細で確認してください）', 'warn'); return false; }
+          Store.put('tx', Billing.addRefund(t, num(r.amount), r.date || null, rcId));
+        } else if (r.mode === 'refundDue') Store.put('tx', Billing.addRefundDue(t, r.doc.f, rcId));
+        else return false;
+        const rc = Store.st.rc.get(rcId); if (rc) Store.put('rc', Object.assign({}, rc, { txId: t.id, status: 'review' }));
+        nDoc[r.mode]++;
+        return true;
+      }
+      // 振込明細は、同じ回の請求書を登録した後に処理する
+      for (const r of targets.filter(x => !x.fill).sort((a, b) => (a.mode === 'pay' ? 1 : 0) - (b.mode === 'pay' ? 1 : 0))) {
         const latest = Store.st.rc.get(r.rc.id);
         if (!latest || latest.del || latest.txId) continue; // 別の画面ですでに登録済み（二重登録防止）
+        if (r.mode) { if (!applyDoc(r)) { r.on = false; kept.push(r); } continue; }
+        const amount = num(r.amount);
+        if (!(amount > 0) || !r.date) continue;
         let rate = 1, jpy = amount, missing = false, fxSource;
         if (r.cur !== 'JPY') {
           const fx = await FX.getRate(r.date, r.cur).catch(() => null);
@@ -1304,18 +1374,27 @@ const AI = (() => {
           src: 'receipt-ai', srcRef: (Store.st.rc.get(r.rc.id).ai || {}).via || null, fxSource,
         });
         if (Calc.isAdv(o)) o.settle = { status: 'unfiled' };
+        if (r.billDoc) { // 請求書・精算書: 読み取っただけでは支払済みにしない（K-40）。発行日・支払期限・期間・内訳は bill に残す
+          const f = r.doc.f;
+          if (f.paid !== 'paid') o.payStatus = 'unpaid';
+          if (f.dueDate) o.dueDate = f.dueDate;
+          o.bill = Billing.fromFields(f, r.rc.id);
+        }
         // 二重計上の防止: カード明細から（領収書なしで）登録済みの同じ支出があれば、新しく作らずに領収書をそちらへ紐付ける
         const twin = typeof Fin !== 'undefined' ? Fin.findCardTwin(o, Store.txs()) : null;
         const saved = twin ? Fin.mergeTwin(twin, o) : o;
+        if (twin && o.bill) Object.assign(saved, { bill: o.bill, dueDate: o.dueDate || saved.dueDate, paidDate: saved.paidDate || twin.date, paidVia: 'card' }); // カードで支払済み
         Store.put('tx', saved);
+        savedByRc.set(r.rc.id, saved.id);
         if (typeof learnFromCorrection === 'function') learnFromCorrection([r.rc.id], saved);
         recordAccuracy(r.rc.id, o);
         const rc = Store.st.rc.get(r.rc.id);
         if (rc) Store.put('rc', Object.assign({}, rc, { txId: saved.id, status: 'review' }));
         if (twin) nTwin++; else n++;
       }
-      for (const r of targets) rows.splice(rows.indexOf(r), 1);
-      toast((n || !(nf || nTwin) ? n + '件を登録しました' : '') + (nf ? (n ? '・' : '') + nf + '件の取引を補完しました' : '') + (nTwin ? (n || nf ? '・' : '') + nTwin + '件はカード明細から登録済みの支出に紐付けました（二重計上なし）' : '') + (rateMissing ? '（' + rateMissing + '件は為替レート未確定。後で修正できます）' : ''), rateMissing ? 'warn' : 'ok');
+      for (const r of targets) if (!kept.includes(r)) rows.splice(rows.indexOf(r), 1);
+      const docMsg = [nDoc.pay ? nDoc.pay + '件の請求を支払済みにしました' : '', nDoc.refund ? '返金を' + nDoc.refund + '件記録しました' : '', nDoc.refundDue ? '返金予定を' + nDoc.refundDue + '件記録しました' : '', kept.length ? kept.length + '件は反映先が無いため残しました' : ''].filter(Boolean).join('・');
+      toast((n || !(nf || nTwin || docMsg) ? n + '件を登録しました' : '') + (nf ? (n ? '・' : '') + nf + '件の取引を補完しました' : '') + (nTwin ? (n || nf ? '・' : '') + nTwin + '件はカード明細から登録済みの支出に紐付けました（二重計上なし）' : '') + (docMsg ? (n || nf || nTwin ? '・' : '') + docMsg : '') + (rateMissing ? '（' + rateMissing + '件は為替レート未確定。後で修正できます）' : ''), rateMissing || kept.length ? 'warn' : 'ok');
       regBtn.disabled = false;
       if (!rows.length) s.close(); else redraw();
     }

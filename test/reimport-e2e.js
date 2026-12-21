@@ -184,15 +184,16 @@ async function main() {
     await page.waitForSelector('#ai-review .doc-info');
     const t = await page.textContent('#ai-review');
     for (const s of ['請求書（予納金）・未払い', '発行日', '支払期限', 'テスト国際大会', '予納金', '支払済みにしません', '発行日・支払期限は利用日ではありません']) assert.ok(t.includes(s), s + ' が表示されていない');
-    assert.strictEqual(await page.inputValue('#air-date-0'), '', '利用日が入力されている');
+    // 利用日は遠征期間の初日（本人の決定 2026-12-21、K-40）。発行日・支払期限は使わない
+    assert.strictEqual(await page.inputValue('#air-date-0'), '2026-11-10', '利用日が遠征期間の初日になっていない');
+    assert.ok(t.includes('遠征期間の初日') && t.includes('「未払い」として登録'), '利用日・未払いの説明が無い');
     await shot('5-invoice');
-    await page.click('#air-use-period-0');
-    assert.strictEqual(await page.inputValue('#air-date-0'), '2026-11-10');
     await page.click('#ai-register');
     await page.waitForFunction(i => !!Store.st.rc.get(i).txId, id, { timeout: 10000 });
     const tx = await page.evaluate(i => Store.st.tx.get(Store.st.rc.get(i).txId), id);
     assert.strictEqual(tx.date, '2026-11-10'); assert.strictEqual(tx.amount, 150000); assert.strictEqual(tx.method, '');
     assert.ok(/請求書（予納金）・未払い/.test(tx.memo) && /支払期限/.test(tx.memo), 'メモに支払状況が無い: ' + tx.memo);
+    assert.deepStrictEqual([tx.payStatus, tx.dueDate, tx.bill.stage, tx.bill.issue], ['unpaid', '2026-12-25', 'deposit', '2026-12-01'], '未払いの請求として登録していない');
   });
 
   await step('R6. 遠征費精算書（予納金差引後）・振込明細・返金の書類', async () => {
@@ -211,8 +212,10 @@ async function main() {
     await page.waitForSelector('#ai-review .ai-row');
     const t = await page.textContent('#ai-review');
     for (const s of ['遠征費精算書（遠征後の最終請求）', '予納金 ', '追加請求額', '内訳: 航空券', '振込明細', '二重に登録しないでください', '返金の書類', '支出としては登録しません']) assert.ok(t.includes(s), s + ' が表示されていない');
-    const refundChk = await page.$('#ai-review .ai-row[data-rc="' + ids[2] + '"] .ai-check');
-    assert.ok(await refundChk.isDisabled(), '返金の書類を支出として登録できてしまう');
+    // 振込明細は同じ回の精算書を支払済みにする・返金の書類は元の支出（R5 の予納金）に返金を記録する（どちらも新しい支出は作らない。K-40）
+    const mode = i => page.getAttribute('#ai-review .ai-row[data-rc="' + ids[i] + '"] .doc-act', 'data-mode');
+    assert.deepStrictEqual([await mode(1), await mode(2)], ['pay', 'refund']);
+    assert.ok(/新しい支出は作りません/.test(t) && /に返金 /.test(t), '反映先の説明が無い');
     await shot('6-report');
     await page.evaluate(() => Sheet.closeAll());
   });

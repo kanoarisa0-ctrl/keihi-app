@@ -24,7 +24,7 @@ function isOldPageCache(n) {
 const APP_ASSETS = [
   './',
   './index.html',
-  './js/core.js', './js/calc.js', './js/store.js', './js/ocr.js', './js/ui.js',
+  './js/core.js', './js/calc.js', './js/billing.js', './js/store.js', './js/ocr.js', './js/ui.js',
   './js/forms.js', './js/views1.js', './js/views2.js', './js/io.js', './js/main.js',
   './js/db.js', './js/fx.js', './js/ai-prompt.js', './js/ai.js',
   './js/backup.js',

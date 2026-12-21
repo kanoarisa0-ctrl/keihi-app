@@ -205,7 +205,7 @@ App.views.card = root => {
     h('span', { class: 'cm-cdate', text: [...new Set(ts.map(t => shortDate(t.date)))].join('・') }),
     h('span', { class: 'cm-cstore', text: ts.map(t => t.payee || '（支払先未入力）').join(' ＋ ') }),
     h('span', { class: 'cm-camt', text: ts.length + '件の合計 ' + multiSum(ts) }),
-    rateCell(m), h('span', { class: 'cm-tags' }, pill('複数の領収書を1件の決済に', 'ok'), m && m.id && r.best === m.id ? pill('最有力', 'ok') : null)]; };
+    rateCell(m), h('span', { class: 'cm-tags' }, pill(m && m.by === 'group' ? '請求の内訳の合計（1回の支払い）' : '複数の領収書を1件の決済に', 'ok'), m && m.id && r.status === 'matched' && r.pick === m.id ? pill('確実', 'ok') : m && m.id && r.best === m.id ? pill('最有力', 'ok') : null)]; };
   const ST_LABEL = { sure: '確定候補', review: '要確認', norc: '領収書なし', hold: '保留' };
   const ST_TONE = { sure: 'ok', review: 'warn', norc: '', hold: '' };
   /* 明細の1行（iPhone はカード型、Mac は表の1行） */
