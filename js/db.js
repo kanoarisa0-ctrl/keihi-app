@@ -85,6 +85,8 @@ const DB = (() => {
         req.onsuccess = () => { result = req.result; };
         tx.oncomplete = () => res(result);
         tx.onerror = () => rej(tx.error || new Error('IndexedDB transaction failed'));
+        // 書き込みの確定の段階での失敗（容量不足など）は error ではなく abort だけが届く。受けないと、失敗したことが分からないまま待ち続ける（2026-12-22）
+        tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
       } catch (e) { rej(e); }
     });
   }

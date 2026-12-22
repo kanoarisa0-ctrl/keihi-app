@@ -111,7 +111,7 @@ const b64 = async blob => { const u = new Uint8Array(await blob.arrayBuffer()); 
   await startServer();
   const browser = null; // 端末ごとに openApp で永続のプロフィールを開く
   const src = await openApp(browser, '#export');
-  let before, partialFiles = [], seeded;
+  let before, partialFiles = [], seeded, fullB64;
 
   await step('R1. 読み出せない画像があると、黙って除外せずに止まる（どの領収書かを示す）。端末の画像・記録は変わらず、成功の記録も残さない', async () => {
     seeded = await src.page.evaluate(seedFn);
@@ -237,7 +237,7 @@ const b64 = async blob => { const u = new Uint8Array(await blob.arrayBuffer()); 
     assert.strictEqual(r.sum.counts.images, 8);
     assert.ok(r.rec && r.rec.backupId === r.sum.backupId); assert.strictEqual(r.partial, null);
     // 中身の確認: 新しい端末で復元して画像8件がそろう
-    const blobB64 = await s.page.evaluate(async pw => {
+    fullB64 = await s.page.evaluate(async pw => {
       window.__flaky = new Map();
       let out = null; await Backup.create(pw, { onPart: async ({ blob }) => { const u = new Uint8Array(await blob.arrayBuffer()); let bin = ''; for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); out = btoa(bin); } }); return out;
     }, PW);
@@ -245,9 +245,47 @@ const b64 = async blob => { const u = new Uint8Array(await blob.arrayBuffer()); 
     const n = await dst.page.evaluate(async ({ b, pw }) => {
       const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
       const x = await Backup.restore([new File([u], 'a.keihibackup')], pw); const res = await x.apply(); return [res.imagesWritten, x.prep.sourceUnreadable];
-    }, { b: blobB64, pw: PW });
+    }, { b: fullB64, pw: PW });
     assert.deepStrictEqual(n, [8, 0]);
     await dst.ctx.close(); await s.ctx.close();
+  });
+
+  await step('R7. 端末の画像が読み出せない・代わりの画像しか無いときは、完全なバックアップからの復元で元の画像に直る（途中で止まらない）', async () => {
+    const d = await openApp(browser);
+    const r = await d.page.evaluate(async ({ b, pw }) => {
+      const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const run = async () => { const x = await Backup.restore([new File([u], 'a.keihibackup')], pw); const images = Object.assign({}, x.prep.images); return { images, res: await x.apply() }; };
+      await run();
+      await DB.put('images', { id: 'rcA', blob: new Blob(['x'.repeat(300)], { type: 'image/jpeg' }), mime: 'image/jpeg', size: 300, rescued: 'thumb' });
+      window.__broken = new Set([5000]); // rcF が読み出せなくなった
+      const again = await run();
+      window.__broken = new Set();
+      const a = await DB.get('images', 'rcA'), f = await DB.get('images', 'rcF');
+      return { again, a: [a.blob.size, a.rescued || null], f: f.blob.size, last: await run() };
+    }, { b: fullB64, pw: PW });
+    assert.strictEqual(r.again.images.replace, 1); assert.strictEqual(r.again.res.imagesWritten, 2, JSON.stringify(r.again));
+    assert.deepStrictEqual(r.a, [70001, null]); assert.strictEqual(r.f, 5000);
+    assert.strictEqual(r.last.res.imagesWritten, 0, '直った後にもう一度書いた');
+    await d.ctx.close();
+  });
+
+  await step('R8. 保存の確定に失敗した（容量不足など）とき: 待ち続けずに失敗と分かる。復元では、保存できなかった件数を成功に含めない', async () => {
+    const d = await openApp(browser);
+    const r = await d.page.evaluate(async ({ b, pw }) => {
+      const put = IDBObjectStore.prototype.put;
+      const fail = new Set(['zz', 'txrcB']);
+      IDBObjectStore.prototype.put = function (o, ...x) { const q = put.call(this, o, ...x); if (o && fail.has(o.id)) q.addEventListener('success', () => this.transaction.abort()); return q; };
+      const one = await Promise.race([DB.put('images', { id: 'zz', mime: 'image/jpeg' }).then(() => 'saved', () => 'failed'), new Promise(r2 => setTimeout(() => r2('hang'), 5000))]);
+      const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const x = await Backup.restore([new File([u], 'a.keihibackup')], pw); const n = x.prep.plan.add.length + x.prep.plan.update.length;
+      const res = await Promise.race([x.apply(), new Promise(r2 => setTimeout(() => r2(null), 20000))]);
+      IDBObjectStore.prototype.put = put;
+      return { one, n, res, banner: Store.st.error };
+    }, { b: fullB64, pw: PW });
+    assert.strictEqual(r.one, 'failed');
+    assert.ok(r.res, '復元が終わらない'); assert.strictEqual(r.res.failed, 1); assert.strictEqual(r.res.records, r.n - 1); assert.strictEqual(r.res.imagesWritten, 8);
+    assert.ok(/保存に失敗しました/.test(r.banner || ''));
+    await d.ctx.close();
   });
 
   serverProc.kill();
