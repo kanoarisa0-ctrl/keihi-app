@@ -54,7 +54,10 @@ async function run(viewport, tag) {
   const page = await ctx.newPage();
   const errors = [];
   // WebKit は、合成した（画像として読めない）テスト用の画像の縮小に失敗したとき「Cannot load blob: … access control checks」を出す。アプリは元の画像で表示を続ける（Img.load → thumbBlob）
-  page.on('pageerror', e => { if (WEBKIT && /^Cannot load blob:.*access control checks/.test(e.stack || '') && /thumbBlob|Img|load/.test(e.stack || '')) return; errors.push('PAGEERROR: ' + e.message); });
+  // WebKit は、新しい版の確認（js/updater.js の reg.update()／register()）の通信が中断されると、アプリが catch した後でも画面エラーとして別に報告することがある
+  // （CI で 2026-12-21・12-22。操作の結果はすべて合格）。この1種類だけ警告として表示する。更新の動作は update-e2e で確認している
+  const swNoise = e => WEBKIT && /service-worker\.js due to access control checks\.?$/.test(e.message);
+  page.on('pageerror', e => { if (swNoise(e)) { console.log('（警告・WebKit）' + e.message); return; } if (WEBKIT && /^Cannot load blob:.*access control checks/.test(e.stack || '') && /thumbBlob|Img|load/.test(e.stack || '')) return; errors.push('PAGEERROR: ' + e.message); });
   page.on('console', m => { if (m.type() === 'error' && !/favicon|Failed to load resource|frankfurter|net::ERR/.test(m.text())) errors.push(m.text()); });
   page.on('dialog', d => d.accept());
   const ready = () => page.waitForSelector('#app:not([hidden])', { timeout: 30000 });

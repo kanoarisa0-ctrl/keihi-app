@@ -34,7 +34,8 @@ async function main() {
   const openApp = async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true, timezoneId: 'Asia/Tokyo' });
     const page = await ctx.newPage();
-    page.on('pageerror', e => errors.push('PAGEERROR: ' + e.message));
+    // 新しい版の確認の通信が中断されたときの WebKit だけの報告（アプリは catch 済み。paste-e2e.js の swNoise と同じ）
+    page.on('pageerror', e => { if (WEBKIT && /service-worker\.js due to access control checks\.?$/.test(e.message)) return console.log('（警告・WebKit）' + e.message); errors.push('PAGEERROR: ' + e.message); });
     page.on('console', m => { if (m.type() === 'error' && !/favicon|Failed to load resource|frankfurter|net::ERR/.test(m.text())) errors.push(m.text()); });
     ctx.on('request', r => { if (/^https?:/.test(r.url()) && !r.url().startsWith('http://localhost:' + PORT)) outside.push(r.url()); });
     await page.clock.setFixedTime(new Date('2026-12-22T10:00:00+09:00'));
