@@ -426,6 +426,29 @@ async function step(name, f) {
     await sync(b); await idle(b);
   });
 
+  await step('C20. 領収書のデータだけ届き、画像はまだ撮影した端末にしか無いときも、画像の無いバックアップを「完了」にしない', async () => {
+    S.failPath = 'rc-late'; await saveImg(a, 'rc-late', 'png'); await sync(a).catch(() => {});
+    await sync(b); await idle(b);
+    const s1 = await evalp(b, async () => { const rc = Store.st.rc.get('rc-late'); return { has: !!rc, cloud: !!(rc && rc.cloud), miss: (await CloudSync.missingImages()).map(r => r.id) }; });
+    assert.ok(s1.has && !s1.cloud, JSON.stringify(s1)); assert.deepStrictEqual(s1.miss, ['rc-late']);
+    const code = await evalp(b, async () => { try { await Backup.create('cfsync-late-pw-1', {}); return 'ok'; } catch (e) { return e.code; } });
+    assert.strictEqual(code, 'not_here');
+    S.failPath = null; await sync(a); await idle(a); await sync(b); await idle(b);
+    await b.waitForFunction(async () => !(await CloudSync.missingImages()).length, null, { timeout: 20000 });
+  });
+
+  await step('C21. 受信した内容を端末に保存できなかったとき（容量不足など）：受け取り済みにせず、次の同期で受け取り直す', async () => {
+    await putTx(a, { id: 'tx-c21', amount: 2100, payee: '保存失敗の店' }); await sync(a); await idle(a);
+    await evalp(b, () => { const put = IDBObjectStore.prototype.put; window.__put = put; IDBObjectStore.prototype.put = function (o, ...x) { const q = put.call(this, o, ...x); if (o && o.id === 'tx-c21') q.addEventListener('success', () => this.transaction.abort()); return q; }; });
+    await sync(b);
+    const s1 = await evalp(b, () => ({ mem: Store.st.tx.has('tx-c21'), err: !!CloudSync.status().lastError, busy: CloudSync.status().busy }));
+    assert.deepStrictEqual(s1, { mem: false, err: true, busy: false });
+    await evalp(b, () => { IDBObjectStore.prototype.put = window.__put; });
+    await sync(b); await idle(b);
+    assert.strictEqual(await evalp(b, async () => ((await DB.get('tx', 'tx-c21')) || {}).amount), 2100);
+    assert.strictEqual((await tx(b, 'tx-c21')).amount, 2100);
+  });
+
   await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {
     await sync(a); await idle(a); await sync(b); await idle(b); await sync(a); await idle(a);
     const snap = p => evalp(p, () => [...Store.st.tx.values()].map(t => t.id + ':' + (t.payee || '') + ':' + (t.amount || 0) + ':' + (t.del ? 'D' : '')).sort());

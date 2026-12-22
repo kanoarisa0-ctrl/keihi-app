@@ -78,7 +78,7 @@
 |---|---|
 | v2.15.0 → v2.17.0 の更新で記録・画像・設定が変わらない、v2.15.0 に戻しても残る | migrate-e2e M5・M6（Chromium）、update-e2e（WebKit も） |
 | 大会ごとの紐付け・金額の一致・重複防止・返金・紐付けの変更・古いファイル | studio-e2e、unit、PRIVATE STUDIO 側の取り込みの SQL との通し確認 |
-| 同期の競合・オフライン・途中の切断・設定の合わせ方・画像の欠け | cfsync-e2e C1〜C19・sync-e2e |
+| 同期の競合・オフライン・途中の切断・設定の合わせ方・画像の欠け | cfsync-e2e C1〜C21・sync-e2e |
 | 支払済み・追加請求・返金・内訳の照合、カード明細の照合 | billing-e2e・card 系・cmsafe-e2e |
 | バックアップと復元（全項目） | backup-e2e・bkread-e2e |
 

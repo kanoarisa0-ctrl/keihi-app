@@ -754,7 +754,7 @@ App.views.card = root => {
   }
   /* PDF: 文字のデータがあれば抜き出す（日本語の文字の対応表 cMap を使う）。無ければページを画像にする。
      画像にした場合は、文字のあるはずの場所に何も描かれていないページ（日本語の文字が欠ける）を見つける */
-  const CMAP = { cMapUrl: 'vendor/pdf-cmaps/', cMapPacked: true };
+  const CMAP = { cMapUrl: 'vendor/pdf-cmaps/', cMapPacked: true, isEvalSupported: false };
   async function pdfDoc(f) { await loadLib('pdf'); pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; return pdfjsLib.getDocument(Object.assign({ data: await f.arrayBuffer() }, CMAP)).promise; }
   async function readPdf(f) {
     const doc = await pdfDoc(f), pages = Math.min(doc.numPages, 12), out = [];

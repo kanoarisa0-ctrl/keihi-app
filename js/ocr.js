@@ -274,7 +274,7 @@ const Ocr = (() => {
   async function pdfFirstPage(blob) {
     try { await loadLib('pdf'); } catch (e) { throw new Error('PDFエンジンを読み込めませんでした'); }
     pdfjsLib.GlobalWorkerOptions.workerSrc = vendor() + 'pdf.worker.min.js';
-    const doc = await pdfjsLib.getDocument({ data: await blob.arrayBuffer() }).promise;
+    const doc = await pdfjsLib.getDocument({ data: await blob.arrayBuffer(), isEvalSupported: false }).promise;
     const page = await doc.getPage(1);
     const tc = await page.getTextContent();
     let text = '', lastY = null;

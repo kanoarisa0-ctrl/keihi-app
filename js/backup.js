@@ -312,7 +312,9 @@ const Backup = (() => {
     const keys = (await DB.getAllKeys('images')).filter(k => !String(k).startsWith('thumb:'));
     const items = [];
     for (const key of keys) {
-      const rec = await DB.get('images', key);
+      let rec;
+      try { rec = await DB.get('images', key); }
+      catch (e) { items.push({ id: String(key), size: 0, mime: '' }); continue; } // 記録ごと読めない画像: 一覧に残し、readImage の再試行と「読み出せない画像」の扱いに任せる
       if (!rec || !rec.blob) continue;
       // 圧縮保存した画像は rec.mime が元の形式のままのことがあるため、実体（Blob）の形式を優先する
       const mime = rec.blob.type || rec.mime || '';
@@ -483,9 +485,10 @@ const Backup = (() => {
     const img = { add: 0, check: 0, replace: 0, keep: 0, total: 0 };
     for (const p of parts) for (const it of p.images) {
       img.total++;
-      const cur = await DB.get('images', it.id);
+      const cur = await DB.get('images', it.id).catch(() => null);
       if (it.rescued) it.action = (!cur || !cur.blob) ? 'add' : 'keep'; // 代わりの画像は、元の画像がある端末には書かない
       else if (!cur || !cur.blob) it.action = 'add';
+      else if (cur.rescued) it.action = 'replace'; // この端末にあるのは縮小版などの代わりの画像。元の画像が届いたので入れ替える
       else if (it.size != null && cur.blob.size === it.size) it.action = 'check';
       else if (it.size == null) it.action = 'check';
       else {
@@ -508,7 +511,9 @@ const Backup = (() => {
     const res = { records: prep.plan.add.length + prep.plan.update.length, imagesWritten: 0, imagesSkipped: 0, imagesCorrupt: 0, local: 0, missing: prep.missing, missingImages: prep.missingImages };
     if (res.records) {
       Store.applyRestore(prep.plan);
-      await Promise.all([...prep.plan.add, ...prep.plan.update].map(([, d]) => Store.written(d.id).catch(() => {})));
+      const ng = await Promise.all([...prep.plan.add, ...prep.plan.update].map(([, d]) => Store.written(d.id).then(() => 0, () => 1)));
+      res.failed = ng.reduce((a, b) => a + b, 0); // 端末に保存できなかった件数（容量不足など）。成功の件数に含めない
+      res.records -= res.failed;
     }
     res.local = restoreLocal(prep.local);
     for (let n = 0; n < prep.parts.length; n++) {
@@ -524,9 +529,10 @@ const Backup = (() => {
         const bytes = await zf.async('uint8array');
         if (it.sha256 && await sha256(bytes) !== it.sha256) { res.imagesCorrupt++; continue; }
         if (it.action === 'check') {
-          const cur = await DB.get('images', it.id);
-          if (cur && cur.blob) {
-            if (cur.blob.size === bytes.length && await sha256(new Uint8Array(await cur.blob.arrayBuffer())) === (it.sha256 || await sha256(bytes))) { res.imagesSkipped++; continue; }
+          // この端末の画像が読み出せない（壊れている）ときは、復元を止めずにバックアップの画像で直す
+          const cur = await readImage(it.id, 1);
+          if (cur.bytes) {
+            if (cur.bytes.length === bytes.length && await sha256(cur.bytes) === (it.sha256 || await sha256(bytes))) { res.imagesSkipped++; continue; }
             const lr = Store.st.rc.get(it.id), br = prep.data && (prep.data.rc || []).find(r => r.id === it.id);
             if (lr && !(br && (br.updated || '') > (lr.updated || ''))) { res.imagesSkipped++; continue; }
           }
@@ -687,8 +693,8 @@ const Backup = (() => {
     if (!(await confirmDlg('暗号化バックアップから復元しますか？', { detail: summaryText(p), ok: '復元する' }))) return null;
     try {
       const res = await r.apply();
-      const warn = p.missing.length || res.imagesCorrupt;
-      toast('復元しました（データ ' + res.records + '件・画像 ' + res.imagesWritten + '件）' + (p.missing.length ? '。ファイル ' + p.missing.join('・') + ' がありません' : '') + (res.imagesCorrupt ? '。壊れた画像 ' + res.imagesCorrupt + '件' : '') + (p.sourceUnreadable ? '。不完全なバックアップのため元の画像が無いもの ' + p.sourceUnreadable + '件' : ''), warn || p.sourceUnreadable ? 'warn' : 'ok');
+      const warn = p.missing.length || res.imagesCorrupt || res.failed;
+      toast('復元しました（データ ' + res.records + '件・画像 ' + res.imagesWritten + '件）' + (res.failed ? '。端末に保存できなかったデータ ' + res.failed + '件（空き容量を増やし、アプリを開き直してから、もう一度復元してください）' : '') + (p.missing.length ? '。ファイル ' + p.missing.join('・') + ' がありません' : '') + (res.imagesCorrupt ? '。壊れた画像 ' + res.imagesCorrupt + '件' : '') + (p.sourceUnreadable ? '。不完全なバックアップのため元の画像が無いもの ' + p.sourceUnreadable + '件' : ''), warn || p.sourceUnreadable ? 'warn' : 'ok');
       return res;
     } catch (e) {
       console.error(e);

@@ -428,8 +428,9 @@ const CloudSync = (() => {
     if (typeof navigator === 'undefined' || !navigator.locks || !navigator.locks.request || typeof AbortController === 'undefined') return f();
     // 裏で止められたタブが順番を持ったままでも、同期が止まり続けないように20秒で待つのをやめる
     const ac = new AbortController(), t = setTimeout(() => ac.abort(), 20000);
-    try { return await navigator.locks.request('keihi-app-sync', { signal: ac.signal }, () => { clearTimeout(t); return f(); }); }
-    catch (e) { if (e && e.name === 'AbortError') return f(); throw e; }
+    let ran = false;
+    try { return await navigator.locks.request('keihi-app-sync', { signal: ac.signal }, () => { ran = true; clearTimeout(t); return f(); }); }
+    catch (e) { if (!ran) return f(); throw e; } // 順番を取れない理由が何でも、同期そのものは行う
     finally { clearTimeout(t); }
   }
 
@@ -593,10 +594,11 @@ const CloudSync = (() => {
     }
   }
 
-  /* サーバーにはあるが、この端末にはまだ取得していない画像（領収書のデータの一覧） */
+  /* この端末にまだ無い画像（領収書のデータの一覧）。サーバーにあるもの（cloud.path）に加え、撮影した端末からまだ送られていない・
+     大きすぎて送れないもの（領収書のデータだけ同期で届いた）も含める。含めないと、画像の無いバックアップを「完了」にしてしまう */
   async function missingImages() {
     const keys = new Set((await DB.getAllKeys('images')).map(String));
-    return [...Store.st.rc.values()].filter(rc => rc.cloud && rc.cloud.path && !isThumb(rc.id) && !keys.has(String(rc.id)));
+    return [...Store.st.rc.values()].filter(rc => (rc.cloud || rc._sync) && !isThumb(rc.id) && !keys.has(String(rc.id)));
   }
 
   /* ---- 送信 ---- */

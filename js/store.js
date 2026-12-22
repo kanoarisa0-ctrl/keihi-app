@@ -111,11 +111,18 @@ const Store = (() => {
   }
   /* 別の端末から受け取った内容の反映（同期専用）。updated を書き換えず、送信待ちにも記録しない。保存完了の Promise を返す */
   function applyRemote(kind, doc) {
-    const o = Object.assign({}, doc);
+    const o = Object.assign({}, doc), prev = st[kind].get(o.id);
     st[kind].set(o.id, o);
     if (kind === 'misc' && o.id === 'settings') applySettings(o);
     notify();
-    const w = DB.put(kind, o);
+    const w = DB.put(kind, o).catch(async e => {
+      try { await new Promise(r => setTimeout(r, 300)); return await DB.put(kind, o); }
+      catch (e2) {
+        // 端末に保存できなかった（容量不足など）→ 画面側だけ「受け取り済み」にしない。残すと次の同期で飛ばされ、開き直したときに無くなる（2026-12-22）
+        if (st[kind].get(o.id) === o) { if (prev) st[kind].set(o.id, prev); else st[kind].delete(o.id); if (kind === 'misc' && o.id === 'settings') applySettings(prev); notify(); }
+        throw e2;
+      }
+    });
     writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); tellTabs(kind, o.id); }, () => {});
     return w;
   }
