@@ -33,6 +33,7 @@ async function main() {
   const errors = [], outside = [];
   const openApp = async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true, timezoneId: 'Asia/Tokyo' });
+    await ctx.addInitScript(() => window.addEventListener('unhandledrejection', e => console.error('UNHANDLED: ' + ((e.reason && e.reason.message) || e.reason)))); // 受け止めていないエラーは必ず失敗にする
     const page = await ctx.newPage();
     // 新しい版の確認の通信が中断されたときの WebKit だけの報告（アプリは catch 済み。paste-e2e.js の swNoise と同じ）
     page.on('pageerror', e => { if (WEBKIT && /service-worker\.js due to access control checks\.?$/.test(e.message)) return console.log('（警告・WebKit）' + e.message); errors.push('PAGEERROR: ' + e.message); });

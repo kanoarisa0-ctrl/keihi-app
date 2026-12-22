@@ -225,6 +225,7 @@ async function step(name, f) {
   });
 
   await step('C9. 本人確認の期限切れ・全端末のログアウト：送信待ちは失わず、もう一度本人確認すると送られる', async () => {
+    await b.waitForTimeout(6000); // b に残っている「保存の4秒後の同期」を終わらせ、下の確認が画面に戻ったときの同期だけを見るようにする
     await evalp(a, async url => { const c = AI.cfg(); await fetch(url + '/v1/auth/logout-all', { method: 'POST', headers: { authorization: 'Bearer ' + c.session.token, 'content-type': 'application/json' }, body: '{}' }); }, PROXY);
     await putTx(a, { id: 'auth1', payee: '期限切れ中', amount: 3, jpy: 3 });
     const st = await sync(a);
@@ -233,9 +234,12 @@ async function step(name, f) {
     assert.strictEqual(st.pending, 1, '送信待ちが失われた');
     await connect(a, { first: false });
     assert.ok(serverRows().some(r => r.id === 'auth1'), '本人確認の後に送られていない');
-    // b は次に同期するまでログアウトされたことを知らない。待ち時間のタイマーに頼ると画面に本人確認が出ないことがある（CI で失敗、2026-12-22）
-    const sb = await sync(b);
-    assert.strictEqual(sb.signedIn, false); assert.strictEqual(sb.needLogin, true);
+    // b は次に同期するまでログアウトされたことを知らない（同期の前は待っても変わらない。CI で失敗、2026-12-22）。
+    // 画面に戻ったときの自動の同期で気づき、設定画面に「もう一度本人確認」が出ることを、操作なしで確かめる
+    assert.strictEqual((await status(b)).signedIn, true);
+    await evalp(b, () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await b.waitForFunction(() => CloudSync.status().needLogin, null, { timeout: 10000 });
+    await b.waitForSelector('#cs-relogin', { timeout: 5000 });
     await connect(b, { first: false });
     assert.ok(await tx(b, 'auth1'));
   });
