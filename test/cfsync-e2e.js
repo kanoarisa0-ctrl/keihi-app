@@ -233,6 +233,9 @@ async function step(name, f) {
     assert.strictEqual(st.pending, 1, '送信待ちが失われた');
     await connect(a, { first: false });
     assert.ok(serverRows().some(r => r.id === 'auth1'), '本人確認の後に送られていない');
+    // b は次に同期するまでログアウトされたことを知らない。待ち時間のタイマーに頼ると画面に本人確認が出ないことがある（CI で失敗、2026-12-22）
+    const sb = await sync(b);
+    assert.strictEqual(sb.signedIn, false); assert.strictEqual(sb.needLogin, true);
     await connect(b, { first: false });
     assert.ok(await tx(b, 'auth1'));
   });
