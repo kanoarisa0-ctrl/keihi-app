@@ -228,6 +228,37 @@ const restoreFn = async ({ files, pw }) => {
     await dst.ctx.close();
   });
 
+  await step('B8. v2.15.0 で増えた項目（予納金・請求書の支払状況と内訳・読み取り失敗の前の結果・まとめ取り込みの結果・カード）が、暗号化バックアップ → 新しい端末への復元でそのまま戻る', async () => {
+    const a = await openApp(browser, '#export');
+    const made = await a.page.evaluate(async pw => {
+      const now = '2026-12-22T00:00:00.000Z';
+      await Store.saveImage('rcK', new Blob([new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3])], { type: 'image/jpeg' }));
+      Store.putRaw('tx', { id: 'txK1', kind: 'exp', date: '2027-01-10', amount: 150000, cur: 'JPY', rate: 1, jpy: 150000, payee: '架空協会', cat: '遠征費', burden: 'self', tags: [], receiptIds: ['rcK'],
+        payStatus: 'unpaid', dueDate: '2026-12-28', bookDate: '2027-01-10', bill: { stage: 'deposit', group: 'gK', issueDate: '2026-12-20', refundDue: 5000, breakdown: [{ label: '航空券', amount: 90000 }, { label: '宿泊費', amount: 60000 }] }, created: now, updated: now });
+      Store.putRaw('tx', { id: 'txK2', kind: 'exp', date: '2027-01-10', amount: 90000, cur: 'JPY', rate: 1, jpy: 90000, payee: '架空航空', cat: '交通費', burden: 'self', tags: [], receiptIds: [], payStatus: 'paid', paidDate: '2026-12-25', bill: { group: 'gK' }, created: now, updated: now });
+      Store.putRaw('rc', { id: 'rcK', mime: 'image/jpeg', txId: 'txK1', txIds: ['txK1', 'txK2'], ai: { batch: 'K261222-TEST', fields: { amount: 150000 } }, aiPrev: { batch: 'K261221-TEST', failed: true },
+        shot: { batch: 'M261222-TEST' }, shotRes: [{ doc_type: 'invoice', amount: 150000, fixed: { amount: 150000 } }], created: now, updated: now });
+      Store.putRaw('misc', { id: 'cardK', _t: 'card', name: '架空カード', last4: '0000', created: now, updated: now });
+      await Promise.all(['txK1', 'txK2', 'rcK', 'cardK'].map(id => Store.written(id)));
+      const pick = () => ({ tx1: Store.st.tx.get('txK1'), tx2: Store.st.tx.get('txK2'), rc: Store.st.rc.get('rcK'), card: Store.st.misc.get('cardK') });
+      const list = [];
+      await Backup.create(pw, { onPart: async ({ blob, name }) => {
+        const u = new Uint8Array(await blob.arrayBuffer()); let bin = ''; for (let i = 0; i < u.length; i += 8192) bin += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+        list.push({ name, b64: btoa(bin) });
+      } });
+      return { before: JSON.parse(JSON.stringify(pick())), list };
+    }, PW);
+    await a.ctx.close();
+    const b = await openApp(browser, '#export');
+    const r = await b.page.evaluate(restoreFn, { files: made.list, pw: PW });
+    assert.ok(!r.error, '復元に失敗: ' + JSON.stringify(r));
+    const after = await b.page.evaluate(async () => ({ tx1: Store.st.tx.get('txK1'), tx2: Store.st.tx.get('txK2'), rc: Store.st.rc.get('rcK'), card: Store.st.misc.get('cardK'), img: !!(await DB.get('images', 'rcK')) }));
+    const strip = o => { const c = JSON.parse(JSON.stringify(o)); delete c._sync; return c; };
+    for (const k of ['tx1', 'tx2', 'rc', 'card']) assert.deepStrictEqual(strip(after[k]), strip(made.before[k]), k + ' の内容が変わった');
+    assert.ok(after.img, '画像が戻らない');
+    await b.ctx.close();
+  });
+
   await browser.close();
   serverProc.kill();
   const pass = results.filter(r => r[0] === 'PASS').length, fail = results.filter(r => r[0] === 'FAIL');
