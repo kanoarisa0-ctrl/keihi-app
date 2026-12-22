@@ -3,7 +3,7 @@
    S2. 書き出しは取引・遠征・領収書を変更しない。控えは再起動後も残り、同じ内容の再書き出しでは増えない
    S3. 全額返金・一部返金（年をまたぐ）・完全削除・ごみ箱・紐付けの解除と変更・遠征の削除 → 同じ ID で 0円または新しい金額・新しい遠征
    S4. ごみ箱からの復元で元の金額に戻る。期間から外れただけの費用は 0円にしない
-   S5. シーズン（8月始まり）・期間の指定・すべての支出。日付が逆なら書き出せない
+   S5. シーズン（8月始まり）・期間の指定・すべての支出（結び付いていない費用は同じ ID で #free、大会との付け替え）。日付が逆なら書き出せない
    S6. 控えを保存できないときはファイルを作らない
    S7. 控えは暗号化バックアップで別の端末に引き継がれ、復元後に削除した費用も 0円で書き出せる
    書き出したファイルは test/out-real/studio-*.json に残す（PRIVATE STUDIO の取り込みとの通し確認用）。
@@ -44,7 +44,7 @@ async function main() {
     await page.waitForSelector('#ex-studio', { timeout: 30000 });
     return { ctx, page };
   };
-  let { ctx, page } = await openApp(), nFile = 0, clock = Date.parse('2026-12-22T10:00:00+09:00');
+  let { ctx, page } = await openApp(), nFile = 0, lastAt = '', clock = Date.parse('2026-12-22T10:00:00+09:00');
   const openSheet = async () => { await page.evaluate(() => { Sheet.closeAll(); location.hash = '#export'; }); await page.click('#ex-studio'); await page.waitForSelector('#st-count'); };
   /* 画面から書き出して、保存されたファイルを読む */
   const exportNow = async (setup, name) => {
@@ -54,7 +54,9 @@ async function main() {
     assert.ok(/^private-studio-finance-\d{8}-\d{6}\.json$/.test(d.suggestedFilename()), d.suggestedFilename());
     const f = path.join(OUT, 'studio-' + (WEBKIT ? 'wk-' : '') + (++nFile) + '-' + name + '.json'); await d.saveAs(f);
     await page.waitForSelector('#st-done');
-    return JSON.parse(fs.readFileSync(f, 'utf8'));
+    const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+    assert.ok(/T.*(Z|[+-]\d\d:\d\d)$/.test(j.exported_at) && j.exported_at > lastAt, '書き出し日時が前のファイルより新しくない'); lastAt = j.exported_at;
+    return j;
   };
   const shot = async n => { await page.waitForTimeout(400); await page.screenshot({ path: path.join(OUT, 'studio' + (WEBKIT ? '-wk' : '') + '-' + n + '.png') }); };
   const cost = (j, id) => j.costs.find(c => c.id === id);
@@ -132,8 +134,18 @@ async function main() {
     await page.click('#st-type [data-v=custom]'); await page.fill('#st-from', '2026-12-31'); await page.fill('#st-to', '2026-01-01');
     await page.waitForFunction(() => document.querySelector('#st-go').disabled && /終了日/.test(document.querySelector('#st-preview').textContent));
     const j = await exportNow(async () => { await page.click('#st-type [data-v=all]'); await page.click('#st-mode [data-v=all]'); }, 'all');
-    assert.deepStrictEqual([cost(j, 't_free#free').amount_yen, cost(j, 't_b2#free').amount_yen, cost(j, 't_b2').amount_yen, 'event_id' in cost(j, 't_b2#free')], [700, 3000, 0, false]);
+    assert.deepStrictEqual(['t_free', 't_b2'].map(i => [cost(j, i).event_id, cost(j, i).amount_yen]), [['#free', 700], ['#free', 3000]], '結び付いていない費用は同じ ID で #free');
+    assert.ok(j.costs.every(c => c.event_id && !c.id.includes('#')) && new Set(j.costs.map(c => c.id)).size === j.costs.length);
     assert.strictEqual(j.events.length, 4);
+    // #free ⇔ 大会の付け替え: 同じ ID のまま event_id だけが変わる
+    await patch('t_free', { tripId: 'ev_a' }); await patch('t_b2', { tripId: 'ev_b' });
+    const k = await exportNow(null, 'linked');
+    assert.deepStrictEqual(['t_free', 't_b2'].map(i => [cost(k, i).event_id, cost(k, i).amount_yen]), [['ev_a', 700], ['ev_b', 3000]]);
+    assert.strictEqual(total(k, 'ev_a'), await appTotal('ev_a')); assert.strictEqual(total(k, 'ev_b'), await appTotal('ev_b'));
+    await patch('t_free', { tripId: '' }); await patch('t_b2', { tripId: '' });
+    const m = await exportNow(async () => { await page.click('#st-mode [data-v=all]'); await page.waitForSelector('#st-n-free'); await shot('4-all'); }, 'unlinked');
+    assert.deepStrictEqual(['t_free', 't_b2'].map(i => [cost(m, i).event_id, cost(m, i).amount_yen]), [['#free', 700], ['#free', 3000]]);
+    assert.strictEqual(total(m, 'ev_a'), await appTotal('ev_a'));
   });
 
   await step('S6. 控えを保存できないときはファイルを作らない', async () => {

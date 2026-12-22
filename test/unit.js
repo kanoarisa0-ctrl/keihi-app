@@ -1346,19 +1346,24 @@ t('予納金・遠征費の精算とカード明細（2026-12-21、K-40 追加�
 /* ---- PRIVATE STUDIO 用の書き出し（js/studio.js、K-41）。データはすべて架空 ---- */
 const Studio = require('../js/studio.js');
 const SY = { type: 'year', y: 2026 };
-/* 端末の代わり: 書き出すたびに控えを足し、取り込み先（ID で上書き・行が無ければそのまま・event_id なしでは結び付けを消さない）も再現する */
+/* 端末の代わり: 書き出すたびに控えを足し、取り込み先（ID で上書き・行が無ければそのまま・'#free' は結び付けなし・書き出し日時が前より古ければ上書きしない）も再現する */
 function studioSim(trips, txs) {
   const S = { trips, txs, led: [], app: new Map(), events: new Map(), k: 0 };
   S.out = (period, mode, o) => {
     const at = '2026-12-22T00:00:' + String(S.k).padStart(2, '0') + '.000Z', b = 'x' + S.k++;
     const p = Studio.plan({ txs: S.txs, trips: S.trips, ledger: S.led, period: period || SY, mode: mode || 'trip', now: at });
-    S.led.push(...Studio.ledgerDocs(p.delta, b, at, i => b + '_' + i));
+    S.led.push(...Studio.ledgerDocs(p.delta, b, p.file.exported_at, i => b + '_' + i));
     if (!(o && o.notImported)) S.import(p.file);
     return p;
   };
   S.import = f => {
     f.events.forEach(e => { if (!S.events.has(e.id)) S.events.set(e.id, e); });
-    f.costs.forEach(c => S.app.set(c.id, { ev: c.event_id || (S.app.get(c.id) || {}).ev || null, yen: c.amount_yen }));
+    f.costs.forEach(c => {
+      assert.ok(c.event_id && !c.id.includes('#'), '費用の ID は取引の ID のまま'); assert.ok(Number.isInteger(c.amount_yen) && c.amount_yen >= 0);
+      const o = S.app.get(c.id); if (o && f.exported_at < o.at) return;
+      S.app.set(c.id, { ev: c.event_id === '#free' ? null : c.event_id, yen: c.amount_yen, at: f.exported_at });
+    });
+    assert.strictEqual(new Set(f.costs.map(c => c.id)).size, f.costs.length, '同じ ID が2行');
   };
   S.sum = ev => [...S.app.values()].filter(c => c.ev === ev).reduce((a, c) => a + c.yen, 0);
   S.ok = ev => assert.strictEqual(S.sum(ev), Math.round(Calc.tripSummary({ id: ev }, S.txs.filter(t => !t.del)).total), ev + ' の総費用が一致しない');
@@ -1386,7 +1391,7 @@ t('STUDIO 書き出し: 項目の対応・総費用（会社負担・立替・�
   assert.deepStrictEqual(p.file.costs.map(c => c.id), ['t1', 't2', 't3', 't4']); assert.strictEqual(p.file.costs[2].category, 'その他');
   assert.ok(!/秘密|burden|payee|settle/.test(JSON.stringify(p.file))); assert.ok(p.totals.every(x => x.ok)); S.ok('a');
   assert.deepStrictEqual(p.file.costs[0], { id: 't1', event_id: 'a', spent_on: '2026-10-01', category: '航空券', amount_yen: 100000 });
-  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5#free'), { id: 't5#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999 });
+  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5'), { id: 't5', event_id: '#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999 });
 });
 t('STUDIO 書き出し: 複数回・金額修正・一部返金・全額返金（年またぎ）・前年の航空券', () => {
   const x = sExp('t1', 'a', '2025-12-20', 80000), S = studioSim([sTrip('a', '2026-01-10'), sTrip('o', '2025-06-01')], [x, sExp('t2', 'o', '2025-06-01', 40000)]);
@@ -1405,17 +1410,56 @@ t('STUDIO 書き出し: 完全削除・ごみ箱・復元・紐付けの解除�
   assert.strictEqual(p.notes.zero, 4); assert.ok(p.file.events.some(e => e.id === 'b'), '変更先の遠征は期間外でも含める');
   S.out(); assert.strictEqual(S.sum('a'), 0); // 0円の行は毎回入る（途中のファイルを取り込み忘れても直る）
   delete X[1].del; X[2].tripId = 'a'; delete T[2].del; S.out(); assert.strictEqual(S.sum('a'), 5000); assert.strictEqual(S.sum('c'), 5000); S.ok('a'); S.ok('b'); S.ok('c');
-  // 「すべての支出」でも、外した費用は前の遠征を0円にして、結び付いていない費用として別の ID で出す
-  X[2].tripId = ''; S.out(SY, 'all'); S.ok('a'); assert.strictEqual(S.app.get('t3').yen, 0); assert.strictEqual(S.app.get('t3#free').yen, 3000);
+  // 「すべての支出」でも、外した費用は同じ ID のまま、結び付いていない費用（#free）に変わる
+  X[2].tripId = ''; S.out(SY, 'all'); S.ok('a'); assert.strictEqual(S.sum('a'), 2000); assert.strictEqual(S.app.get('t3').ev, null); assert.strictEqual(S.app.get('t3').yen, 3000);
   // 期間外の遠征に結び付け直しても、費用が消えない
-  X[2].tripId = 'b'; S.out(); assert.strictEqual(S.app.get('t3#free').yen, 0); assert.strictEqual(S.app.get('t3').yen, 3000); S.ok('b');
+  X[2].tripId = 'b'; S.out(); assert.strictEqual(S.app.get('t3').ev, 'b'); assert.strictEqual(S.app.get('t3').yen, 3000); S.ok('b');
 });
 t('STUDIO 書き出し: 期間から外れただけの費用は 0円にしない・取り込み忘れたファイルがあっても次で揃う', () => {
   const x = sExp('t1', 'a', '2026-02-01', 1000), S = studioSim([sTrip('a', '2026-02-01'), sTrip('b', '2027-02-01')], [x, sExp('t2', 'b', '2027-02-01', 2000), sExp('t3', '', '2026-03-01', 300)]);
   S.out(SY, 'all'); const p = S.out({ type: 'year', y: 2027 });
-  assert.deepStrictEqual(p.file.costs.map(c => c.id), ['t2']); assert.strictEqual(p.notes.zero, 0); S.ok('a'); assert.strictEqual(S.app.get('t3#free').yen, 300);
+  assert.deepStrictEqual(p.file.costs.map(c => c.id), ['t2']); assert.strictEqual(p.notes.zero, 0); S.ok('a'); assert.strictEqual(S.app.get('t3').yen, 300);
   x.jpy = 1500; S.out({ type: 'year', y: 2027 }, 'trip', { notImported: true }); assert.strictEqual(S.sum('a'), 1000);
   S.out({ type: 'year', y: 2027 }); S.ok('a');
+});
+t('STUDIO 書き出し（連携仕様 v3）: 返金・削除・解除・変更・復元のどれでも費用の ID は同じ', () => {
+  const x = sExp('t1', 'a', '2026-02-01', 1000), S = studioSim([sTrip('a', '2026-02-01'), sTrip('b', '2026-05-01')], [x]);
+  const go = (o, mode) => { Object.assign(x, o); const c = S.out(SY, mode).file.costs; assert.strictEqual(c.length, 1); assert.strictEqual(c[0].id, 't1'); return [c[0].event_id, c[0].amount_yen]; };
+  assert.deepStrictEqual(go({}), ['a', 1000]);
+  assert.deepStrictEqual(go({ refundJpy: 400 }), ['a', 600], '一部返金');
+  assert.deepStrictEqual(go({ refundJpy: 1000 }), ['a', 0], '全額返金'); assert.deepStrictEqual(go({}), ['a', 0], '0円の行を出し続ける');
+  assert.deepStrictEqual(go({ refundJpy: 0 }), ['a', 1000], '返金の取り消し');
+  assert.deepStrictEqual(go({ tripId: 'b' }), ['b', 1000], '紐付けの変更');
+  assert.deepStrictEqual(go({ tripId: '' }), ['b', 0], '紐付けの解除'); assert.deepStrictEqual(go({}), ['b', 0]);
+  assert.deepStrictEqual(go({ tripId: 'b' }), ['b', 1000], '付け直し');
+  assert.deepStrictEqual(go({ del: '2026-12-01' }), ['b', 0], 'ごみ箱'); assert.deepStrictEqual(go({ del: null }), ['b', 1000], '復元');
+  S.txs = []; assert.deepStrictEqual(go({}), ['b', 0], '完全削除');
+});
+t('STUDIO 書き出し（連携仕様 v3）: #free ⇔ 大会の付け替えが同じ ID で出て、二重に数えない', () => {
+  const x = sExp('t1', '', '2026-02-01', 1000), S = studioSim([sTrip('a', '2026-02-01'), sTrip('o', '2025-02-01')], [x]);
+  const go = (o, mode, period) => { Object.assign(x, o); const c = S.out(period || SY, mode).file.costs; if (!c.length) return null; assert.strictEqual(c.length, 1); assert.strictEqual(c[0].id, 't1'); return [c[0].event_id, c[0].amount_yen]; };
+  assert.strictEqual(go({}, 'trip'), null, '初期値では書き出さない'); assert.deepStrictEqual(go({}, 'all'), ['#free', 1000]);
+  assert.deepStrictEqual(go({ tripId: 'a' }, 'all'), ['a', 1000]); assert.deepStrictEqual(go({ tripId: '' }, 'all'), ['#free', 1000]);
+  assert.deepStrictEqual(go({ tripId: 'o' }, 'trip'), ['o', 1000], '期間外の大会に付けても漏れない'); assert.deepStrictEqual(go({ tripId: '' }, 'all'), ['#free', 1000]);
+  // 結び付いていない費用として書き出した後は、「大会・遠征の費用だけ」や別の期間で書き出しても 0円に戻さない
+  assert.deepStrictEqual(go({}, 'trip'), ['#free', 1000]); assert.deepStrictEqual(go({ jpy: 1200, amount: 1200 }, 'trip', { type: 'year', y: 2027 }), ['#free', 1200]);
+  assert.deepStrictEqual(go({ refundJpy: 1200 }, 'trip'), ['#free', 0]); assert.deepStrictEqual(go({ refundJpy: 0 }, 'trip'), ['#free', 1200]);
+  assert.deepStrictEqual(go({ del: '2026-12-01' }, 'trip'), ['#free', 0]); assert.deepStrictEqual(go({ del: null }, 'trip'), ['#free', 1200], '復元');
+});
+t('STUDIO 書き出し（連携仕様 v3）: 遠征から外した費用の円換算が未確定でも、前の遠征に金額を残さない', () => {
+  const x = sExp('t1', 'a', '2026-02-01', 9000, { cur: 'EUR', amount: 50, rate: 180 }), S = studioSim([sTrip('a', '2026-02-01')], [x]);
+  S.out(); Object.assign(x, { tripId: '', jpy: 0 }); const p = S.out(SY, 'all'); assert.strictEqual(S.sum('a'), 0); assert.strictEqual(p.notes.missing.length, 1);
+  x.jpy = 9000; S.out(SY, 'all'); assert.deepStrictEqual([S.app.get('t1').ev, S.app.get('t1').yen], [null, 9000]);
+  x.jpy = 0; assert.strictEqual(S.out(SY, 'all').file.costs.length, 0, '分からない金額を 0円にしない'); assert.strictEqual(S.app.get('t1').yen, 9000);
+});
+t('STUDIO 書き出し（連携仕様 v3）: exported_at はタイムゾーン付きで、書き出すたびに新しい（時計が遅れた端末でも）', () => {
+  const x = sExp('t1', 'a', '2026-02-01', 1000), T = [sTrip('a', '2026-02-01')], led = [], at = [];
+  ['2026-12-22T01:00:00.000Z', '2026-12-22T01:00:01.000Z', '2026-12-22T00:30:00.000Z', '2026-12-22T02:00:00.000Z'].forEach((now, i) => {
+    x.jpy = 1000 + i; const p = Studio.plan({ txs: [x], trips: T, ledger: led, period: SY, mode: 'trip', now });
+    at.push(p.file.exported_at); led.push(...Studio.ledgerDocs(p.delta, 'b' + i, p.file.exported_at, k => 'b' + i + '_' + k));
+    assert.strictEqual(Studio.readLedger(led).last.get('t1')[4], 1000 + i, '控えの最新が入れ替わった');
+  });
+  assert.ok(at.every(a => /Z$/.test(a))); assert.deepStrictEqual(at, at.slice().sort()); assert.strictEqual(new Set(at).size, 4); assert.strictEqual(at[3], '2026-12-22T02:00:00.000Z');
 });
 t('STUDIO 書き出し: 予納金と最終請求書は二重に数えない・合わないときは知らせる', () => {
   const dep = sExp('d', 'a', '2026-10-01', 150000, { payStatus: 'paid', bill: { stage: 'deposit', amount: 150000 } }), add = sExp('f', 'a', '2026-11-10', 30000, { payStatus: 'unpaid', bill: { stage: 'final', amounts: { total_cost: 180000 } } });

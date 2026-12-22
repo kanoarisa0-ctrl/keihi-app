@@ -188,7 +188,7 @@ keihi-app/
 │  ├─ updater.js 新しい版の確認と自動適用（Updater・holdUpdate。Service Worker の登録もここ）
 │  ├─ clip.js   クリップボードからの貼り付け（Clip：⌘V・「貼り付け」ボタン・貼り付け欄、読めない環境の案内）
 │  ├─ billing.js 予納金・遠征費の精算（Billing、DOM 非依存。2026-12-21 K-40：未払いの請求 `payStatus`・`bill`・支払済みにする・返金予定と返金・遠征ごとの状況 `tripStatus`。実際の支出の集計は未払いを含めない＝`Calc.isUnpaidExp`、確定申告の年は `Calc.bookDateOf`）
-│  ├─ studio.js PRIVATE STUDIO 用の費用の書き出し（2026-12-22 K-41。StudioCore＝計算・StudioExport＝画面。書き出した費用の控え misc `_t:'stexp'` は追記だけ。仕様は docs/INTEGRATION_SPEC.md 6章）
+│  ├─ studio.js PRIVATE STUDIO 用の費用の書き出し（2026-12-22 K-41。StudioCore＝計算・StudioExport＝画面。書き出した費用の控え misc `_t:'stexp'` は追記だけ。費用の ID は常に取引の ID、結び付いていない費用は `event_id:'#free'`。仕様は docs/INTEGRATION_SPEC.md 6章）
 │  ├─ shots.js / shotcore.js  スクリーンショット・領収書のまとめ取り込み（2026-12-17、K-38。Shots＝画面・ShotCore＝同じ決済のまとめ・二重登録の判定・カード明細の行の整理。カード明細の照合は views3.js の既存の画面に渡す。回答のバッチは M…、進行は localStorage `kh_shots`）
 ├─ vendor/               同梱ライブラリ・OCR言語データ（`vendor/pdf-cmaps/`＝PDF.js の日本語 cMap。PDF を開くときは必ず cMapUrl を指定）
 ├─ icons/                アプリアイコン（PNG・SVG）

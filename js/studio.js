@@ -4,8 +4,8 @@
    - 書き出した費用の控え（misc _t:'stexp'、追記だけ）: 支出を完全に削除した・遠征から外した・遠征を削除したときに、
      同じ ID を 0円で書き出して、取り込み先に古い金額を残さないため。書き出すたびに、前回から変わった行だけを新しい控えに足す
      （上書きしないので、iPhone と Mac で別々に書き出しても同期で競合しない）
-   - 費用の ID: 遠征に結び付いた費用は取引の ID、結び付いていない費用（「すべての支出」）は ID + '#free'。
-     取り込み先は「結び付け先なし」で前の結び付けを消さないため、同じ ID で渡すと外した遠征に金額が残る */
+   - 費用の ID は常に取引の ID（連携仕様 v3）。金額・日付・結び付け先が変わっても変えない。
+     遠征に結び付いていない費用は event_id を '#free' にする（取り込み先は前の結び付けを外し、大会・期間の合計に入れない） */
 'use strict';
 const StudioCore = (() => {
   const C = () => (typeof Calc !== 'undefined' ? Calc : require('./calc.js'));
@@ -27,7 +27,7 @@ const StudioCore = (() => {
   }
   const inRange = (d, r) => (!r.from || d >= r.from) && (!r.to || d <= r.to);
 
-  /* 控えの行: [費用のID, 遠征のID, 利用日, カテゴリー, 金額, 1=対象から外れたので0円で出した] */
+  /* 控えの行: [費用のID, 遠征のID（空＝結び付いていない）, 利用日, カテゴリー, 金額, 1=対象から外れたので0円で出した] */
   const same = (a, b) => !!a && a[1] === b[1] && a[2] === b[2] && a[3] === b[3] && a[4] === b[4] && !!a[5] === !!b[5];
   function readLedger(docs) {
     const last = new Map(), trips = new Map(), count = new Map();
@@ -36,7 +36,7 @@ const StudioCore = (() => {
       last.set(r[0], r); count.set(r[0], (count.get(r[0]) || 0) + 1);
       if (r[1]) { if (!trips.has(r[1])) trips.set(r[1], new Set()); trips.get(r[1]).add(d.b); }
     }
-    return { last, trips, count };
+    return { last, trips, count, at: list.length ? list[list.length - 1].at : '' };
   }
 
   /* 書き出す内容を決める（何も保存しない）。
@@ -44,10 +44,10 @@ const StudioCore = (() => {
   function plan({ txs, trips, ledger, period, mode, now }) {
     const r = range(period), led = readLedger(ledger), tripMap = new Map((trips || []).filter(t => t && !t.del).map(t => [t.id, t]));
     const usable = t => !!String(t.name || '').trim() && isDate(t.start);
-    const live = new Map(), hold = new Set(), notes = { noStart: new Map(), missing: [], bad: [], provisional: 0, refundWait: 0, billDiff: [], late: [], zero: 0 };
+    const live = new Map(), hold = new Set(), notes = { noStart: new Map(), missing: [], bad: [], provisional: 0, refundWait: 0, billDiff: [], late: [], zero: 0, free: 0 };
     const liveTxs = (txs || []).filter(t => t && !t.del && t.kind === 'exp');
     for (const t of liveTxs) {
-      const trip = t.tripId ? tripMap.get(t.tripId) : null, key = trip ? t.id : t.id + FREE;
+      const trip = t.tripId ? tripMap.get(t.tripId) : null, key = t.id;
       // 開始日の無い遠征は取り込み先が受け付けない。その費用は「結び付け先が無い」扱いにして、本人に知らせる
       if (trip && !usable(trip)) { notes.noStart.set(trip.id, trip); continue; }
       const amt = Math.round(C().eff(t));
@@ -58,12 +58,14 @@ const StudioCore = (() => {
     // 期間外でも、書き出し済みの遠征で前回から変わったもの（返金・修正・追加・紐付けの変更）は遠征ごと含める。
     // 前回のファイルを取り込んでいなくても漏れないように、一度変わった遠征は以後も含める
     const pick = new Set(), late = new Set(), changed = x => !same(led.last.get(x.row[0]), x.row);
-    const known = x => led.trips.has(x.trip.id) || led.last.has(x.t.id) || led.last.has(x.t.id + FREE);
+    const known = x => led.trips.has(x.trip.id) || led.last.has(x.t.id);
     for (const t of tripMap.values()) if (usable(t) && inRange(t.start, r)) pick.add(t.id);
     for (const [id, batches] of led.trips) if (batches.size > 1 && tripMap.has(id) && usable(tripMap.get(id)) && !pick.has(id)) { pick.add(id); late.add(id); }
     for (const x of live.values()) if (x.row && x.trip && !pick.has(x.trip.id) && known(x) && changed(x)) { pick.add(x.trip.id); late.add(x.trip.id); }
 
     const rows = [], out = [], per = new Map();
+    // 書き出し済みの費用を、前と同じ結び付け先のまま 0円にする
+    const zero = l => { rows.push([l[0], l[1], l[2], l[3], 0, 1]); notes.zero++; };
     for (const id of pick) per.set(id, { trip: tripMap.get(id), n: 0, total: 0, hold: 0, late: late.has(id) });
     for (const [key, x] of live) {
       if (x.trip) {
@@ -71,9 +73,14 @@ const StudioCore = (() => {
         if (x.hold) { p.hold++; notes[x.hold].push(x.t); continue; }
         p.n++; p.total += x.row[4];
       } else {
-        const seen = led.last.has(key);
-        if (x.hold) { if (mode === 'all' && (!isDate(x.t.date) || inRange(x.t.date, r))) notes[x.hold].push(x.t); continue; }
-        if (!((mode === 'all' && inRange(x.t.date, r)) || (seen && (changed(x) || led.count.get(key) > 1)))) continue;
+        const l = led.last.get(key), want = mode === 'all' && (!isDate(x.t.date) || inRange(x.t.date, r));
+        if (x.hold && want) notes[x.hold].push(x.t);
+        if (x.hold || !want) {
+          if (!l) continue;
+          if (l[1]) { zero(l); continue; } // 遠征から外した: 前の遠征に金額を残さない
+          if (x.hold || !(changed(x) || led.count.get(key) > 1)) continue;
+        }
+        notes.free++;
       }
       if (C().isProvisional(x.t)) notes.provisional++;
       if (x.t.cardRefundPending || B().refundPending(x.t) > 0) notes.refundWait++;
@@ -81,10 +88,9 @@ const StudioCore = (() => {
     }
     // 書き出し済みなのに、いまは対象でない費用（完全削除・ごみ箱・遠征から外した・遠征の削除）→ 同じ ID を 0円で。
     // 期間の外にあるだけの費用は live に残っているので、ここには入らない
-    for (const [key, l] of led.last) if (!live.has(key)) { rows.push([key, l[1], l[2], l[3], 0, 1]); notes.zero++; }
+    for (const [key, l] of led.last) if (!live.has(key)) zero(l);
     for (const row of rows) {
-      const c = { id: row[0] }; if (row[1]) c.event_id = row[1];
-      out.push(Object.assign(c, { spent_on: row[2], category: row[3], amount_yen: row[4] }));
+      out.push({ id: row[0], event_id: row[1] || FREE, spent_on: row[2], category: row[3], amount_yen: row[4] });
     }
     const events = [];
     for (const p of per.values()) {
@@ -105,8 +111,10 @@ const StudioCore = (() => {
       return { id: p.trip.id, name: p.trip.name, n: p.n, total: p.total, app, ok: Math.abs(app - p.total) <= p.n * 0.5, hold: p.hold };
     });
     notes.noStart = [...notes.noStart.values()];
+    // 書き出し日時は必ず前回より後にする（端末の時計が遅れていても、取り込み先で「古いファイル」と判定されない・控えの順番も逆にならない）
+    const at = new Date(Math.max(Date.parse(now || new Date().toISOString()), (Date.parse(led.at) || 0) + 1)).toISOString();
     const delta = rows.filter(x => !same(led.last.get(x[0]), x));
-    return { file: { format: FORMAT, source: 'my_finance', exported_at: now || new Date().toISOString(), events, costs: out }, totals, notes, delta, nRows: events.length + out.length, tooMany: events.length + out.length > MAX_ROWS };
+    return { file: { format: FORMAT, source: 'my_finance', exported_at: at, events, costs: out }, totals, notes, delta, nRows: events.length + out.length, tooMany: events.length + out.length > MAX_ROWS };
   }
   /* 控えに足す記録（分割して保存） */
   function ledgerDocs(delta, batchId, at, newId) {
@@ -140,6 +148,7 @@ const StudioExport = (() => {
     if (n.provisional) L.push(['prov', '暫定の円換算 ' + n.provisional + '件を含みます。確定した後にもう一度書き出すと、金額が更新されます']);
     if (n.refundWait) L.push(['refund', 'まだ反映していない返金が ' + n.refundWait + '件あります。返金を記録した後に、もう一度書き出してください']);
     if (n.late.length) L.push(['late', '期間外でも、前回の書き出しから変更があった遠征を含みます: ' + names(n.late)]);
+    if (n.free) L.push(['free', '大会・遠征に結び付いていない費用 ' + n.free + '件を含みます。PRIVATE STUDIO では、大会や期間の合計に入りません']);
     if (n.zero) L.push(['zero', '削除した費用・遠征から外した費用 ' + n.zero + '件を 0円で書き出します（以前の金額を残さないため）']);
     return L.map(([id, text, warn]) => h('p', { class: 'note' + (warn ? ' warn-note' : ''), id: 'st-n-' + id, text }));
   }
@@ -159,7 +168,7 @@ const StudioExport = (() => {
       sh.close();
       Sheet.open({ title: '書き出しました', body: h('div', { class: 'stack', id: 'st-done' },
         h('p', { text: countText(p) + 'を書き出しました。' }),
-        h('p', { class: 'note', text: 'PRIVATE STUDIO の「活動の記録 › MY FINANCE・MY FENCING から読み込む」で、このファイルを選んでください。前に作った古いファイルは取り込まないでください（古い金額に戻ります）。' }),
+        h('p', { class: 'note', text: 'PRIVATE STUDIO の「活動の記録 › MY FINANCE・MY FENCING から読み込む」で、このファイルを選んでください。いつも一番新しいファイルを使ってください。' }),
         noteLines(p), totalList(p)) });
     } });
     const draw = () => {
