@@ -1343,4 +1343,92 @@ t('予納金・遠征費の精算とカード明細（2026-12-21、K-40 追加�
   assert.strictEqual(B.sameBill({ amount: 163780, stage: 'final', tripId: 'tr1' }, [dep]), null);
   assert.strictEqual(B.sameBill({ amount: 150000, stage: 'deposit', tripId: 'tr2', payee: '別の団体' }, [dep]), null);
 });
+/* ---- PRIVATE STUDIO 用の書き出し（js/studio.js、K-41）。データはすべて架空 ---- */
+const Studio = require('../js/studio.js');
+const SY = { type: 'year', y: 2026 };
+/* 端末の代わり: 書き出すたびに控えを足し、取り込み先（ID で上書き・行が無ければそのまま・event_id なしでは結び付けを消さない）も再現する */
+function studioSim(trips, txs) {
+  const S = { trips, txs, led: [], app: new Map(), events: new Map(), k: 0 };
+  S.out = (period, mode, o) => {
+    const at = '2026-12-22T00:00:' + String(S.k).padStart(2, '0') + '.000Z', b = 'x' + S.k++;
+    const p = Studio.plan({ txs: S.txs, trips: S.trips, ledger: S.led, period: period || SY, mode: mode || 'trip', now: at });
+    S.led.push(...Studio.ledgerDocs(p.delta, b, at, i => b + '_' + i));
+    if (!(o && o.notImported)) S.import(p.file);
+    return p;
+  };
+  S.import = f => {
+    f.events.forEach(e => { if (!S.events.has(e.id)) S.events.set(e.id, e); });
+    f.costs.forEach(c => S.app.set(c.id, { ev: c.event_id || (S.app.get(c.id) || {}).ev || null, yen: c.amount_yen }));
+  };
+  S.sum = ev => [...S.app.values()].filter(c => c.ev === ev).reduce((a, c) => a + c.yen, 0);
+  S.ok = ev => assert.strictEqual(S.sum(ev), Math.round(Calc.tripSummary({ id: ev }, S.txs.filter(t => !t.del)).total), ev + ' の総費用が一致しない');
+  return S;
+}
+const sTrip = (id, start, o) => Object.assign({ id, _t: 'trip', name: '大会' + id, kind: '大会', country: 'テスト国', city: 'テスト市', start, end: '' }, o || {});
+const sExp = (id, tripId, date, jpy, o) => Object.assign({ id, kind: 'exp', tripId, date, cat: '航空券', cur: 'JPY', jpy, amount: jpy, payee: '秘密の支払先', desc: '秘密', memo: '秘密' }, o || {});
+
+t('STUDIO 書き出し: 期間（暦年・8月始まりのシーズン・指定・全期間）', () => {
+  assert.strictEqual(Studio.seasonOf('2026-07-31'), 2025); assert.strictEqual(Studio.seasonOf('2026-08-01'), 2026);
+  assert.deepStrictEqual(Studio.range({ type: 'season', y: 2026 }), { from: '2026-08-01', to: '2027-07-31' });
+  assert.deepStrictEqual(Studio.range(SY), { from: '2026-01-01', to: '2026-12-31' });
+  const trips = [sTrip('a', '2026-07-31'), sTrip('b', '2026-08-01'), sTrip('c', '2027-07-31'), sTrip('d', '2027-08-01')], txs = trips.map(x => sExp('t' + x.id, x.id, x.start, 100));
+  const ids = p => Studio.plan({ txs, trips, ledger: [], period: p, mode: 'trip' }).file.events.map(e => e.id).join('');
+  assert.strictEqual(ids({ type: 'season', y: 2026 }), 'bc'); assert.strictEqual(ids(SY), 'ab'); assert.strictEqual(ids({ type: 'all' }), 'abcd');
+  assert.strictEqual(ids({ type: 'custom', from: '2026-08-01', to: '2026-12-31' }), 'b');
+});
+t('STUDIO 書き出し: 項目の対応・総費用（会社負担・立替・未払いを含む）・書き出さない情報', () => {
+  const S = studioSim([sTrip('a', '2026-11-10', { end: '2026-11-18' }), sTrip('b', '2026-05-01', { kind: '合宿', end: '2026-04-01' }), sTrip('e', '2026-06-01')], [
+    sExp('t1', 'a', '2026-10-01', 100000, { burden: 'company' }), sExp('t2', 'a', '2026-11-10', 5000.4, { settle: { status: 'unsettled' } }),
+    sExp('t3', 'a', '2026-11-11', 70000, { payStatus: 'unpaid', cat: '' }), sExp('t4', 'b', '2026-05-01', 3000), sExp('t5', '', '2026-05-02', 999), { id: 'i1', kind: 'inc', tripId: 'a', date: '2026-11-10', jpy: 50000 }]);
+  const p = S.out();
+  assert.deepStrictEqual(p.file.events[0], { id: 'a', kind: 'competition', title: '大会a', starts_on: '2026-11-10', ends_on: '2026-11-18', place: 'テスト市, テスト国' });
+  assert.strictEqual(p.file.events[1].kind, 'camp'); assert.ok(!('ends_on' in p.file.events[1])); assert.strictEqual(p.file.events.length, 2, '費用の無い遠征は出さない');
+  assert.deepStrictEqual(p.file.costs.map(c => c.id), ['t1', 't2', 't3', 't4']); assert.strictEqual(p.file.costs[2].category, 'その他');
+  assert.ok(!/秘密|burden|payee|settle/.test(JSON.stringify(p.file))); assert.ok(p.totals.every(x => x.ok)); S.ok('a');
+  assert.deepStrictEqual(p.file.costs[0], { id: 't1', event_id: 'a', spent_on: '2026-10-01', category: '航空券', amount_yen: 100000 });
+  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5#free'), { id: 't5#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999 });
+});
+t('STUDIO 書き出し: 複数回・金額修正・一部返金・全額返金（年またぎ）・前年の航空券', () => {
+  const x = sExp('t1', 'a', '2025-12-20', 80000), S = studioSim([sTrip('a', '2026-01-10'), sTrip('o', '2025-06-01')], [x, sExp('t2', 'o', '2025-06-01', 40000)]);
+  S.out(); assert.strictEqual(S.sum('a'), 80000, '前年に買った航空券も入る'); assert.strictEqual(S.sum('o'), 0);
+  const again = S.out(); assert.strictEqual(again.delta.length, 0, '変わらなければ控えは増えない'); S.ok('a');
+  x.jpy = 85000; S.out(); S.ok('a'); x.refundJpy = 30000; S.out(); assert.strictEqual(S.sum('a'), 55000);
+  // 翌年の期間で書き出しても、前年の遠征の返金が反映される
+  x.refundJpy = 85000; const p = S.out({ type: 'year', y: 2027 }); assert.strictEqual(S.sum('a'), 0); assert.strictEqual(p.file.costs.find(c => c.id === 't1').amount_yen, 0); assert.deepStrictEqual(p.notes.late.map(e => e.id), ['a']);
+  assert.ok(!p.file.events.some(e => e.id === 'o'), '書き出したことのない期間外の遠征は含めない');
+});
+t('STUDIO 書き出し: 完全削除・ごみ箱・復元・紐付けの解除と変更・遠征の削除で古い金額が残らない', () => {
+  const T = [sTrip('a', '2026-02-01'), sTrip('b', '2025-02-01'), sTrip('c', '2026-03-01')], X = ['1', '2', '3', '4', '5'].map((n, i) => sExp('t' + n, i === 4 ? 'c' : 'a', '2026-02-0' + (i + 1), 1000 * (i + 1)));
+  const S = studioSim(T, X.slice()); S.out(); assert.strictEqual(S.sum('a'), 10000); assert.strictEqual(S.sum('c'), 5000);
+  S.txs = S.txs.filter(t => t.id !== 't1'); X[1].del = '2026-12-01'; X[2].tripId = ''; X[3].tripId = 'b'; T[2].del = '2026-12-01';
+  const p = S.out(); ['a', 'b', 'c'].forEach(e => assert.strictEqual(S.sum(e), { a: 0, b: 4000, c: 0 }[e], e));
+  assert.strictEqual(p.notes.zero, 4); assert.ok(p.file.events.some(e => e.id === 'b'), '変更先の遠征は期間外でも含める');
+  S.out(); assert.strictEqual(S.sum('a'), 0); // 0円の行は毎回入る（途中のファイルを取り込み忘れても直る）
+  delete X[1].del; X[2].tripId = 'a'; delete T[2].del; S.out(); assert.strictEqual(S.sum('a'), 5000); assert.strictEqual(S.sum('c'), 5000); S.ok('a'); S.ok('b'); S.ok('c');
+  // 「すべての支出」でも、外した費用は前の遠征を0円にして、結び付いていない費用として別の ID で出す
+  X[2].tripId = ''; S.out(SY, 'all'); S.ok('a'); assert.strictEqual(S.app.get('t3').yen, 0); assert.strictEqual(S.app.get('t3#free').yen, 3000);
+  // 期間外の遠征に結び付け直しても、費用が消えない
+  X[2].tripId = 'b'; S.out(); assert.strictEqual(S.app.get('t3#free').yen, 0); assert.strictEqual(S.app.get('t3').yen, 3000); S.ok('b');
+});
+t('STUDIO 書き出し: 期間から外れただけの費用は 0円にしない・取り込み忘れたファイルがあっても次で揃う', () => {
+  const x = sExp('t1', 'a', '2026-02-01', 1000), S = studioSim([sTrip('a', '2026-02-01'), sTrip('b', '2027-02-01')], [x, sExp('t2', 'b', '2027-02-01', 2000), sExp('t3', '', '2026-03-01', 300)]);
+  S.out(SY, 'all'); const p = S.out({ type: 'year', y: 2027 });
+  assert.deepStrictEqual(p.file.costs.map(c => c.id), ['t2']); assert.strictEqual(p.notes.zero, 0); S.ok('a'); assert.strictEqual(S.app.get('t3#free').yen, 300);
+  x.jpy = 1500; S.out({ type: 'year', y: 2027 }, 'trip', { notImported: true }); assert.strictEqual(S.sum('a'), 1000);
+  S.out({ type: 'year', y: 2027 }); S.ok('a');
+});
+t('STUDIO 書き出し: 予納金と最終請求書は二重に数えない・合わないときは知らせる', () => {
+  const dep = sExp('d', 'a', '2026-10-01', 150000, { payStatus: 'paid', bill: { stage: 'deposit', amount: 150000 } }), add = sExp('f', 'a', '2026-11-10', 30000, { payStatus: 'unpaid', bill: { stage: 'final', amounts: { total_cost: 180000 } } });
+  const S = studioSim([sTrip('a', '2026-11-10')], [dep, add]); let p = S.out(); assert.strictEqual(S.sum('a'), 180000); S.ok('a'); assert.strictEqual(p.notes.billDiff.length, 0);
+  add.jpy = add.amount = 180000; p = S.out(); S.ok('a'); assert.strictEqual(p.notes.billDiff[0].diff, 150000);
+});
+t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無い遠征・上限・控えの分割', () => {
+  const x = sExp('t1', 'a', '2026-02-01', 9000, { cur: 'EUR', amount: 50, rate: 180 }), S = studioSim([sTrip('a', '2026-02-01'), sTrip('n', '')], [x, sExp('t2', 'n', '2026-02-01', 500)]);
+  let p = S.out(); assert.strictEqual(S.sum('a'), 9000); assert.deepStrictEqual(p.notes.noStart.map(e => e.id), ['n']);
+  x.jpy = 0; p = S.out(); assert.strictEqual(p.notes.missing.length, 1); assert.strictEqual(p.file.costs.length, 0); assert.strictEqual(S.sum('a'), 9000);
+  const many = Array.from({ length: 5000 }, (_, i) => sExp('m' + i, 'a', '2026-02-01', 1));
+  p = Studio.plan({ txs: many, trips: S.trips, ledger: [], period: SY, mode: 'trip' }); assert.strictEqual(p.tooMany, true);
+  const docs = Studio.ledgerDocs(p.delta, 'b', 'at', i => 'b_' + i); assert.strictEqual(docs.length, 13); assert.strictEqual(Studio.readLedger(docs).last.size, 5000);
+});
+
 console.log('\n' + n + ' unit tests passed');

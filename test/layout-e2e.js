@@ -40,7 +40,7 @@ const PORT = +process.env.LAYOUT_E2E_PORT || 8899, BASE = `http://localhost:${PO
       out.push(...(await check(label + ' #' + v))); checked++;
     }
     // シート: 支出入力・収入入力・ChatGPT 一括・まとめて読み取り
-    const sheets = [['支出入力', () => openTxForm('exp')], ['収入入力', () => openTxForm('inc')], ['AIまとめて', () => AI.openPicker && AI.openPicker()]];
+    const sheets = [['支出入力', () => openTxForm('exp')], ['収入入力', () => openTxForm('inc')], ['AIまとめて', () => AI.openPicker && AI.openPicker()], ['STUDIO書き出し', () => StudioExport.open()]];
     for (const [nm, fn] of sheets) {
       await page.evaluate(() => Sheet.closeAll()); await page.goto(BASE + '#home'); await page.waitForTimeout(300);
       try { await page.evaluate(fn); await page.waitForTimeout(600); out.push(...(await check(label + ' sheet ' + nm))); } catch (e) { out.push(label + ' sheet ' + nm + ': 開けない ' + e.message.slice(0, 100)); }
