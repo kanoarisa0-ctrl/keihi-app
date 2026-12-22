@@ -645,6 +645,25 @@ t('同期: 送信内容・画像の保管場所の引き継ぎ・競合コピー
   assert.strictEqual(L.carry({ id: 'r1', _sync: { r: 9, u: 'U', f: 8 } }, { id: 'r1', _sync: { r: 7, u: 'U' } })._sync.r, 7);
   assert.strictEqual(L.backoff(0), 0); assert.ok(L.backoff(2) > L.backoff(1)); assert.strictEqual(L.backoff(30), 30 * 60 * 1000);
 });
+t('設定の合わせ方: 同期と復元で、カテゴリー・登録カード・学習内容を丸ごと失わない', () => {
+  const { SyncLogic: L } = require('../js/cloud.js'), Backup = require('../js/backup.js');
+  const full = { id: 'settings', _t: 'settings', updated: '2026-12-20', expCats: [{ name: '独自' }], cards: [{ id: 'c1', name: 'A' }], payeeLearned: { x: 1 }, lastBackup: { at: '2026-12-20' } };
+  const thin = { id: 'settings', _t: 'settings', updated: '2026-12-22', lastBackup: { at: '2026-12-22' } };
+  const m = L.mergeSettings(thin, full, true);
+  assert.deepStrictEqual([m.doc.expCats, m.doc.cards, m.doc.payeeLearned, m.doc.lastBackup.at, m.lost], [full.expCats, full.cards, { x: 1 }, '2026-12-22', false]);
+  const c = L.mergeSettings(Object.assign({}, full, { company: '新', updated: '2026-12-23' }), Object.assign({}, full, { company: '旧' }), false);
+  assert.strictEqual(c.doc.company, '新'); assert.strictEqual(c.lost, true, '採用しなかった値は控えに残す');
+  assert.strictEqual(L.mergeSettings(Object.assign({}, full, { company: '新', updated: '2026-12-23' }), Object.assign({}, full, { company: '旧' }), true).doc.company, '旧', '初めての端末はサーバーの設定を優先');
+  const plan = (cur, d) => Backup.planRecords({ app: 'keihi', misc: [d] }, () => cur);
+  // この端末の設定の方が新しい（中身はほとんど無い）→ 無い項目を補う
+  let p = plan(Object.assign({ _sync: { r: 3, u: 'U' } }, thin), full); assert.strictEqual(p.update.length, 1);
+  let d = p.update[0][1]; assert.deepStrictEqual([d.expCats, d.cards, d.lastBackup.at, d._sync], [full.expCats, full.cards, '2026-12-22', { r: 3, u: 'U' }]);
+  // バックアップの方が新しい（中身はほとんど無い）→ この端末の項目を残す
+  d = plan(full, thin).update[0][1]; assert.deepStrictEqual([d.expCats, d.cards, d.payeeLearned], [full.expCats, full.cards, { x: 1 }]);
+  // この端末で変えた値は、古いバックアップで戻さない
+  const newer = Object.assign({}, full, { expCats: [{ name: '変更後' }], updated: '2026-12-23' }); p = plan(newer, full);
+  assert.deepStrictEqual([p.update.length, p.skip], [0, 1]);
+});
 t('同期: 秘密のキー（secret / service_role）は端末に入れさせない', () => {
   const { SyncLogic: L } = require('../js/cloud.js');
   const jwt = role => 'eyJhbGciOiJIUzI1NiJ9.' + Buffer.from(JSON.stringify({ iss: 'supabase', role })).toString('base64url') + '.sig';

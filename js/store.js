@@ -18,6 +18,20 @@ const Store = (() => {
   function onChange(f) { subs.add(f); return () => subs.delete(f); }
   function onWrite(f) { writeSubs.add(f); return () => writeSubs.delete(f); }
 
+  /* 同じ端末で複数のタブ（Mac の Safari など）を開いているとき、ほかのタブで保存した内容を読み直す。
+     古い内容のまま編集・設定の保存をして、もう一方のタブの変更を消さないため（2026-12-22）。知らせるのは ID だけで、内容は IndexedDB から読む */
+  const tabs = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('keihi-app-store') : null;
+  function tellTabs(kind, id) { if (tabs) try { tabs.postMessage({ kind, id }); } catch (e) { /* ignore */ } }
+  if (tabs) tabs.onmessage = async ev => {
+    const { kind, id } = ev.data || {};
+    if (st.status !== 'ready' || !['tx', 'rc', 'misc'].includes(kind) || !id) return;
+    let o; try { o = await DB.get(kind, id); } catch (e) { return; }
+    if (writes.has(id)) return; // このタブでも保存中 → このタブの保存を優先する
+    if (o) st[kind].set(id, o); else st[kind].delete(id);
+    if (kind === 'misc' && id === 'settings') applySettings(o);
+    notify();
+  };
+
   /* ---- 起動: IndexedDB を開いて全データをメモリへ読み込む。ネットワーク・外部環境は一切不要 ---- */
   async function init() {
     try {
@@ -80,7 +94,7 @@ const Store = (() => {
       try { await new Promise(r => setTimeout(r, 300)); return await DB.put(kind, o); }
       catch (e2) { console.error('[Store] 保存失敗', kind, o.id, e2); st.error = 'この端末への保存に失敗しました（' + o.id + '）。容量不足の可能性があります。アプリを閉じる前に「出力・バックアップ」を作成してください。'; notify(); throw e2; }
     });
-    writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); }, () => {});
+    writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); tellTabs(kind, o.id); }, () => {});
     writeSubs.forEach(f => { try { f(kind, o, false); } catch (e) { console.error(e); } });
     return o;
   }
@@ -92,7 +106,7 @@ const Store = (() => {
     const old = st[kind].get(id);
     st[kind].delete(id);
     notify();
-    DB.delete(kind, id).catch(e => console.error('[Store] 削除失敗', kind, id, e));
+    DB.delete(kind, id).then(() => tellTabs(kind, id)).catch(e => console.error('[Store] 削除失敗', kind, id, e));
     writeSubs.forEach(f => { try { f(kind, old || { id }, true); } catch (e) { console.error(e); } });
   }
   /* 別の端末から受け取った内容の反映（同期専用）。updated を書き換えず、送信待ちにも記録しない。保存完了の Promise を返す */
@@ -102,7 +116,7 @@ const Store = (() => {
     if (kind === 'misc' && o.id === 'settings') applySettings(o);
     notify();
     const w = DB.put(kind, o);
-    writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); }, () => {});
+    writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); tellTabs(kind, o.id); }, () => {});
     return w;
   }
   function trash(kind, id) { const o = st[kind].get(id); if (o) put(kind, Object.assign({}, o, { del: nowIso() })); }
@@ -137,7 +151,7 @@ const Store = (() => {
   async function saveImage(rcId, blob) {
     let toSave = blob;
     if (/^image\//.test(blob.type) && blob.size > 6 * 1024 * 1024) {
-      try { toSave = await Img.compress(blob, 2200, 0.82); } catch (e) { /* 圧縮できなければ原本のまま保存 */ }
+      try { toSave = (await Img.compress(blob, 2200, 0.82)) || blob; } catch (e) { /* 圧縮できなければ原本のまま保存 */ }
     }
     await DB.put('images', { id: rcId, blob: toSave, mime: blob.type, size: toSave.size });
     return { mime: blob.type };
