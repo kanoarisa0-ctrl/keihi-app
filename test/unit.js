@@ -1352,7 +1352,7 @@ function studioSim(trips, txs) {
   S.out = (period, mode, o) => {
     const at = '2026-12-22T00:00:' + String(S.k).padStart(2, '0') + '.000Z', b = 'x' + S.k++;
     const p = Studio.plan({ txs: S.txs, trips: S.trips, ledger: S.led, period: period || SY, mode: mode || 'trip', now: at });
-    S.led.push(...Studio.ledgerDocs(p.delta, b, p.file.exported_at, i => b + '_' + i));
+    S.led.push(...Studio.ledgerDocs(p, b, i => b + '_' + i));
     if (!(o && o.notImported)) S.import(p.file);
     return p;
   };
@@ -1452,14 +1452,51 @@ t('STUDIO 書き出し（連携仕様 v3）: 遠征から外した費用の円�
   x.jpy = 9000; S.out(SY, 'all'); assert.deepStrictEqual([S.app.get('t1').ev, S.app.get('t1').yen], [null, 9000]);
   x.jpy = 0; assert.strictEqual(S.out(SY, 'all').file.costs.length, 0, '分からない金額を 0円にしない'); assert.strictEqual(S.app.get('t1').yen, 9000);
 });
-t('STUDIO 書き出し（連携仕様 v3）: exported_at はタイムゾーン付きで、書き出すたびに新しい（時計が遅れた端末でも）', () => {
-  const x = sExp('t1', 'a', '2026-02-01', 1000), T = [sTrip('a', '2026-02-01')], led = [], at = [];
-  ['2026-12-22T01:00:00.000Z', '2026-12-22T01:00:01.000Z', '2026-12-22T00:30:00.000Z', '2026-12-22T02:00:00.000Z'].forEach((now, i) => {
-    x.jpy = 1000 + i; const p = Studio.plan({ txs: [x], trips: T, ledger: led, period: SY, mode: 'trip', now });
-    at.push(p.file.exported_at); led.push(...Studio.ledgerDocs(p.delta, 'b' + i, p.file.exported_at, k => 'b' + i + '_' + k));
-    assert.strictEqual(Studio.readLedger(led).last.get('t1')[4], 1000 + i, '控えの最新が入れ替わった');
-  });
-  assert.ok(at.every(a => /Z$/.test(a))); assert.deepStrictEqual(at, at.slice().sort()); assert.strictEqual(new Set(at).size, 4); assert.strictEqual(at[3], '2026-12-22T02:00:00.000Z');
+t('STUDIO 書き出し（連携仕様 v3）: exported_at はタイムゾーン付きで、書き出すたびに新しい。時計が大きくずれた端末があっても未来の日時を引き継がない', () => {
+  const x = sExp('t1', 'a', '2026-02-01', 1000), T = [sTrip('a', '2026-02-01')], led = [];
+  const go = (now, i) => { x.jpy = 1000 + i; const p = Studio.plan({ txs: [x], trips: T, ledger: led.slice().reverse(), period: SY, mode: 'trip', now }); led.push(...Studio.ledgerDocs(p, 'b' + i, k => 'b' + i + '_' + k));
+    assert.strictEqual(Studio.readLedger(led).last.get('t1')[4], 1000 + i, '控えの最新が入れ替わった'); assert.ok(/Z$/.test(p.file.exported_at)); return [p.file.exported_at, p.notes.clock]; };
+  assert.deepStrictEqual(go('2026-12-22T01:00:00.000Z', 0), ['2026-12-22T01:00:00.000Z', false]); assert.deepStrictEqual(go('2026-12-22T01:00:01.000Z', 1), ['2026-12-22T01:00:01.000Z', false]);
+  assert.deepStrictEqual(go('2026-12-22T00:58:00.000Z', 2), ['2026-12-22T01:00:01.001Z', false], '小さなずれは前回の直後にする');
+  assert.deepStrictEqual(go('2027-12-22T01:00:00.000Z', 3), ['2027-12-22T01:00:00.000Z', false]); // 時計が1年進んだ端末
+  assert.deepStrictEqual(go('2026-12-22T03:00:00.000Z', 4), ['2026-12-22T03:00:00.000Z', true], '未来の日時を引き継がず、本人に知らせる');
+  assert.deepStrictEqual(go('2026-12-22T04:00:00.000Z', 5), ['2026-12-22T04:00:00.000Z', true]);
+});
+t('STUDIO 書き出し（通し確認）: 遠征の名称・日付を後から直しても、遠征と費用の ID は変わらず行が増えない', () => {
+  const T = [sTrip('a', '2026-02-01', { name: 'ワールドカップ パリ', end: '2026-02-03' })], S = studioSim(T, [sExp('t1', 'a', '2026-01-10', 1000), sExp('t2', 'a', '2026-02-01', 2000)]);
+  const ids = p => [p.file.events.map(e => e.id), p.file.costs.map(c => c.id + '>' + c.event_id)], first = ids(S.out());
+  for (const o of [{ name: 'World Cup Paris' }, { name: 'ワールドカップ（パリ）', start: '2026-02-05', end: '2026-02-08' }, { start: '2026-12-31', end: '2027-01-02' }]) {
+    Object.assign(T[0], o); const p = S.out(); assert.deepStrictEqual(ids(p), first); assert.strictEqual(p.file.events[0].title, T[0].name); assert.strictEqual(p.file.events[0].starts_on, T[0].start);
+    assert.strictEqual(S.events.size, 1); assert.strictEqual(S.app.size, 2); S.ok('a');
+  }
+  // 日付を選んだ期間の外へ直しても、0円にしたり別の行にしたりしない
+  Object.assign(T[0], { start: '2027-03-01', end: '2027-03-02' }); assert.strictEqual(S.out().notes.zero, 0); S.ok('a');
+  assert.deepStrictEqual(ids(S.out({ type: 'year', y: 2027 })), first); assert.strictEqual(S.app.size, 2); S.ok('a');
+});
+t('STUDIO 書き出し（通し確認）: 同じ名称で日付が違う遠征は別々の ID で出て、費用が混ざらない', () => {
+  const T = [sTrip('a', '2026-02-01', { name: '全国大会' }), sTrip('b', '2026-09-01', { name: '全国大会' }), sTrip('c', '2026-09-20', { name: '全国大会' })];
+  const S = studioSim(T, [sExp('t1', 'a', '2026-02-01', 1000), sExp('t2', 'b', '2026-09-01', 2000), sExp('t3', 'c', '2026-09-20', 4000)]), p = S.out();
+  assert.deepStrictEqual(p.file.events.map(e => [e.id, e.title, e.starts_on]), T.map(t => [t.id, '全国大会', t.start]));
+  assert.deepStrictEqual(['a', 'b', 'c'].map(S.sum), [1000, 2000, 4000]); ['a', 'b', 'c'].forEach(S.ok);
+});
+t('STUDIO 書き出し（通し確認）: 「すべての支出」では、どの支出も1回だけ出る。紐付かない費用は漏れずに #free、出せない費用は必ず知らせる', () => {
+  const T = [sTrip('a', '2026-02-01'), sTrip('n', ''), sTrip('x', '2026-03-01', { del: '2026-04-01' })];
+  const X = [sExp('t1', 'a', '2026-02-01', 1000), sExp('t2', '', '2025-01-01', 200), sExp('t3', undefined, '2026-05-01', 300), sExp('t4', null, '2027-01-01', 400),
+    sExp('t5', 'x', '2026-03-01', 500), sExp('t6', '消えた遠征', '2026-03-01', 600), sExp('t7', '', '2026-03-02', 700, { payStatus: 'unpaid', burden: 'company' }), sExp('t8', '', '2026-03-03', 800, { refundJpy: 800 }),
+    sExp('m1', '', '2026-03-04', 0, { cur: 'EUR', amount: 5, rate: 0 }), sExp('n1', 'n', '2026-03-05', 900), sExp('d1', '', '2026-03-06', 50, { del: '2026-04-01' })];
+  const p = studioSim(T, X).out({ type: 'all' }, 'all'), c = p.file.costs;
+  assert.deepStrictEqual(c.filter(r => r.event_id === '#free').map(r => [r.id, r.amount_yen]), [['t2', 200], ['t3', 300], ['t4', 400], ['t5', 500], ['t6', 600], ['t7', 700], ['t8', 0]]);
+  assert.strictEqual(p.notes.free, 7); assert.deepStrictEqual(p.notes.missing.map(t => t.id), ['m1']); assert.deepStrictEqual(p.notes.noStart.map(t => t.id), ['n']);
+  const listed = [...c.map(r => r.id), ...p.notes.missing.map(t => t.id), ...X.filter(t => p.notes.noStart.some(e => e.id === t.tripId)).map(t => t.id)].sort();
+  assert.deepStrictEqual(listed, X.filter(t => !t.del).map(t => t.id).sort(), '黙って落ちた支出がある');
+});
+t('STUDIO 書き出し（通し確認）: 個人戦・団体戦がある遠征でも費用は1回だけ（分けて登録した請求も含む）', () => {
+  const g = { stage: 'final', group: 'g1' };
+  const S = studioSim([sTrip('a', '2026-02-01', { name: 'テスト大会（個人戦・団体戦）' })], [sExp('t1', 'a', '2026-01-10', 100000), sExp('t2', 'a', '2026-02-01', 30000, { payStatus: 'unpaid', bill: g }), sExp('t3', 'a', '2026-02-01', 20000, { payStatus: 'unpaid', bill: g })]);
+  for (let i = 0; i < 3; i++) {
+    const p = S.out(SY, i % 2 ? 'all' : 'trip'); assert.deepStrictEqual(p.file.events.map(e => e.id), ['a'], '大会は1行'); assert.ok(p.file.events.every(e => !('entry' in e)), '個人戦・団体戦を推測しない');
+    assert.deepStrictEqual(p.file.costs.map(c => c.id + '>' + c.event_id), ['t1>a', 't2>a', 't3>a']); assert.strictEqual(p.file.costs.reduce((s, c) => s + c.amount_yen, 0), 150000); S.ok('a');
+  }
 });
 t('STUDIO 書き出し: 予納金と最終請求書は二重に数えない・合わないときは知らせる', () => {
   const dep = sExp('d', 'a', '2026-10-01', 150000, { payStatus: 'paid', bill: { stage: 'deposit', amount: 150000 } }), add = sExp('f', 'a', '2026-11-10', 30000, { payStatus: 'unpaid', bill: { stage: 'final', amounts: { total_cost: 180000 } } });
@@ -1472,7 +1509,7 @@ t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無
   x.jpy = 0; p = S.out(); assert.strictEqual(p.notes.missing.length, 1); assert.strictEqual(p.file.costs.length, 0); assert.strictEqual(S.sum('a'), 9000);
   const many = Array.from({ length: 5000 }, (_, i) => sExp('m' + i, 'a', '2026-02-01', 1));
   p = Studio.plan({ txs: many, trips: S.trips, ledger: [], period: SY, mode: 'trip' }); assert.strictEqual(p.tooMany, true);
-  const docs = Studio.ledgerDocs(p.delta, 'b', 'at', i => 'b_' + i); assert.strictEqual(docs.length, 13); assert.strictEqual(Studio.readLedger(docs).last.size, 5000);
+  const docs = Studio.ledgerDocs(p, 'b', i => 'b_' + i); assert.strictEqual(docs.length, 13); assert.strictEqual(Studio.readLedger(docs).last.size, 5000);
 });
 
 console.log('\n' + n + ' unit tests passed');

@@ -323,6 +323,26 @@ async function step(name, f) {
     await C.ctx.close();
   });
 
+  await step('C15. PRIVATE STUDIO 用の書き出し：先に同期するので、もう一方の端末の変更と控えが必ず入る（届いていない費用を 0円にしない）。同期できないときは確認し、やめれば何も作らない', async () => {
+    for (const p of [a, b]) await evalp(p, () => { window.__out = []; Store.download = async (n, d) => { window.__out.push(JSON.parse(d)); }; IO.save = async (n, d) => { await Store.download(n, d); return true; }; });
+    const run = p => evalp(p, async () => { const r = await StudioExport.run({ type: 'all' }, 'trip'); const j = window.__out[window.__out.length - 1]; return r && Object.fromEntries(j.costs.map(c => [c.id, c.amount_yen])); });
+    const outs = p => evalp(p, () => window.__out.length);
+    await evalp(a, async () => { Store.put('misc', { id: 'st-trip', _t: 'trip', name: 'テスト大会', kind: '大会', start: '2026-11-20', end: '2026-11-21' }); await Store.flush(); });
+    await putTx(a, { id: 'st-1', tripId: 'st-trip', amount: 1000, jpy: 1000 }); await putTx(a, { id: 'st-2', tripId: 'st-trip', amount: 2000, jpy: 2000 }); await evalp(a, () => Store.flush());
+    const first = await run(a); assert.deepStrictEqual([first['st-1'], first['st-2']], [1000, 2000]);
+    // もう一方の端末は、同期の操作をせずに書き出す
+    const other = await run(b); assert.deepStrictEqual([other && other['st-1'], other && other['st-2']], [1000, 2000]);
+    await evalp(b, async () => { Store.hardDelete('tx', 'st-2'); await Store.flush(); });
+    const del = await run(b); assert.deepStrictEqual([del['st-1'], del['st-2']], [1000, 0]);
+    const back = await run(a); assert.deepStrictEqual([back['st-1'], back['st-2']], [1000, 0], '別の端末で削除した費用が古い金額で出た');
+    // 同期できないとき
+    const n = await outs(b); S.down = 1;
+    const p1 = run(b); await b.waitForSelector('.dlg'); assert.ok(/同期できていません/.test(await b.textContent('.dlg'))); await b.click('.dlg .btn:not(#dlg-ok)'); assert.strictEqual(await p1, null); assert.strictEqual(await outs(b), n);
+    const p2 = run(b); await b.waitForSelector('.dlg'); await b.click('#dlg-ok'); assert.ok(await p2);
+    S.down = 0; await sync(b); await idle(b); await sync(a); await idle(a);
+    await evalp(a, async () => { Store.hardDelete('tx', 'st-2'); await Store.flush(); }); await sync(a); await idle(a); // 完全削除は、もう一方の端末ではごみ箱に残る仕様（C12 の比較のため、こちらも消す）
+  });
+
   await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {
     await sync(a); await idle(a); await sync(b); await idle(b); await sync(a); await idle(a);
     const snap = p => evalp(p, () => [...Store.st.tx.values()].map(t => t.id + ':' + (t.payee || '') + ':' + (t.amount || 0) + ':' + (t.del ? 'D' : '')).sort());

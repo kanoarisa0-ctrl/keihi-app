@@ -10,7 +10,7 @@
 const StudioCore = (() => {
   const C = () => (typeof Calc !== 'undefined' ? Calc : require('./calc.js'));
   const B = () => (typeof Billing !== 'undefined' ? Billing : require('./billing.js'));
-  const FORMAT = 'private-studio-common/1', FREE = '#free', MAX_ROWS = 5000, MAX_YEN = 100000000, CHUNK = 400, SEASON_MONTH = 8;
+  const FORMAT = 'private-studio-common/1', FREE = '#free', MAX_ROWS = 5000, MAX_YEN = 100000000, CHUNK = 400, SEASON_MONTH = 8, SKEW = 5 * 60000;
   const KIND = { '大会': 'competition', '合宿': 'camp' };
   const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z')) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
   const p2 = n => String(n).padStart(2, '0');
@@ -31,12 +31,12 @@ const StudioCore = (() => {
   const same = (a, b) => !!a && a[1] === b[1] && a[2] === b[2] && a[3] === b[3] && a[4] === b[4] && !!a[5] === !!b[5];
   function readLedger(docs) {
     const last = new Map(), trips = new Map(), count = new Map();
-    const list = (docs || []).filter(d => d && Array.isArray(d.rows)).sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
+    const list = (docs || []).filter(d => d && Array.isArray(d.rows)).sort((a, b) => (a.n || 0) - (b.n || 0) || String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
     for (const d of list) for (const r of d.rows) {
       last.set(r[0], r); count.set(r[0], (count.get(r[0]) || 0) + 1);
       if (r[1]) { if (!trips.has(r[1])) trips.set(r[1], new Set()); trips.get(r[1]).add(d.b); }
     }
-    return { last, trips, count, at: list.length ? list[list.length - 1].at : '' };
+    return { last, trips, count, n: list.reduce((m, d) => Math.max(m, d.n || 0), 0), at: list.reduce((m, d) => (String(d.at) > m ? String(d.at) : m), '') };
   }
 
   /* 書き出す内容を決める（何も保存しない）。
@@ -111,15 +111,19 @@ const StudioCore = (() => {
       return { id: p.trip.id, name: p.trip.name, n: p.n, total: p.total, app, ok: Math.abs(app - p.total) <= p.n * 0.5, hold: p.hold };
     });
     notes.noStart = [...notes.noStart.values()];
-    // 書き出し日時は必ず前回より後にする（端末の時計が遅れていても、取り込み先で「古いファイル」と判定されない・控えの順番も逆にならない）
-    const at = new Date(Math.max(Date.parse(now || new Date().toISOString()), (Date.parse(led.at) || 0) + 1)).toISOString();
+    // 書き出し日時は前回より後にする（端末ごとの時計の小さなずれで、取り込み先に「古いファイル」と判定されないため）。
+    // 5分を超えるずれは追いかけない: 未来の日時のファイルは取り込み先が受け付けないので、今の日時のまま出して本人に知らせる
+    const nowMs = Date.parse(now || new Date().toISOString()), lastMs = Date.parse(led.at) || 0;
+    notes.clock = lastMs - nowMs > SKEW;
+    const at = new Date(notes.clock ? nowMs : Math.max(nowMs, lastMs + 1)).toISOString();
     const delta = rows.filter(x => !same(led.last.get(x[0]), x));
-    return { file: { format: FORMAT, source: 'my_finance', exported_at: at, events, costs: out }, totals, notes, delta, nRows: events.length + out.length, tooMany: events.length + out.length > MAX_ROWS };
+    return { file: { format: FORMAT, source: 'my_finance', exported_at: at, events, costs: out }, seq: led.n + 1, totals, notes, delta, nRows: events.length + out.length, tooMany: events.length + out.length > MAX_ROWS };
   }
-  /* 控えに足す記録（分割して保存） */
-  function ledgerDocs(delta, batchId, at, newId) {
+  /* 控えに足す記録（分割して保存）。n は書き出しの順番（端末の時計が狂っていても、どれが最新か分かるように） */
+  function ledgerDocs(p, batchId, newId) {
+    const { delta, seq } = p, at = p.file.exported_at;
     const docs = [];
-    for (let i = 0; i < delta.length; i += CHUNK) docs.push({ id: newId(docs.length), _t: 'stexp', b: batchId, at, rows: delta.slice(i, i + CHUNK) });
+    for (let i = 0; i < delta.length; i += CHUNK) docs.push({ id: newId(docs.length), _t: 'stexp', b: batchId, n: seq, at, rows: delta.slice(i, i + CHUNK) });
     return docs;
   }
   return { FORMAT, MAX_ROWS, seasonOf, seasonLabel, range, readLedger, plan, ledgerDocs };
@@ -127,12 +131,22 @@ const StudioCore = (() => {
 
 const StudioExport = (() => {
   const make = (period, mode) => StudioCore.plan({ txs: Store.txs(), trips: Store.all('trip'), ledger: Store.all('stexp'), period, mode, now: nowIso() });
+  /* 同期を使っているときは、書き出す前に同期を終わらせる。もう一方の端末の変更や控えが届いていないと、
+     古い金額になったり、まだ届いていない費用を「削除された」と見なして 0円にしたりするため。同期が未設定なら何もしない */
+  async function syncFirst() {
+    const st = () => CloudSync.status();
+    if (!st().configured) return true;
+    if (st().signedIn && st().online) { toast('書き出す前に同期しています'); const s = await CloudSync.syncNow(); if (!s.lastErrorCode && s.signedIn) return true; }
+    if (!st().lastSyncAt) { toast('最初の同期が終わっていないため、書き出せません。同期が終わってからもう一度お試しください', 'err'); return false; }
+    return confirmDlg('同期できていません。もう一方の端末での変更が入っていない可能性があります。このまま書き出しますか？', { ok: 'このまま書き出す' });
+  }
   /* 控えを先に保存してからファイルを作る（逆だと、控えの保存に失敗したときに、後で削除した費用を 0円にできない） */
   async function run(period, mode) {
+    if (!(await syncFirst())) return null;
     const p = make(period, mode);
     if (p.tooMany) { toast('1つのファイルは' + StudioCore.MAX_ROWS + '行までです。期間を短くしてください', 'err'); return null; }
     if (!p.file.costs.length) { toast('書き出す費用がありません', 'err'); return null; }
-    const b = uid('x'), docs = StudioCore.ledgerDocs(p.delta, b, p.file.exported_at, i => b + '_' + i);
+    const b = uid('x'), docs = StudioCore.ledgerDocs(p, b, i => b + '_' + i);
     try { for (const d of docs) { Store.put('misc', d); await Store.written(d.id); } }
     catch (e) { toast('書き出しの記録を保存できなかったため、中止しました', 'err'); return null; }
     const d = new Date(), stamp = today().replace(/-/g, '') + '-' + [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => pad2(n)).join('');
@@ -140,6 +154,7 @@ const StudioExport = (() => {
   }
   function noteLines(p) {
     const n = p.notes, names = a => a.slice(0, 3).map(t => t.name).join('、') + (a.length > 3 ? ' ほか' + (a.length - 3) + '件' : ''), L = [];
+    if (n.clock) L.push(['clock', 'この端末の日時が、前回書き出した端末より遅れています。日時の設定を「自動」にしてから書き出してください。PRIVATE STUDIO で古いファイルと判定されることがあります', 1]);
     if (n.billDiff.length) L.push(['bill', '請求書の遠征費総額と、登録した支払いの合計が違います: ' + names(n.billDiff.map(x => x.trip)) + '。予納金の二重計上・登録漏れがないか、遠征の画面で確認してください', 1]);
     if (n.noStart.length) L.push(['nostart', '開始日が無い遠征は書き出せません: ' + names(n.noStart) + '。遠征の編集で開始日を入れてください', 1]);
     if (n.missing.length) L.push(['missing', '円換算未確定 ' + n.missing.length + '件は書き出しません（0円にはしません。以前に書き出した分は、確定するまで前の金額が残ります）', 1]);
