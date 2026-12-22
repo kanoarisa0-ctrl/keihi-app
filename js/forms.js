@@ -43,12 +43,12 @@ const Receipts = {
         try { ref = await Store.saveImage(id, blob); }
         catch (e) { toast('領収書を保存できませんでした（' + ((e && (e.message || e.code)) || '不明') + '）', 'err'); continue; }
         // 取引の編集中に追加した領収書は、その取引を保存した時点で紐付ける（キャンセル時に「登録済み」に見えないように）
-        const rc = Store.put('rc', Object.assign({ id, status: 'new', hash, name: file.name || (isPdf ? 'receipt.pdf' : 'photo.jpg'), size: blob.size, txId: null }, ref));
+        const rc = Store.put('rc', Object.assign({ id, status: 'new', hash, name: file.name || (isPdf ? 'receipt.pdf' : 'photo.jpg'), size: blob.size, txId: null }, opts.shot ? { shot: opts.shot } : {}, ref));
         try { await Store.written(id); }
         catch (e) { toast('領収書の記録を保存できませんでした（容量不足の可能性）。画像データは保存済みです。バックアップを作成してください。', 'err'); }
         Receipts.blobs.set(id, blob);
         out.push(rc);
-        Receipts.runOcr(id).catch(e => console.error('[Receipts] OCR起動エラー', e));
+        if (!opts.noOcr) Receipts.runOcr(id).catch(e => console.error('[Receipts] OCR起動エラー', e)); // まとめ取り込み（Shots）は専用の読み取りを使う
       } catch (e) {
         console.error('[Receipts] 領収書の取り込みに失敗', e);
         toast('領収書を取り込めませんでした（' + ((e && e.message) || '不明なエラー') + '）。画像は保存できていません。もう一度お試しください。', 'err');
@@ -66,7 +66,7 @@ const Receipts = {
       if (rc0.ai && rc0.ai.at) return;
       // AI（Claude API）が設定済み・オンライン・本人の同意済みなら先にAIで読み取る
       if (!opts.device && typeof AI !== 'undefined' && AI.shouldAutoRead()) {
-        try { const r = await AI.readWithApi([id]); if (r.done) return; } catch (e) { console.warn('[Receipts] AI読み取りに失敗', e); }
+        try { const r = await AI.readWithApi([id]); if (r.done || r.busy) return; } catch (e) { console.warn('[Receipts] AI読み取りに失敗', e); }
       }
       // 端末内OCRは任意の補助機能。初期設定では自動実行しない（画像は保存済みで「未処理」に残り、後でAIでまとめて読み取れる）
       if (!opts.device && !(typeof AI !== 'undefined' && AI.deviceOcrAuto())) { notify(Store.st.rc.get(id)); return; }
@@ -144,7 +144,16 @@ const Receipts = {
     else if ((rc.mime || '').includes('pdf')) body.appendChild(h('p', {}, h('a', { href: url, target: '_blank', rel: 'noopener', class: 'btn', text: 'PDFを開く' })));
     else body.appendChild(h('img', { src: url, alt: '領収書画像', class: 'viewer-img' }));
     if (rc.ocr && rc.ocr.text) body.appendChild(h('details', { class: 'ocr-text' }, h('summary', { text: '読み取ったテキスト' }), h('pre', { text: rc.ocr.text })));
+    if (rc.shotRes && Array.isArray(rc.shotRes.entries)) body.appendChild(Receipts.shotResView(rc.shotRes));
     Sheet.open({ title: rc.name || '領収書', body, wide: true });
+  },
+  /* まとめ取り込みの読み取り結果（画像の種類と決済ごとの内容。確認画面で直した決済は元の読み取り結果も表示） */
+  shotResView(r) {
+    const DL = typeof ShotCore !== 'undefined' ? ShotCore.DOC_LABEL : {};
+    const line = e => [e.date || '日付なし', e.time || '', e.payee || '（店名なし）', e.amount != null ? String(e.amount) + ' ' + (e.cur || '') : '', e.refund ? '返金' : '', e.card4 ? '****' + e.card4 : ''].filter(Boolean).join('  ');
+    const text = (DL[r.docType] || r.docType || '') + (r.via ? '（' + (r.via === 'claude' ? 'Claude' : r.via === 'chatgpt' ? 'ChatGPT' : r.via) + '）' : '') + '\n' +
+      (r.entries.length ? r.entries.map((e, i) => (i + 1) + '. ' + line(e) + (e.orig ? '\n   修正前: ' + line(Object.assign({}, e, e.orig)) : '')).join('\n') : '決済なし');
+    return h('details', { class: 'ocr-text', id: 'rc-shot-res' }, h('summary', { text: 'まとめ取り込みの読み取り結果' }), h('pre', { text }));
   },
   /* 一覧用のサムネイル。画面に近づいてから縮小画像を読み込む（大量の領収書でも一覧がすぐ表示されるように） */
   thumb(rc, cls) {
@@ -353,7 +362,7 @@ function openTxForm(kind, existing, pre) {
 
   /* 支出専用 */
   let fBurden, fMethod, fSettle, fSelf, fRatio, settleField, fSettleDate, fSettleAmt, settleExtra;
-  let fDue, fPaid, fPayStatus, fType, fCls;
+  let fDue, fPaid, fPayStatus, fType, fCls, billBox;
   if (isExp) {
     fMethod = pickGrid('f-method', S.methods.map(m => [m, m]), t.method || '', { priority: methodPriority, noneLabel: null, onChange: v => { touched.add('method'); onMethodChange(v); } });
     // 登録したカード（名称と下4桁だけ）。カード払いのとき、どのカードかを選ぶ（明細の照合で使う）
@@ -371,6 +380,7 @@ function openTxForm(kind, existing, pre) {
     fBurden = seg('f-burden', BURDENS.map(([v, l]) => [v, l.replace('その他団体への立替', '他団体立替').replace('会社への立替', '会社立替')]), t.burden, v => { settleField.hidden = !(v === 'adv_company' || v === 'adv_other'); });
     fSelf = inp('f-self', 'text', t.selfJpy != null ? t.selfJpy : '', { inputmode: 'numeric', placeholder: '自動計算' });
     fRatio = inp('f-ratio', 'number', t.taxRatio == null ? 100 : t.taxRatio, { min: 0, max: 100, inputmode: 'numeric' });
+    billBox = billFields(t, existing);
   } else {
     fDue = inp('f-due', 'date', t.dueDate || '');
     fPaid = inp('f-paid', 'date', t.paidDate || '');
@@ -460,7 +470,7 @@ function openTxForm(kind, existing, pre) {
     const on = navigator.onLine !== false, api = typeof AI !== 'undefined' && AI.apiConfigured();
     const opt = {
       gpt: ['rc-choice-gpt', 'ChatGPTで読み取る', on ? '追加費用なし。結果をこの画面に入力' : 'オフライン中は使えません', !on, () => { chosen = 'gpt'; drawChoice(); readVia('gpt', rid); }],
-      api: ['rc-choice-api', 'AI自動読み取り（API）', !api ? '未設定（設定すると撮るだけで自動入力）' : on ? 'Claude で自動入力' : 'オフライン中は使えません', api && !on, () => { chosen = 'api'; drawChoice(); readVia('api', rid); }],
+      api: ['rc-choice-api', 'AI自動読み取り（API）', !api ? '未設定（設定すると撮るだけで自動入力）' : !on ? 'オフライン中は使えません' : AI.isReading(rid) ? '読み取り中…（結果はこの画面に入力）' : AI.loggedIn() ? 'Claude で自動入力' : 'ログインの期限切れ。押すと Face ID で確認して読み取り', api && !on, () => { chosen = 'api'; drawChoice(); readVia('api', rid); }],
       manual: ['rc-choice-manual', '手入力', '金額・通貨・利用日・カテゴリー・負担区分だけで登録', false, () => { chosen = 'manual'; drawChoice(); ocrState.textContent = QUICK_NOTE; fAmount.focus(); }],
       image: ['tx-image-only', '画像だけ保存', '取引は作らず「未処理」に残す。後で入力・まとめて読み取り', false, () => {
         // 領収書の画像は撮影時に保存済み。取引は作らず「未処理」に残し、後で入力・AIでまとめて読み取る
@@ -506,7 +516,7 @@ function openTxForm(kind, existing, pre) {
   if (pre.fromReceipt) {
     const rc = Store.st.rc.get(pre.fromReceipt.id) || pre.fromReceipt;
     if (rc.ocr || rc.ocrErr) applyOcr(rc);
-    else if (autoReading()) { ocrState.textContent = '読み取り中…（先に手入力しても構いません）'; Receipts.onOcr(rc.id, applyOcr); }
+    else if (autoReading()) { ocrState.textContent = '読み取り中…（先に手入力しても構いません）'; if (AI.shouldAutoRead()) { chosen = 'api'; drawChoice(); } Receipts.onOcr(rc.id, r => { applyOcr(r); drawChoice(); }); }
     else { applyOcr(rc); Receipts.onOcr(rc.id, applyOcr); }
   }
 
@@ -524,6 +534,7 @@ function openTxForm(kind, existing, pre) {
     isExp ? settleField : null,
     isExp ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: '支払い方法' }), fMethod) : null,
     isExp ? cardField : null,
+    isExp && billBox.prominent ? billBox.el : null,
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: '大会・遠征' }), fTrip),
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'プロジェクト' }), fProj),
     h('details', { class: 'more' },
@@ -536,6 +547,8 @@ function openTxForm(kind, existing, pre) {
       h('div', { class: 'field' }, h('span', { class: 'field-label', text: '管理区分' }), fScope, h('span', { class: 'field-hint', text: '「個人」以外の取引は個人の収支に含めません。通常はプロジェクトの管理区分（' + scopeOf() + '）に従います' })),
       h('div', { class: 'field' }, h('span', { class: 'field-label', text: '確定申告上の取り扱い' }), fTax, h('span', { class: 'field-hint', text: 'アプリは判断しません。ご自身で設定してください' })),
       isExp ? field('経費算入割合（%）', fRatio, '家事按分する場合') : null,
+      isExp && !billBox.prominent ? billBox.el : null,
+      isExp ? billBox.book : null,
       field('メモ', fMemo)));
 
   const saveBtn = h('button', { type: 'submit', form: 'tx-form', class: 'btn primary big', id: 'tx-save', text: isNew ? '保存' : '変更を保存' });
@@ -619,6 +632,7 @@ function openTxForm(kind, existing, pre) {
         o.settle = Object.assign({}, prev, { status: fSettle.value });
         if (fSettle.value === 'settled') { o.settle.date = fSettleDate.value || today(); o.settle.amount = fSettleAmt.value.trim() === '' ? null : num(fSettleAmt.value); }
       } else o.settle = null;
+      billBox.apply(o);
       if (o.method) Prefs.set({ method: o.method, cur, curAt: Date.now() });   // 外貨は24時間だけ次回の初期値にする（遠征中の連続入力用）
     } else {
       o.dueDate = fDue.value || null; o.paidDate = fPaid.value || null; o.payStatus = fPayStatus.value; o.incType = fType.value; o.incCls = fCls.value;
@@ -660,6 +674,50 @@ function openTxForm(kind, existing, pre) {
   return sheet;
 }
 
+/* 支出の支払状況・請求書の情報（予納金・遠征後の請求書など、K-40）。
+   未払い・請求書の支出では目立つ位置に、それ以外は「詳細設定」の中に出す。payStatus が無い支出は支払済み（今までどおり） */
+function billFields(t, existing) {
+  const isBillTx = !!(t.bill || t.payStatus === 'unpaid');
+  const fPay = seg('f-paystat-exp', [['paid', '支払済み'], ['unpaid', '未払い']], t.payStatus === 'unpaid' ? 'unpaid' : 'paid', v => { if (v === 'paid' && !fPaid.value) fPaid.value = today(); });
+  const fDue = inp('f-due-exp', 'date', t.dueDate || ''), fPaid = inp('f-paid-exp', 'date', t.paidDate || '');
+  const fBook = inp('f-book', 'date', t.bookDate || '');
+  const fStage = pickGrid('f-stage', Billing.STAGES, (t.bill && t.bill.stage) || '', { noneLabel: t.bill ? null : '請求書ではない' });
+  const b = t.bill || {};
+  const AMT = { deposit: '予納金', total_cost: '遠征費総額', additional: '追加請求額', refund: '返金額', paid: '支払済み額', billed: '請求額' };
+  const info = [b.event ? '大会: ' + b.event + (b.eventNo ? '（' + b.eventNo + '）' : '') : '', b.from ? '遠征期間: ' + fmtDate(b.from) + (b.to ? '〜' + fmtDate(b.to) : '') : '', b.issue ? '発行日: ' + fmtDate(b.issue) : '',
+    b.amounts ? Object.keys(b.amounts).map(k => (AMT[k] || k) + ' ' + yen(b.amounts[k])).join('・') : '', b.refundDue ? '返金予定 ' + yen(b.refundDue) + (t.refundJpy > 0 ? '（返金済み ' + yen(t.refundJpy) + '）' : '') : '',
+    b.final ? '遠征後の精算書を記録済み' : '', b.part ? '内訳: ' + b.part + '（分けた請求の一部。合計 ' + yen(b.groupTotal || 0) + '）' : ''].filter(Boolean);
+  const bd = b.breakdown || [];
+  const canSplit = !!existing && !b.group && bd.length >= 2 && (t.cur || 'JPY') === 'JPY' && !(t.refundJpy > 0);
+  const el = h('div', { class: 'stack', id: 'f-bill' },
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: '支払状況' }), fPay, h('span', { class: 'field-hint', text: '請求書を読み取っただけでは支払済みにしません。振込明細・カード明細と照合すると支払済みになります' })),
+    h('div', { class: 'grid2' }, field('支払期限', fDue), field('実際の支払日', fPaid)),
+    h('div', { class: 'field' }, h('span', { class: 'field-label', text: '請求の段階' }), fStage),
+    info.length ? h('p', { class: 'note', id: 'f-bill-info', text: info.join(' / ') }) : null,
+    bd.length ? h('div', { class: 'field', id: 'f-bill-breakdown' }, h('span', { class: 'field-label', text: '請求書の内訳（読み取り結果）' }),
+      h('ul', { class: 'note' }, bd.map(x => h('li', { text: x.item + ' ' + yen(x.amount) }))),
+      canSplit ? btn('内訳ごとに支出を分ける', { cls: 'sm', id: 'f-bill-split', onclick: () => splitBill(t.id) }) : null) : null);
+  const book = field('経費計上日（確定申告）', fBook, '空欄なら利用日。支払った年に固定しません。税理士と相談して変えられます');
+  return { el, book, prominent: isBillTx, apply: o => {
+    const wasUnpaid = !!(existing && existing.payStatus === 'unpaid');
+    if (fPay.value === 'unpaid') { o.payStatus = 'unpaid'; if (fPaid.value) o.paidDate = fPaid.value; else delete o.paidDate; }
+    else if (wasUnpaid || o.payStatus) { o.payStatus = 'paid'; o.paidDate = fPaid.value || (wasUnpaid ? today() : o.paidDate || null); if (wasUnpaid) o.paidVia = 'manual'; }
+    else if (fPaid.value) o.paidDate = fPaid.value;
+    if (fDue.value) o.dueDate = fDue.value; else delete o.dueDate;
+    if (fBook.value) o.bookDate = fBook.value; else delete o.bookDate;
+    if (fStage.value) o.bill = Object.assign({}, o.bill || {}, { stage: fStage.value });
+  } };
+}
+/* 請求書の内訳ごとに支出を分ける（本人が選んだときだけ）。支払いは1回のままなので、まとめて支払済みにする */
+async function splitBill(id) {
+  const t = Store.st.tx.get(id); if (!t || t.del) return;
+  const parts = Billing.split(t, i => uid('t'));
+  if (!parts) { toast('この支出は内訳で分けられません（円の支出で、内訳の合計が金額以下のときだけ）', 'warn'); return; }
+  if (!(await confirmDlg('内訳ごとに ' + parts.length + '件の支出に分けますか？', { detail: parts.map(p => p.desc + ' ' + yen(p.amount)).join('\n') + '\n合計は変わりません（' + yen(t.amount) + '）。支払いは1回として扱い、まとめて支払済みになります。カテゴリーは分けた後に選んでください。', ok: '分ける' }))) return;
+  parts.forEach(p => Store.put('tx', p));
+  Sheet.closeAll(); toast(parts.length + '件に分けました', 'ok');
+}
+
 /* 本人の修正を次回以降に活かす: 領収書から読み取った支払先を本人が直した場合、その対応を覚える（端末の設定に保存・バックアップ対象） */
 function learnFromCorrection(receiptIds, tx) {
   try {
@@ -681,6 +739,7 @@ function openAddMenu() {
     h('button', { type: 'button', class: 'add-item primary', id: 'add-camera', onclick: () => { s.close(); Receipts.capture(true); } }, icon('camera', 28), h('span', {}, h('b', { text: '領収書を撮影' }), h('small', { text: '画像を保存。AIで自動入力、または手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-file', onclick: () => { s.close(); Receipts.capture(false); } }, icon('image', 28), h('span', {}, h('b', { text: '写真・PDFから追加' }), h('small', { text: '複数選択できます' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-paste', onclick: () => { s.close(); Receipts.paste(); } }, icon('copy', 28), h('span', {}, h('b', { text: 'コピーした画像を貼り付け' }), h('small', { text: 'スクリーンショット・Web の領収書など（Mac は ' + Clip.keyHint() + ' でも可）' }))),
+    h('button', { type: 'button', class: 'add-item', id: 'add-shots', onclick: () => { s.close(); Shots.open(); } }, icon('image', 28), h('span', {}, h('b', { text: 'スクショ・領収書をまとめて取り込む' }), h('small', { text: '領収書・Alipay/WeChat Pay の決済履歴・カード明細を混ぜたまま。AI が見分けて照合' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-card', onclick: () => { s.close(); openCardImport(); } }, icon('card', 28), h('span', {}, h('b', { text: 'カード明細を取り込む' }), h('small', { text: 'PDF・スクリーンショット・CSV・コピーした明細・ChatGPT の回答（領収書とは別）' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-exp', onclick: () => { s.close(); openTxForm('exp'); } }, icon('exp', 28), h('span', {}, h('b', { text: '支出を手入力' }))),
     h('button', { type: 'button', class: 'add-item', id: 'add-inc', onclick: () => { s.close(); openTxForm('inc'); } }, icon('inc', 28), h('span', {}, h('b', { text: '収入を登録' })))) });

@@ -6,6 +6,12 @@ const Calc = require('../js/calc.js');
 const Ocr = require('../js/ocr.js');
 let n = 0; const t = (name, f) => { f(); n++; console.log('ok  ' + name); };
 
+t('Store.flush は保存中の書き込みを待つ（同じ名前の関数を2つ定義して上書きしない。CHANGELOG 69）', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'js', 'store.js'), 'utf8');
+  const defs = src.match(/\bfunction flush\s*\(/g) || [];
+  assert.strictEqual(defs.length, 1, 'js/store.js の function flush が ' + defs.length + ' 個（後の定義が前の定義を上書きする）');
+  assert.ok(/function flush\(\)\s*\{\s*return Promise\.all\(\[\.\.\.writes\.values\(\)\]/.test(src), 'flush が保存中の書き込みを待っていない');
+});
 t('num / normDate', () => {
   assert.strictEqual(core.num('¥1,234'), 1234); assert.strictEqual(core.num('１２３'), 123); assert.strictEqual(core.num('(500)'), -500);
   assert.strictEqual(core.normDate('2026/3/5'), '2026-03-05'); assert.strictEqual(core.normDate('2026年11月30日'), '2026-11-30');
@@ -122,7 +128,7 @@ t('月次サマリー: 精算金は収入に入らない・給与/現物/別管�
   assert.strictEqual(s.sport, 15300 + 30000); assert.strictEqual(s.balance, 50000 - 17300);
   const y = Calc.summary(txs, P, cats, '2026'); assert.strictEqual(y.expense, 17300 + 9000);
 });
-t('未精算・未入金', () => { const o = Calc.outstanding(txs); assert.deepStrictEqual(o, { unsettled: 20000, unsettledN: 1, unsettledMiss: 0, unpaid: 50000, unpaidN: 1, unpaidMiss: 0, overpay: 0, overpayN: 0 }); });
+t('未精算・未入金', () => { const o = Calc.outstanding(txs); assert.deepStrictEqual(o, { unsettled: 20000, unsettledN: 1, unsettledMiss: 0, unpaid: 50000, unpaidN: 1, unpaidMiss: 0, overpay: 0, overpayN: 0, billUnpaid: 0, billUnpaidN: 0 }); });
 t('月別', () => { const m = Calc.monthly(txs, P, 2026); assert.strictEqual(m[10].income, 50000); assert.strictEqual(m[9].expense, 9000); assert.strictEqual(m.length, 12); });
 t('確定申告集計: 区分どおり・算入割合', () => {
   const r = Calc.taxReport(txs, P, 2026);
@@ -175,6 +181,40 @@ t('AI読み取り: ChatGPTの回答（コードブロック・前後の説明文
   const tr = AiPrompt.normalizeItem({ label: 'R1', time: '9:05', tax_rate: 10, total: 100 }, {});
   assert.deepStrictEqual([tr.fields.time, tr.fields.taxRate], ['09:05', 10], '利用時刻・税率');
   assert.strictEqual(AiPrompt.normalizeItem({ label: 'R1', time: '25:99', tax_rate: 80 }, {}).fields.time, undefined);
+});
+t('AI読み取り: 請求書・遠征費精算書・振込明細・返金の書類（2026-12-21、K-39）: 発行日・支払期限を利用日にしない・請求書は支払済みにしない・予納金を差し引き直さない・失敗の判定', () => {
+  const ctx = { labels: ['R1', 'R2', 'R3', 'R4', 'R5'], categories: ['遠征費'], today: '2026-12-21' };
+  const r = AiPrompt.parseResult({ batch: null, receipts: [
+    { label: 'R1', is_receipt: true, doc_type: 'invoice', billing_stage: 'final', payment_status: 'unpaid', date: null, total: 163780, currency: 'JPY', payee: 'テスト協会', payment_method: 'card', category: '遠征費',
+      issue_date: '2026-12-01', due_date: '2027-01-10', period_start: '2026-11-10', period_end: '2026-11-18', event_name: 'テスト大会', event_no: '12',
+      amounts: [{ kind: 'total_cost', amount: 313780 }, { kind: 'deposit', amount: '150,000' }, { kind: 'additional', amount: 163780 }, { kind: 'bogus', amount: 1 }, { kind: 'refund', amount: -5 }],
+      breakdown: [{ item: '航空券', amount: 210000 }, { item: '', amount: 1 }] },
+    { label: 'R2', is_receipt: true, doc_type: 'invoice', payment_status: 'paid', date: '2026-12-05', total: 100, currency: 'JPY', payment_method: 'cash', issue_date: '', due_date: '', amounts: [], breakdown: [] },
+    { label: 'R3', is_receipt: true, doc_type: 'receipt', payment_status: 'paid', date: '2026-12-05', total: 100, currency: 'JPY', payment_method: 'cash', issue_date: '', amounts: [], breakdown: [] },
+    { label: 'R4', is_receipt: true, date: null, total: null, payee: null },
+    { label: 'R5', is_receipt: true, doc_type: 'other', date: '2026-12-05', total: 100 },
+  ] }, ctx);
+  const [a, b, c, d, e] = r.items;
+  assert.strictEqual(a.fields.date, undefined, '発行日を利用日にしない');
+  assert.strictEqual(a.fields.issueDate, '2026-12-01'); assert.strictEqual(a.fields.dueDate, '2027-01-10', '支払期限は未来でもよい');
+  assert.strictEqual(a.fields.periodFrom, '2026-11-10'); assert.strictEqual(a.fields.periodTo, '2026-11-18');
+  assert.strictEqual(a.fields.paid, 'unpaid'); assert.strictEqual(a.fields.method, undefined, '未払いの請求書から支払い方法を決めない');
+  assert.strictEqual(a.fields.amount, 163780, '請求額（予納金差引後）をそのまま使う');
+  assert.deepStrictEqual(a.fields.amounts, { total_cost: 313780, deposit: 150000, additional: 163780 }, '不正な種類・負の金額は捨てる');
+  assert.deepStrictEqual(a.fields.breakdown, [{ item: '航空券', amount: 210000 }]);
+  assert.strictEqual(a.fields.event, 'テスト大会'); assert.strictEqual(a.fields.eventNo, '12'); assert.strictEqual(a.fields.stage, 'final');
+  assert.strictEqual(b.fields.paid, 'paid'); assert.strictEqual(b.fields.method, 'cash', '支払済みの記載がある請求書は支払い方法を使う');
+  assert.strictEqual(b.fields.issueDate, undefined, '空文字は「記載なし」');
+  assert.strictEqual(c.fields.docType, undefined, '領収書は従来と同じ形（docType なし）'); assert.strictEqual(c.fields.paid, undefined);
+  assert.ok(AiPrompt.isFailed(d.isReceipt, d.fields), '何も読めない結果は失敗'); assert.ok(AiPrompt.isFailed(e.isReceipt, e.fields), 'other は失敗');
+  assert.ok(!AiPrompt.isFailed(a.isReceipt, a.fields) && !AiPrompt.isFailed(c.isReceipt, c.fields));
+  assert.ok(AiPrompt.isFailed(true, { issueDate: undefined }) && !AiPrompt.isFailed(true, { issueDate: '2026-12-01' }));
+  // 構造化出力の形: 新しい項目は必須で、union 型（null）を増やさない
+  const P = AiPrompt.RECEIPT_ITEM_SCHEMA.properties;
+  for (const k of ['doc_type', 'billing_stage', 'payment_status', 'issue_date', 'due_date', 'period_start', 'period_end', 'event_name', 'event_no', 'amounts', 'breakdown']) { assert.ok(AiPrompt.RECEIPT_ITEM_SCHEMA.required.includes(k), k); assert.ok(!P[k].anyOf, k + ' に null を許すと union 型が増える'); }
+  const p = AiPrompt.chatgptPrompt({ batchId: 'K261221-ABCD', labels: ['R1'], categories: ['遠征費'] });
+  for (const s of ['請求書', '遠征費精算書', '予納金', '振込', '返金', '支払済みと判断しない', '発行日・請求日・支払期限を date に入れない', '予納金をもう一度差し引かない']) assert.ok(p.includes(s), s);
+  assert.ok(AiPrompt.apiPrompt({ count: 1 }).includes('支払済みと判断しない'), 'API の指示文にも同じルール');
 });
 t('AI読み取り: 安全ルール（未来日・不正な日付は捨てる／一覧外カテゴリーは使わない／支払方法は推測させない）', () => {
   const ctx = { labels: ['R1', 'R2', 'R3'], categories: ['食費'], today: '2026-12-02' };
@@ -605,6 +645,16 @@ t('同期: 送信内容・画像の保管場所の引き継ぎ・競合コピー
   assert.strictEqual(L.carry({ id: 'r1', _sync: { r: 9, u: 'U', f: 8 } }, { id: 'r1', _sync: { r: 7, u: 'U' } })._sync.r, 7);
   assert.strictEqual(L.backoff(0), 0); assert.ok(L.backoff(2) > L.backoff(1)); assert.strictEqual(L.backoff(30), 30 * 60 * 1000);
 });
+t('同期: 秘密のキー（secret / service_role）は端末に入れさせない', () => {
+  const { SyncLogic: L } = require('../js/cloud.js');
+  const jwt = role => 'eyJhbGciOiJIUzI1NiJ9.' + Buffer.from(JSON.stringify({ iss: 'supabase', role })).toString('base64url') + '.sig';
+  assert.strictEqual(L.secretKey('sb_secret_abc123'), true);
+  assert.strictEqual(L.secretKey(jwt('service_role')), true);
+  assert.strictEqual(L.secretKey(jwt('anon')), false);
+  assert.strictEqual(L.secretKey('sb_publishable_abc123'), false);
+  assert.strictEqual(L.secretKey('test-anon-key'), false);
+  assert.strictEqual(L.secretKey('a.b.c'), false);
+});
 /* ---------- v2.8.0 カード明細の照合強化 ---------- */
 t('カード: 下4桁だけを保存（番号全体・記号は捨てる）・カードの一覧と表示名', () => {
   assert.strictEqual(Fin.last4('**** **** **** 1234'), '1234');
@@ -894,6 +944,19 @@ t('明細テキストの読み取り（v2.11.0）: コピーした明細・PDF �
   assert.ok(/明細のテキスト/.test(pr) && pr.includes('2026/12/01 カフェ 1,320') && !/画像 1 枚/.test(pr));
   assert.ok(/PDF 1 件/.test(AiPrompt.statementPrompt({ batchId: 'S1', pdf: 1 })));
   assert.ok(/画像 2 枚/.test(AiPrompt.statementPrompt({ batchId: 'S1', pages: 2 })));
+  // Claude API で明細を読むとき（2026-12-16）：ページの重なりだけを除く・テキストは行の区切りで分ける
+  { const L = (d, p, a, r) => ({ date: d, payee: p, amount_jpy: a, refund: !!r });
+    const m = AiPrompt.mergeStatementPages([[L('2026-11-01', 'A', 100), L('2026-11-02', 'B', 200)], [L('2026-11-02', ' b ', 200), L('2026-11-03', 'C', 300)], [L('2026-11-04', 'D', 400)]]);
+    assert.deepStrictEqual(m.lines.map(x => x.payee), ['A', 'B', 'C', 'D']); assert.strictEqual(m.overlap, 1);
+    const m2 = AiPrompt.mergeStatementPages([[L('2026-11-02', 'B', 200)], [L('2026-11-02', 'B', 200, true)]]); // 返金は別の行
+    assert.strictEqual(m2.lines.length, 2);
+    const m3 = AiPrompt.mergeStatementPages([[L('2026-11-01', 'A', 100), L('2026-11-01', 'A', 100)], [L('2026-11-01', 'A', 100), L('2026-11-01', 'A', 100)]]);
+    assert.strictEqual(m3.lines.length, 2, '同じ行が続く場合も、重なりは最長の一致の分だけ');
+    const t = AiPrompt.splitStatementText(Array.from({ length: 2000 }, (_, i) => '2026/11/' + (i % 28 + 1) + ' SHOP ' + i + ' 1,000').join('\n'));
+    assert.ok(t.length >= 2 && t.every(x => x.length <= 30000)); assert.strictEqual(t.join('\n').split('\n').length, 2000);
+    assert.deepStrictEqual(AiPrompt.splitStatementText(''), []);
+    const ap = AiPrompt.statementApiPrompt({ card: '楽天"カード', text: '11/05 SHOP 1,000' });
+    assert.ok(/楽天 カード/.test(ap) && /SHOP 1,000/.test(ap) && !/```json/.test(ap)); }
 });
 t('照合の全体最適（v2.12.0）: 同じ店・同じ日の複数の利用を、明細全体と支出全体の組み合わせで割り当てる。1つの支出を複数の行に紐付けない', () => {
   // 1行ずつ高い順に取ると 80+50=130、全体では 78+79=157（正解）
@@ -973,5 +1036,311 @@ t('自動更新（v2.14.1）: 旧版の画面（v2.14.0 以前）の判定・HTT
   assert.ok(!/unregister\(|indexedDB\.|localStorage\.clear|caches\.delete/.test(up), '更新の処理がデータ・キャッシュを消している');
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(html.includes('<script src="./js/updater.js"></script>') && !html.includes('serviceWorker.register'), 'index.html の登録が二重');
+});
+t('まとめ取り込み（2026-12-17）: 回答の判別（M…）・種類・複数の決済・不正な値の除外', () => {
+  const SC = require('../js/shotcore.js');
+  const E = (o) => Object.assign({ date: '2026-11-05', date_certain: true, time: null, payee: null, payee_alt: [], amount: null, currency: null, amount_jpy: null, fee_jpy: null, card_last4: null, payment_method: 'unknown', service: null, order_no: null, refund: false, category: null, description: null }, o);
+  const ans = { batch: 'M261217-ABCD', kind: 'shots', images: [
+    { label: 'R1', doc_type: 'payment_history', service: '支付宝 Alipay', card_last4: null, entries: [E({ time: '12:35', payee: '星巴克', payee_alt: ['Starbucks', '星巴克'], amount: '38.00', currency: 'cny', card_last4: '尾号1234' }), E({ time: '18:02', payee: '海底捞', amount: 256.5, currency: 'CNY' }), E({ date: null, amount: 10 }), E({ amount: null })] },
+    { label: 'R9', doc_type: 'other', service: null, card_last4: null, entries: [] },
+    { label: 'R2', doc_type: 'weird', service: null, card_last4: null, entries: [E({ amount: 5 })] }] };
+  const text = 'どうぞ\n```json\n' + JSON.stringify(ans) + '\n```';
+  assert.strictEqual(AiPrompt.classifyAnswer(text).type, 'shots');
+  assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ batch: 'M261217-ABCD', images: [] })).type, 'shots', 'kind が無くても M… で判別');
+  assert.strictEqual(AiPrompt.extractJson(text), null, 'まとめ取り込みの回答を領収書として読まない');
+  const p = AiPrompt.parseShots(text, { labels: ['R1', 'R2'], today: '2026-12-17' });
+  assert.ok(p.ok); assert.strictEqual(p.images.length, 2, '依頼に無い番号（R9）は除く');
+  const im = p.images[0];
+  assert.strictEqual(im.docType, 'payment_history'); assert.strictEqual(im.service, 'alipay');
+  assert.strictEqual(im.entries.length, 2, '1枚の複数の決済を取り出し、日付・金額の無い行は除く');
+  assert.deepStrictEqual([im.entries[0].amount, im.entries[0].cur, im.entries[0].card4, im.entries[0].time], [38, 'CNY', '1234', '12:35']);
+  assert.deepStrictEqual(im.entries[0].alts, ['Starbucks'], '同じ表記の別名は除く');
+  assert.strictEqual(p.images[1].docType, 'other', '知らない種類は other');
+  const sp = AiPrompt.shotsPrompt({ batchId: 'M261217-ABCD', labels: ['R1'], categories: ['食費'] });
+  assert.ok(/M261217-ABCD/.test(sp) && /payment_history/.test(sp) && /payee_alt/.test(sp) && /食費/.test(sp));
+  assert.ok(/撮影日や今日の日付で補わない/.test(AiPrompt.shotRules({})) && /推測しない/.test(AiPrompt.shotRules({})));
+  assert.deepStrictEqual(SC.DOC_LABEL.payment_history, '決済履歴');
+});
+t('まとめ取り込み: 同じ決済をまとめる（複数のスクショ・決済履歴と紙の領収書）・同じ画像の同じ内容は別の決済・カード明細の重なりを除く', () => {
+  const SC = require('../js/shotcore.js');
+  const e = o => Object.assign({ date: '2026-11-05', dateConfident: true, time: null, payee: null, alts: [], amount: 0, cur: 'CNY', jpy: null, fee: null, card4: null, method: null, service: null, orderNo: null, refund: false, cat: null, desc: null }, o);
+  const img = (docType, entries, card4) => ({ docType, service: null, card4: card4 || null, entries });
+  const shots = [
+    { rcId: 'a', image: img('payment_history', [e({ time: '12:35', payee: '星巴克', alts: ['Starbucks'], amount: 38, service: 'alipay', method: 'emoney', card4: '1234' }), e({ time: '18:02', payee: '海底捞', amount: 256.5 }), e({ time: '19:10', payee: '全家', amount: 12 }), e({ time: '19:40', payee: '全家', amount: 12 })]) },
+    { rcId: 'b', image: img('payment_history', [e({ time: '18:02', payee: '海底捞火锅', amount: 256.5 }), e({ time: '19:10', payee: '全家', amount: 12 })]) }, // a と重なったスクショ
+    { rcId: 'c', image: img('paper_receipt', [e({ time: '12:31', payee: 'STARBUCKS COFFEE 上海', amount: 38, cat: '食費' })]) },
+    { rcId: 'd', image: img('paper_receipt', [e({ payee: 'TAXI 上海', amount: 50 })]) },
+    { rcId: 'f', image: img('payment_history', [e({ payee: '滴滴出行', amount: 50 })]) }, // d と金額・日付だけ一致（別名なし・時刻なし）
+    { rcId: 's1', image: img('card_statement', [e({ payee: 'ALIPAY*STARBUCKS', amount: 38, jpy: 812 }), e({ date: '2026-11-06', payee: 'HOTEL', amount: 500, jpy: 10650 }), e({ date: '2026-11-06', payee: 'HOTEL', amount: 500, jpy: 10650 })], '1234') },
+    { rcId: 's2', image: img('card_statement', [e({ date: '2026-11-06', payee: 'HOTEL', amount: 500, jpy: 10650 }), e({ date: '2026-11-07', payee: 'MUSEUM', amount: 60, jpy: 1290 })], '1234') },
+    { rcId: 'x', image: img('other', []) },
+  ];
+  const b = SC.build(shots, { txs: [], cardBy4: l => (l === '1234' ? { id: 'card1' } : null), tripFor: () => 'trip1' });
+  const by = p => b.cands.filter(c => (c.payee || '').includes(p));
+  const sb = by('STARBUCKS');
+  assert.strictEqual(sb.length, 1, '決済履歴と紙の領収書（中国語と英語の店名）を1件に');
+  assert.deepStrictEqual(sb[0].rcIds.sort(), ['a', 'c']); assert.ok(sb[0].alts.includes('星巴克'));
+  assert.strictEqual(sb[0].method, 'card'); assert.strictEqual(sb[0].cardId, 'card1'); assert.strictEqual(sb[0].tripId, 'trip1'); assert.strictEqual(sb[0].cat, '食費');
+  assert.strictEqual(sb[0].conf, 'high');
+  assert.strictEqual(by('海底捞').length, 1, '重なったスクショの同じ決済は1件');
+  assert.strictEqual(b.cands.filter(c => c.payee === '全家').length, 2, '同じ画像の同じ店・同じ金額の2回の決済は別々');
+  const fm = b.cands.filter(c => c.payee === '全家').find(c => c.rcIds.length === 2); assert.ok(fm, '別の画像の同じ時刻の決済はまとめる');
+  const taxi = by('TAXI')[0], didi = by('滴滴')[0];
+  assert.ok(taxi && didi && taxi !== didi, '決め手が無いものはまとめない');
+  assert.strictEqual(taxi.conf, 'low'); assert.ok(taxi.reasons.some(r => /同じ決済の可能性/.test(r)), '要確認にする');
+  // カード明細: 重なって写った行は除き、同じ画像の中の同じ行（2泊分など）は残す
+  const g = b.stmt.groups; assert.strictEqual(g.length, 1); assert.strictEqual(g[0].card4, '1234');
+  assert.strictEqual(g[0].lines.length, 4, JSON.stringify(g[0].lines)); assert.strictEqual(g[0].lines.filter(l => l.payee === 'HOTEL').length, 2); assert.strictEqual(b.stmt.dup, 1);
+  const P = Fin.parseAiStatement({ card_last4: g[0].card4, lines: g[0].lines }); assert.ok(P.ok && P.lines.length === 4 && P.lines[0].foreign === 38 && P.lines[0].cur === 'CNY');
+  assert.strictEqual(b.counts.byType.other, 1);
+  // 候補 → 支出
+  const tx = SC.txOf(sb[0], { burden: 'adv_company', method: '楽天カード', importId: 'M1' });
+  assert.deepStrictEqual([tx.amount, tx.cur, tx.card, tx.burden, tx.src, tx.time], [38, 'CNY', 'card1', 'adv_company', 'shots', '12:35']);
+  assert.ok(tx.receiptIds.length === 2 && tx.payeeAlt.includes('星巴克'));
+});
+t('まとめ取り込み: 登録済みの支出と同じ決済を見つける（二重登録の防止）・別表記の店名でカード明細と照合できる', () => {
+  const SC = require('../js/shotcore.js');
+  const c = { date: '2026-11-05', dateConfident: true, time: '12:35', payee: '星巴克', alts: ['Starbucks'], amount: 38, cur: 'CNY' };
+  const tx = (o) => Object.assign({ kind: 'exp', date: '2026-11-05', cur: 'CNY', amount: 38, rate: 21, jpy: 798, payee: 'Starbucks Coffee' }, o);
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't1' })])[0].id, 't1');
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't2', amount: 39 })]).length, 0, '金額が違う');
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't3', payee: 'KFC' })]).length, 0, '店名も時刻も違う');
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't4', payee: 'KFC', time: '12:40' })])[0].id, 't4', '時刻が一致');
+  assert.strictEqual(SC.findExisting(c, [tx({ id: 't5', del: '2026-11-06' })]).length, 0, 'ごみ箱は対象外');
+  const b = SC.build([{ rcId: 'r', image: { docType: 'paper_receipt', entries: [Object.assign({ fee: null, jpy: null, refund: false }, c)] } }], { txs: [tx({ id: 't1' }), tx({ id: 't9', payee: 'STARBUCKS 2' })] });
+  assert.ok(b.cands[0].existingAmb && b.cands[0].conf === 'low', '登録済みの候補が複数なら要確認');
+  // 別表記・決済サービスの接頭辞
+  assert.strictEqual(Fin.payeeSim('ALIPAY*STARBUCKS SHANGHAI', 'Starbucks'), 1);
+  assert.ok(Fin.payeeSim('WECHAT PAY*HAIDILAO', '海底捞') < 0.5);
+  assert.strictEqual(Fin.payeeSimT('WECHAT PAY*HAIDILAO', { payee: '海底捞', payeeAlt: ['Haidilao Hot Pot'] }), 1);
+  const line = { idx: 0, date: '2026-11-05', payee: 'ALIPAY*HAIDILAO', amount: 5480, foreign: 256.5, cur: 'CNY', fp: 'x' };
+  const t1 = { id: 'h1', kind: 'exp', date: '2026-11-05', payee: '海底捞', payeeAlt: ['Haidilao'], cur: 'CNY', amount: 256.5, rate: 0, jpy: 0, method: 'クレジットカード' };
+  const r = Fin.matchStatement([line], [t1], {}, { rateHints: { CNY: 21 } });
+  assert.strictEqual(r[0].status, 'matched', JSON.stringify(r[0]));
+  const ap = Fin.buildApply(r, new Map([[0, 'h1']]), id => (id === 'h1' ? t1 : null), { at: 'now', impId: 'm1', newId: () => 'n' });
+  assert.strictEqual(ap.updates[0].after.billed, 5480); assert.strictEqual(ap.updates[0].after.rate, 21.3645, 'カード明細の円の請求額から実質の為替レートを逆算');
+});
+t('まとめ取り込み: 手数料・割引・返金（元の支出に反映）・読み取り結果の修正（元の値を残す）・候補のキーが並び順で変わらない', () => {
+  const SC = require('../js/shotcore.js');
+  const E = (o) => Object.assign({ date: '2026-11-05', date_certain: true, time: null, payee: null, payee_alt: [], amount: null, currency: null, amount_jpy: null, fee_jpy: null, fee: null, discount: null, card_last4: null, payment_method: 'unknown', service: null, order_no: null, refund: false, category: null, description: null }, o);
+  const p = AiPrompt.parseShots({ images: [{ label: 'R1', doc_type: 'e_receipt', entries: [E({ payee: '滴滴出行', amount: 45.6, currency: 'CNY', fee: 1.2, discount: -5 }), E({ payee: 'X', amount: 3, currency: 'CNY', fee: 0, discount: 'abc' })] }] }, { labels: ['R1'] });
+  const en = p.images[0].entries;
+  assert.deepStrictEqual([en[0].feeLocal, en[0].disc, en[1].feeLocal, en[1].disc], [1.2, 5, null, null], '手数料・割引（正の数）。不正な値は null');
+  assert.ok(AiPrompt.SHOTS_SCHEMA.properties.images.items.properties.entries.items.required.includes('discount'), 'API の出力形式にも割引');
+  assert.ok(/割引・クーポン・ポイント利用の後の金額/.test(AiPrompt.shotRules({})));
+  const b0 = SC.build([{ rcId: 'r', image: p.images[0] }], { txs: [] });
+  const dd = b0.cands.find(c => c.payee === '滴滴出行');
+  assert.deepStrictEqual([dd.amount, dd.fee, dd.disc], [45.6, 1.2, 5]);
+  assert.ok(/割引 5 CNY/.test(SC.txOf(dd).memo) && /手数料 1.2 CNY を含む/.test(SC.txOf(dd).memo), '割引・手数料をメモに残す');
+  assert.strictEqual(dd.key, 'r#0', '候補のキーは決済の記録（画像と行）から決まる');
+  // 返金: 元の支出の候補・円の返金額（外貨は元の円を割合で按分。カードの確定請求額を優先）
+  const tx = o => Object.assign({ kind: 'exp', date: '2026-11-03', cur: 'CNY', amount: 200, rate: 21, jpy: 4200, payee: '海底捞', payeeAlt: ['Haidilao'] }, o);
+  const rc = { date: '2026-11-05', dateConfident: true, payee: 'Haidilao', alts: [], amount: 50, cur: 'CNY', refund: true };
+  const txs = [tx({ id: 'o1', billed: 4300 }), tx({ id: 'o2', payee: 'KFC', payeeAlt: [] }), tx({ id: 'o3', date: '2026-11-07' }), tx({ id: 'o4', cur: 'JPY', amount: 50, jpy: 50 })];
+  const rt = SC.refundTargets(rc, txs);
+  assert.deepStrictEqual(rt.map(x => x.id), ['o1', 'o3'], '店名・通貨・日付（3日前まで）で候補');
+  assert.strictEqual(SC.refundJpy(rc, txs[0]), 1075, '確定請求額 4300円 × 50/200');
+  assert.strictEqual(SC.refundTargets(Object.assign({}, rc, { amount: 250 }), txs).length, 0, '支払額を超える返金は候補にしない');
+  assert.strictEqual(SC.refundTargets(rc, [tx({ id: 'o5', billed: 4300, refundJpy: 4000 })]).length, 0, '返金済みの残りを超える返金は候補にしない');
+  const br = SC.build([{ rcId: 'q', image: { docType: 'payment_history', entries: [Object.assign({ time: null, jpy: null, fee: null, card4: null, service: null, orderNo: null }, rc)] } }], { txs: [txs[0]] });
+  const c = br.cands[0];
+  assert.ok(c.refund && c.refundTo === 'o1' && c.conf === 'low' && !c.existing, '返金は新しい支出にせず、元の支出を候補にして要確認');
+  assert.ok(c.reasons.includes('返金（元の支出に反映）'));
+  // 読み取り結果の修正
+  const res = { r: JSON.parse(JSON.stringify(p.images[0])) };
+  const touched = SC.applyFix(res, ['r#0'], { date: '2026-11-06', payee: 'DiDi', amount: 46, cur: 'CNY' }, 'T1');
+  const e0 = res.r.entries[0];
+  assert.deepStrictEqual(touched, ['r']);
+  assert.deepStrictEqual([e0.date, e0.payee, e0.amount, e0.dateConfident, e0.edited], ['2026-11-06', 'DiDi', 46, true, 'T1']);
+  assert.deepStrictEqual([e0.orig.date, e0.orig.payee, e0.orig.amount], ['2026-11-05', '滴滴出行', 45.6], '元の読み取り結果を残す');
+  SC.applyFix(res, ['r#0'], { amount: 47 }, 'T2');
+  assert.strictEqual(e0.orig.amount, 45.6, '2回目の修正でも最初の値を残す');
+  assert.ok(SC.build([{ rcId: 'r', image: res.r }], { txs: [] }).cands.find(x => x.payee === 'DiDi').edited);
+});
+t('まとめ取り込み（重点ケース）: 領収書・WeChat Pay・カード明細の同じ決済は1件・手数料は1回だけ・利用日と計上日の違い・返金（全額・一部・複数回）・受け取ったお金・判断できないものは要確認', () => {
+  const SC = require('../js/shotcore.js');
+  const E = (o) => Object.assign({ date: '2026-11-05', date_certain: true, time: null, payee: null, payee_alt: [], amount: null, currency: 'CNY', amount_jpy: null, fee_jpy: null, fee: null, discount: null, post_date: null, incoming: false, card_last4: null, payment_method: 'unknown', service: null, order_no: null, refund: false, category: null, description: null }, o);
+  const P = AiPrompt.parseShots({ images: [
+    { label: 'R1', doc_type: 'paper_receipt', entries: [E({ time: '18:00', payee: 'Haidilao Hot Pot', payee_alt: ['海底捞'], amount: 256.5 })] },
+    { label: 'R2', doc_type: 'payment_history', service: 'wechat', entries: [E({ time: '18:02', payee: '海底捞火锅', amount: 256.5, service: 'wechat', payment_method: 'card', card_last4: '1234' }), E({ time: '20:00', payee: '张三', amount: 128, incoming: true, service: 'wechat' })] },
+    { label: 'R3', doc_type: 'payment_history', service: 'alipay', entries: [E({ time: '12:00', payee: '星巴克', amount: 38, service: 'alipay' }), E({ date_certain: false, time: '13:00', payee: '奶茶', amount: 15, service: 'alipay' }), E({ time: '14:00', payee: '某店', amount: 9, currency: null })] },
+    { label: 'R4', doc_type: 'card_statement', card_last4: '1234', entries: [E({ date: '2026-11-05', post_date: '2026-11-07', payee: 'WECHAT PAY*HAIDILAO', amount: 256.5, amount_jpy: 5480, fee_jpy: 82 })] },
+  ] }, { labels: ['R1', 'R2', 'R3', 'R4'] });
+  assert.ok(P.ok && P.images[1].entries[1].incoming && P.images[3].entries[0].postDate === '2026-11-07');
+  assert.ok(AiPrompt.SHOTS_SCHEMA.properties.images.items.properties.entries.items.required.includes('incoming'));
+  assert.ok(/海外事務手数料が別の列・別の行なら含めない/.test(AiPrompt.shotRules({})), '円の請求額に手数料を二重に入れない指示');
+  const shots = P.images.map((im, i) => ({ rcId: 'i' + i, image: im }));
+  const b = SC.build(shots, { txs: [], cardBy4: l => (l === '1234' ? { id: 'card1' } : null) });
+  const hd = b.cands.filter(c => /海底捞|Haidilao/.test(c.payee + c.alts.join()));
+  assert.strictEqual(hd.length, 1, '領収書と WeChat Pay の決済履歴は1件'); assert.deepStrictEqual(hd[0].rcIds.sort(), ['i0', 'i1']);
+  assert.strictEqual(hd[0].cardId, 'card1');
+  assert.strictEqual(b.incoming.length, 1, '受け取ったお金は経費の候補にしない'); assert.ok(!b.cands.some(c => c.payee === '张三'));
+  const low = b.cands.filter(c => c.conf === 'low').map(c => c.payee).sort();
+  assert.deepStrictEqual(low, ['奶茶', '某店'], '利用日が不確か・通貨が不明なものだけ要確認');
+  // 支出として登録 → カード明細と照合（利用日 11/05・計上日 11/07、手数料の行は別）
+  const tx = Object.assign(SC.txOf(hd[0], {}), { id: 'h1', rate: 21, jpy: Math.round(256.5 * 21) });
+  const st = Fin.parseAiStatement({ card_last4: b.stmt.groups[0].card4, lines: b.stmt.groups[0].lines });
+  assert.ok(st.ok); const L = st.lines[0];
+  assert.deepStrictEqual([L.date, L.post, L.amount, L.fee, L.foreign, L.cur], ['2026-11-05', '2026-11-07', 5562, 82, 256.5, 'CNY']);
+  const r = Fin.matchStatement([L], [tx], { cardOf: () => ({ id: 'card1', last4: '1234' }), card: { id: 'card1', last4: '1234' } }, {});
+  assert.strictEqual(r[0].status, 'matched', JSON.stringify(r[0]));
+  const ap = Fin.buildApply(r, new Map([[0, 'h1']]), id => (id === 'h1' ? tx : null), { at: 'now', impId: 'm1', newId: () => 'n' });
+  const t2 = ap.updates[0].after;
+  assert.deepStrictEqual([t2.billed, t2.fee, t2.amount, t2.cur, Calc.eff(t2)], [5562, 82, 256.5, 'CNY', 5562], '手数料込みの請求額を1回だけ（二重計上しない）、外貨の金額はそのまま');
+  // 利用日を計上日として読んだ場合（3日ずれ）も照合できる
+  const L2 = Object.assign({}, L, { date: '2026-11-08', post: undefined });
+  assert.strictEqual(Fin.matchStatement([L2], [tx], {}, {})[0].status, 'matched', '利用日と計上日の違い（3日）');
+  // 返金: 一部 → 一部（複数回）→ 残りを超える返金は候補にしない。全額の返金（円）
+  const rf = (amt, d) => ({ date: d, dateConfident: true, payee: '海底捞', alts: [], amount: amt, cur: 'CNY', refund: true });
+  let t3 = Object.assign({}, t2);
+  const j1 = SC.refundJpy(rf(56.5, '2026-11-06'), t3); assert.strictEqual(j1, Math.round(5562 * 56.5 / 256.5));
+  t3 = Object.assign({}, t3, { refunds: [{ jpy: j1 }], refundJpy: j1 });
+  assert.strictEqual(SC.refundTargets(rf(100, '2026-11-08'), [t3])[0].id, 'h1', '2回目の一部返金');
+  const j2 = SC.refundJpy(rf(100, '2026-11-08'), t3); t3 = Object.assign({}, t3, { refunds: [{ jpy: j1 }, { jpy: j2 }], refundJpy: j1 + j2 });
+  assert.strictEqual(SC.refundTargets(rf(100, '2026-11-09'), [t3]).length, 1, '3回目（残り 100 CNY 分）');
+  const j3 = SC.refundJpy(rf(100, '2026-11-09'), t3); t3 = Object.assign({}, t3, { refunds: [{ jpy: j1 }, { jpy: j2 }, { jpy: j3 }], refundJpy: j1 + j2 + j3 });
+  assert.ok(Calc.eff(t3) <= 1, '全額を返金済み: ' + Calc.eff(t3));
+  assert.strictEqual(SC.refundTargets(rf(10, '2026-11-10'), [t3]).length, 0, '返金済みの支出にさらに返金しない');
+  const yen = { kind: 'exp', id: 'y1', date: '2026-11-05', cur: 'JPY', amount: 3000, jpy: 3000, rate: 1, payee: 'ユニクロ' };
+  const full = { date: '2026-11-07', dateConfident: true, payee: 'ユニクロ', alts: [], amount: 3000, cur: 'JPY', refund: true };
+  assert.deepStrictEqual([SC.refundTargets(full, [yen])[0].full, SC.refundJpy(full, yen)], [true, 3000], '全額の返金（円）');
+});
+t('まとめ取り込みの精度の採点（scripts/shots-accuracy.js、端末内のみ）: 種類・取りこぼし・余分・項目ごとの正解率', () => {
+  const A = require('../scripts/shots-accuracy.js'), fs = require('fs'), path = require('path');
+  const exp = A.parseCsv(fs.readFileSync(path.join(__dirname, '..', 'docs', 'accuracy', 'expected-template.csv'), 'utf8'));
+  assert.strictEqual(exp.length, 6); assert.strictEqual(exp[1].payee, '星巴克|Starbucks');
+  const E = o => Object.assign({ date: '2026-11-05', date_certain: true, time: null, payee: null, payee_alt: [], amount: null, currency: 'CNY', amount_jpy: null, fee_jpy: null, fee: null, discount: null, post_date: null, incoming: false, card_last4: null, payment_method: 'unknown', service: null, order_no: null, refund: false, category: null, description: null }, o);
+  const ans = { batch: 'M261218-TEST', kind: 'shots', images: [
+    { label: 'R1', doc_type: 'paper_receipt', entries: [E({ time: '12:31', payee: 'STARBUCKS COFFEE', amount: 38 })] },
+    { label: 'R2', doc_type: 'payment_history', entries: [E({ time: '12:35', payee: '星巴克', amount: 38, card_last4: '1234' }), E({ time: '18:20', payee: '海底捞火锅', amount: 256.5 }), E({ time: '19:00', payee: '全家', amount: 12 })] },
+    { label: 'R3', doc_type: 'payment_history', entries: [E({ date: '2026-11-09', time: '20:00', payee: '张三', amount: 128 })] },
+    { label: 'R4', doc_type: 'e_receipt', card_last4: '1234', entries: [] },
+    { label: 'R5', doc_type: 'other', entries: [] }] };
+  const r = A.score('回答\n```json\n' + JSON.stringify(ans) + '\n```', exp);
+  assert.ok(r.ok);
+  assert.deepStrictEqual([r.docType.ok, r.docType.n], [4, 5], '種類の誤り（カード明細 → 電子領収書）');
+  assert.deepStrictEqual([r.entries.expected, r.entries.found, r.entries.missed, r.entries.extra], [5, 4, 1, 1]);
+  assert.deepStrictEqual([r.fields.time.ok, r.fields.time.n], [3, 4], '時刻の誤り');
+  assert.deepStrictEqual([r.fields.payee.ok, r.fields.payee.n], [4, 4], '別名・部分一致の店名は正解');
+  assert.deepStrictEqual([r.fields.incoming.ok, r.fields.incoming.n], [3, 4], '受け取ったお金の見落とし');
+  assert.ok(/取りこぼし/.test(A.report(r)) && /余分/.test(A.report(r)));
+  assert.ok(!A.score('', exp).ok);
+});
+t('予納金・遠征費の精算（2026-12-21、K-40）: 未払いの請求・支払済み・返金・二重計上の防止・経費計上日・旧データ', () => {
+  const B = require('../js/billing.js');
+  const trip = { id: 'tr1', _t: 'trip', name: 'テスト国際大会', start: '2026-11-10', end: '2026-11-18' };
+  const f = { docType: 'invoice', stage: 'deposit', paid: 'unpaid', issueDate: '2026-10-01', dueDate: '2026-10-20', periodFrom: '2026-11-10', periodTo: '2026-11-18', event: 'テスト国際大会', eventNo: 'No.12',
+    amounts: { deposit: 150000 }, breakdown: [{ item: '航空券', amount: 100000 }, { item: '宿泊費', amount: 50000 }] };
+  // 読み取り結果 → bill。利用日は遠征期間の初日（発行日・支払期限は使わない）
+  const bill = B.fromFields(f, 'rc1');
+  assert.deepStrictEqual([bill.stage, bill.issue, bill.from, bill.to, bill.event, bill.rcIds[0], bill.breakdown.length], ['deposit', '2026-10-01', '2026-11-10', '2026-11-18', 'テスト国際大会', 'rc1', 2]);
+  assert.strictEqual(B.defaultDate(f, null), '2026-11-10');
+  assert.strictEqual(B.defaultDate({ issueDate: '2026-10-01' }, trip), '2026-11-10', '期間が無ければ遠征の初日');
+  assert.strictEqual(B.defaultDate({ issueDate: '2026-10-01', dueDate: '2026-10-20' }, null), '', '発行日・支払期限を利用日にしない');
+  assert.strictEqual(B.tripFor(f, [trip, { id: 'tr2', name: '別の大会', start: '2026-12-01', end: '2026-12-05' }]).id, 'tr1');
+  assert.strictEqual(B.tripFor({ periodFrom: '2026-11-12' }, [trip]).id, 'tr1', '期間から');
+  const base = { kind: 'exp', cur: 'JPY', rate: 1, payee: '公益社団法人テスト競技協会', tripId: 'tr1', burden: 'self', tax: 'review' };
+  const dep = Object.assign({}, base, { id: 'd', date: '2026-11-10', amount: 150000, jpy: 150000, payStatus: 'unpaid', dueDate: '2026-10-20', bill });
+  // 実際の支出の集計には未払いを含めない。遠征費の集計には含める
+  const old = { id: 'o', kind: 'exp', date: '2026-11-11', amount: 3000, jpy: 3000, cur: 'JPY', burden: 'self', tripId: 'tr1' }; // 旧データ（payStatus なし＝支払済み）
+  let s1 = Calc.summary([dep, old], new Map(), [], '2026-11');
+  assert.deepStrictEqual([s1.paid, s1.unpaidExp, s1.nUnpaidExp], [3000, 150000, 1]);
+  assert.strictEqual(Calc.monthly([dep, old], new Map(), 2026)[10].paid, 3000);
+  const ts = Calc.tripSummary(trip, [dep, old]);
+  assert.deepStrictEqual([ts.total, ts.unpaid, ts.nUnpaid], [153000, 150000, 1]);
+  let st = B.tripStatus(trip, [dep, old]);
+  assert.deepStrictEqual([st.total, st.paid, st.unpaid, st.deposit, st.nBills, st.due, st.hasFinal, st.ready], [153000, 3000, 150000, 150000, 1, '2026-10-20', false, false]);
+  assert.strictEqual(Calc.outstanding([dep]).billUnpaid, 150000);
+  const tc = Calc.todoCounts([dep, old], '2026-10-15', 2026);
+  assert.deepStrictEqual([tc.billunpaid, tc.billunpaidAmt, tc.billDue, tc.billOverdue], [1, 150000, 1, 0]);
+  assert.strictEqual(Calc.txFlag('billunpaid', dep), true); assert.strictEqual(Calc.txFlag('billunpaid', old), false);
+  assert.strictEqual(B.dueSoon([dep], '2026-10-01', 7).length, 0); assert.strictEqual(B.dueSoon([dep], '2026-10-14', 7).length, 1);
+  // 振込明細 → 未払いの請求を支払済みに（新しい支出は作らない）。金額が違えば候補にしない
+  const pc = B.payCands({ amount: 150000, cur: 'JPY', payee: 'テスト競技協会', date: '2026-10-18' }, [dep, old]);
+  assert.strictEqual(B.best(pc).id, 'd');
+  assert.strictEqual(B.payCands({ amount: 150001.5, payee: 'テスト競技協会' }, [dep]).length, 0);
+  assert.strictEqual(B.payCands({ amount: 150000, payee: 'まったく別の店' }, [dep]).length, 0, '支払先も遠征も違う');
+  const paid = B.markPaid(dep, '2026-10-18', 'transfer', 'rc2');
+  assert.deepStrictEqual([paid.payStatus, paid.paidDate, paid.paidVia, paid.amount, paid.receiptIds.join(), paid.bill.rcIds.join()], ['paid', '2026-10-18', 'transfer', 150000, 'rc2', 'rc1,rc2']);
+  assert.strictEqual(B.payCands({ amount: 150000, payee: 'テスト競技協会' }, [paid]).length, 0, '支払済みは候補にしない');
+  // 遠征後の請求書: 遠征費総額で登録しようとしたら止める（予納金をもう一度払わない）
+  const ff = { docType: 'expense_report', stage: 'final', amounts: { total_cost: 313780, deposit: 150000, additional: 163780 } };
+  assert.strictEqual(B.finalCheck(ff, 313780, [paid], 'tr1').fix, 163780);
+  assert.strictEqual(B.finalCheck(ff, 163780, [paid], 'tr1'), null);
+  assert.strictEqual(B.finalCheck({ amounts: { total_cost: 313780 } }, 313780, [paid], 'tr1').fix, 163780, '書類に予納金が無くても登録済みの予納金から');
+  const fin = Object.assign({}, base, { id: 'f1', date: '2026-11-10', amount: 163780, jpy: 163780, payStatus: 'unpaid', dueDate: '2026-12-25', bill: B.fromFields(ff, 'rc3') });
+  const fin2 = Object.assign({}, base, { id: 'f2', date: '2026-11-10', amount: 12000, jpy: 12000, payStatus: 'unpaid', bill: { stage: 'extra' } }); // 追加請求が複数回
+  st = B.tripStatus(trip, [paid, fin, fin2]);
+  assert.deepStrictEqual([st.total, st.paid, st.unpaid, st.deposit, st.additional, st.docTotal, st.docDiff, st.hasFinal, st.ready], [325780, 150000, 175780, 150000, 175780, 313780, 12000, true, false]);
+  st = B.tripStatus(trip, [paid, B.markPaid(fin, '2026-12-20', 'card')]);
+  assert.deepStrictEqual([st.total, st.unpaid, st.docDiff, st.ready], [313780, 0, 0, true], '予納金＋追加請求＝遠征費総額（二重計上なし）');
+  // 予納金が余った: 精算書で返金予定 → 返金の書類で返金済み
+  const fr = { docType: 'expense_report', stage: 'final', amounts: { total_cost: 130000, deposit: 150000, refund: 20000 } };
+  assert.strictEqual(B.best(B.depositCands({ payee: 'テスト競技協会', tripId: 'tr1', amounts: fr.amounts }, [paid, old])).id, 'd');
+  const due = B.addRefundDue(paid, fr, 'rc4');
+  assert.deepStrictEqual([due.bill.refundDue, due.bill.final.amounts.total_cost, due.amount, B.refundPending(due)], [20000, 130000, 150000, 20000]);
+  st = B.tripStatus(trip, [due]);
+  assert.deepStrictEqual([st.total, st.refundDue, st.refunded, st.docDiff, st.ready], [150000, 20000, 0, 0, false]);
+  assert.strictEqual(B.best(B.refundCands({ amount: 20000, payee: 'テスト競技協会', tripId: 'tr1' }, [due, old])).id, 'd', '返金予定と同じ額の支出');
+  assert.strictEqual(B.refundCands({ amount: 999999, payee: 'テスト競技協会' }, [due]).length, 0, '支払額を超える返金');
+  const rf = B.addRefund(due, 20000, '2026-12-28', 'rc5');
+  assert.deepStrictEqual([Calc.eff(rf), rf.amount, B.refundPending(rf), rf.refunds[0].src], [130000, 150000, 0, 'doc']);
+  st = B.tripStatus(trip, [rf]);
+  assert.deepStrictEqual([st.total, st.refunded, st.refundDue, st.ready, st.docs.join()], [130000, 20000, 0, true, 'rc2,rc4,rc5,rc1']);
+  // 内訳ごとに分ける（合計は変えない）。分けた請求はまとめて1回の支払いとして照合する
+  const parts = B.split(dep, i => 'p' + i);
+  assert.deepStrictEqual(parts.map(p => [p.id, p.amount, p.desc, p.bill.group]), [['d', 100000, '航空券', 'd'], ['p0', 50000, '宿泊費', 'd']]);
+  assert.strictEqual(parts.reduce((n, p) => n + p.amount, 0), 150000);
+  const gc = B.payCands({ amount: 150000, payee: 'テスト競技協会' }, parts);
+  assert.deepStrictEqual([gc.length, gc[0].id, gc[0].ids.join()], [1, 'd', 'd,p0']);
+  assert.strictEqual(B.groupOf(parts[1], parts).length, 2);
+  assert.strictEqual(B.split(Object.assign({}, dep, { cur: 'USD' }), () => 'x'), null, '外貨は分けない');
+  // 経費計上日: 確定申告の年は bookDate（無ければ利用日）。未払いは申告の画面で知らせる
+  const tx1 = Object.assign({}, paid, { tax: 'target', bookDate: '2027-01-15' });
+  assert.strictEqual(Calc.taxReport([tx1], new Map(), 2026).targets.length, 0);
+  assert.strictEqual(Calc.taxReport([tx1], new Map(), 2027).targets.length, 1);
+  assert.strictEqual(Calc.taxReport([Object.assign({}, dep, { tax: 'target' })], new Map(), 2026).unpaid.length, 1);
+  // 旧データ（payStatus・bill なし）は今までどおり
+  assert.strictEqual(B.isBill(old), false); assert.strictEqual(B.isUnpaid(old), false);
+  st = B.tripStatus(trip, [old]); assert.deepStrictEqual([st.nBills, st.nUnpaid, st.total], [0, 0, 3000]);
+  // カード明細で照合したら支払済み（照合を解除すると未払いに戻る）
+  const line = { idx: 0, date: '2026-12-20', payee: 'テスト競技協会', amount: 163780, fp: 'fp1', row: 1 };
+  const plan = Fin.buildApply([{ line, status: 'matched' }], new Map([[0, 'f1']]), id => (id === 'f1' ? fin : null), { at: '2026-12-21T00:00:00Z', impId: 'imp1', newId: i => 'n' + i });
+  const after = plan.updates[0].after;
+  assert.deepStrictEqual([after.payStatus, after.paidDate, after.paidVia], ['paid', '2026-12-20', 'card']);
+  const back = Fin.revert(after, plan.updates[0].before);
+  assert.deepStrictEqual([back.payStatus, back.paidDate], ['unpaid', undefined]);
+});
+t('予納金・遠征費の精算とカード明細（2026-12-21、K-40 追加）: 内訳ごとに分けた請求の合計で照合・支払いの時期で比べる・同じ請求の二重登録', () => {
+  const B = require('../js/billing.js');
+  const base = { kind: 'exp', cur: 'JPY', rate: 1, payee: 'テスト競技協会', tripId: 'tr1', burden: 'self', tax: 'review', date: '2026-11-10', payStatus: 'unpaid', dueDate: '2026-10-20' };
+  const dep = Object.assign({}, base, { id: 'd', amount: 150000, jpy: 150000, bill: { stage: 'deposit', issue: '2026-10-01', breakdown: [{ item: '航空券', amount: 100000 }, { item: '宿泊費', amount: 50000 }] } });
+  const parts = B.split(dep, i => 'p' + i);
+  const line = (o) => Object.assign({ idx: 0, date: '2026-10-18', payee: 'テスト競技協会', amount: 150000, fp: 'f' + Math.random() }, o);
+  // 内訳ごとに分けた請求: 合計（150,000）とカード明細を照合。店名が近く紛らわしい候補が無ければ確実な一致
+  let r = Fin.matchStatement([line()], parts, {}, {})[0];
+  assert.deepStrictEqual([r.status, r.pick], ['matched', 'multi:d,p0'], JSON.stringify(r.multi));
+  assert.strictEqual(r.multi[0].by, 'group');
+  // 反映: 各内訳に照合の印・支払済み。金額は変えない（合計を二重に計上しない）
+  const plan = Fin.buildApply([r], new Map([[0, r.pick]]), id => parts.find(t => t.id === id), { at: 'x', impId: 'i', newId: i => 'n' + i });
+  assert.strictEqual(plan.creates.length, 0);
+  assert.deepStrictEqual(plan.updates.map(u => [u.id, u.after.amount, u.after.payStatus, u.after.paidDate, u.after.cardMatched.share]), [['d', 100000, 'paid', '2026-10-18', 100000], ['p0', 50000, 'paid', '2026-10-18', 50000]]);
+  // 店名が違う（判断が難しい）: 候補には出すが確実にはしない
+  r = Fin.matchStatement([line({ payee: 'ZZZ TRAVEL' })], parts, {}, {})[0];
+  assert.ok(r.status !== 'matched' && (r.multi || []).some(m => m.by === 'group'), '店名が違っても候補には出す');
+  // 金額が違えば候補にしない・支払期限から離れすぎた日付も候補にしない
+  assert.ok(!(Fin.matchStatement([line({ amount: 149000 })], parts, {}, {})[0].multi || []).length);
+  assert.ok(!(Fin.matchStatement([line({ date: '2027-03-01' })], parts, {}, {})[0].multi || []).length);
+  // 分けていない請求（利用日＝遠征の初日）も、支払いの時期（発行日〜支払期限）の明細と照合する
+  r = Fin.matchStatement([line()], [dep], {}, {})[0];
+  assert.deepStrictEqual([r.status, r.pick], ['matched', 'd']);
+  // 請求書を後から登録: カード明細から登録済みの同じ支払いに紐付ける（予納金を二重に計上しない）
+  const cardTx = { id: 'c1', kind: 'exp', src: 'card-import', date: '2026-10-18', payee: 'テスト競技協会', amount: 150000, jpy: 150000, cur: 'JPY', receiptIds: [] };
+  assert.strictEqual(Fin.findCardTwin(Object.assign({}, dep, { id: 'new', receiptIds: ['rc'] }), [cardTx]).id, 'c1');
+  assert.strictEqual(Fin.findCardTwin(Object.assign({}, dep, { id: 'new', bill: undefined, payStatus: undefined }), [cardTx]), null, '請求書でない支出は今までどおり利用日で比べる');
+  // 同じ請求書の二重登録（予納金・追加請求・最終精算書）
+  assert.strictEqual(B.sameBill({ amount: 150000, stage: 'deposit', tripId: 'tr1' }, [dep]).id, 'd');
+  assert.strictEqual(B.sameBill({ amount: 163780, stage: 'final', tripId: 'tr1' }, [dep]), null);
+  assert.strictEqual(B.sameBill({ amount: 150000, stage: 'deposit', tripId: 'tr2', payee: '別の団体' }, [dep]), null);
 });
 console.log('\n' + n + ' unit tests passed');

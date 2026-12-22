@@ -339,7 +339,7 @@ const Store = (() => {
   function pendingCount() { return typeof CloudSync !== 'undefined' ? CloudSync.status().pending : 0; }
   function failed() { return []; }
   function retryFailed() { if (typeof CloudSync !== 'undefined') CloudSync.syncNow().catch(() => {}); }
-  function flush() { /* IndexedDB への保存は put() 時点で即実行されるため何もしない（互換用） */ }
+  // flush（保存中の書き込みを待つ）は上で定義。以前ここに何もしない flush があり、上の定義を上書きしていた（CHANGELOG 69）
 
   return {
     st, init, onChange, onWrite, put, putRaw, written, flush, hardDelete, applyRemote, trash, restore, txs, rcs, all, trashed, saveSettings,

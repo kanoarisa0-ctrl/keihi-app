@@ -111,8 +111,14 @@
 | `method` | string | 支払方法 | 設定 `methods` の値。空文字可（推測で入れない）。カード判定は `/カード|クレジット/` または `card` があること（v2.8.0） |
 | `card` | string / 無し | 利用したカード（v2.8.0） | `settings.cards[].id`。カード番号は持たない |
 | `fee` | number / 無し | 海外事務手数料（円、v2.8.0） | カード明細に別の列で書かれていた分。`billed` はこれを含む |
-| `refunds` / `refundJpy` | array / number（無し可） | 返金・取消（v2.8.0） | `refunds:[{date, jpy, at, imp, line}]`、`refundJpy` はその合計。`Calc.eff` から差し引く（元の `amount`・`billed` は変えない） |
+| `refunds` / `refundJpy` | array / number（無し可） | 返金・取消（v2.8.0） | `refunds:[{date, jpy, at, imp, line}]`（2026-12-17〜 まとめ取り込みの返金も同じ形。`imp` はまとめ取り込みの ID `M…`）、`refundJpy` はその合計。`Calc.eff` から差し引く（元の `amount`・`billed` は変えない） |
+| `payStatus` | string / 無し | 支払状況（2026-12-21、K-40） | `'unpaid'`（未払いの請求）/ `'paid'`。**無ければ支払済み**（既存の支出は書き換えない）。請求書・精算書を読み取って登録した支出は `'unpaid'`（読み取りだけでは支払済みにしない）。振込明細・支払証明・カード明細の照合・手動で `'paid'`。`Calc.isUnpaidExp`。実際の支出の集計（`Calc.summary`・`monthly`・`byCategory`）には含めず、遠征の集計（`tripSummary`）には含める |
+| `dueDate` / `paidDate` / `paidVia` | string / 無し | 支払期限・実際の支払日・支払った方法の記録（2026-12-21、K-40） | 収入の入金予定日・入金日と同じ項目名。`paidVia`: `'transfer'`（振込明細）/ `'card'`（カード明細の照合）/ `'manual'`。カード明細の照合を解除すると元に戻る（`Fin.revert` の対象キーに追加） |
+| `bookDate` | string / 無し | 経費計上日（2026-12-21、K-40） | 確定申告の年・仕訳の日付に使う（`Calc.bookDateOf`＝`bookDate` が無ければ利用日）。支払年に固定しない（税理士と相談して取引ごとに変える）。収入にも付けられる |
+| `bill` | object / 無し | 請求書の情報（2026-12-21、K-40。`js/billing.js`） | `{ doc, stage, issue?, event?, eventNo?, from?, to?, amounts?, breakdown?, rcIds?, refundDue?, final?, group?, part?, groupTotal? }`。`stage`: `'deposit'`（予納金）/ `'final'`（最終精算＝予納金を差し引いた追加請求）/ `'extra'`（追加請求）/ `'other'`。`issue`＝発行日、`from`/`to`＝遠征期間、`amounts`＝書類の金額の種類（`{deposit,total_cost,additional,refund,paid,billed}`。参考の記録で、集計には使わない）、`breakdown`＝内訳 `[{item, amount}]`、`rcIds`＝関連書類（請求書・精算書・振込明細）、`refundDue`＝返金予定額（予納金が余った精算書から）、`final`＝予納金の支出に記録した遠征後の精算書 `{issue, amounts, breakdown, rcId}`、`group`/`part`/`groupTotal`＝内訳ごとに分けた請求（同じ `group` は1回の支払いとしてまとめて支払済みにする）。読み取った値をそのまま入れ、推測で埋めない。返金の書類の返金は既存の `refunds` に `src:'doc', rcId` で記録 |
 | `cardRefundPending` | object / 無し | 申請済みの支出への返金（未反映、v2.8.0） | 返金と同じ形。本人が「返金を反映」で `refunds` へ移す |
+| `payeeAlt` | string[] / 無し | 店名の別の言語・表記（2026-12-17、まとめ取り込み） | AI が読み取った別名（例: 星巴克 → Starbucks）。最大6件。カード明細の照合で店名と同じく比べる（`Fin.payeeSimT`）。旧版は無視する |
+| `src` の `'shots'` | — | まとめ取り込みで登録した支出（2026-12-17） | `importId` はまとめ取り込みの ID（`M…`）。`time` に決済の時刻 |
 | `twinOf` | object / 無し | 領収書をカード明細の支出へ紐付けた記録（v2.8.0） | `{at, src}` |
 | `burden` | string | 負担区分 | `'self'`（自己負担・既定）/ `'company'`（会社負担）/ `'adv_company'`（会社への立替）/ `'adv_other'`（その他団体への立替）/ `'other'`。`BURDENS` |
 | `billed` | number / null | カードの確定請求額（円、手数料込み） | 入力されると円換算の正として優先（`Calc.eff` = `max(0, (billed > 0 ? billed : jpy) − refundJpy)`）。円換算の状態は `Fin.jpyStatus`（jpy / confirmed＝カード請求額で確定 / rate＝利用日のレートで確定（v2.10.0〜。現金など） / provisional＝暫定 / missing＝円換算未確定）。**missing（`Calc.isMissing`: 外貨で `billed` も `jpy` も無い）は 0円として集計しない**（v2.10.0） |
@@ -160,9 +166,13 @@
 | `txId` | string / null | 紐付く取引ID | 取引保存時に設定、外すと null |
 | `ocr` | object | 読み取り結果 | `{ text（最大3000字）, fields, via, at }`。`via`: `'tesseract'`/`'pdf-text'`/`'ocrspace'`/AIの `via`。AIの結果もここに同じ形で写す |
 | `ocrErr` | string / null | 端末内OCRの失敗理由（最大200字） | |
-| `ai` | object | AI読み取り結果 | `{ via, model, at, fields, notes, issues[], isReceipt, forFill?, filled?, check? }`（`js/ai.js` `applyItem`）。`ai.at` があれば再送しない。v2.5.0〜: `forFill`＝登録済みの取引に付いた状態で読み取った（空欄の補完が目的）、`filled`＝補完を確認した日時、`check`＝本人の確認後の値との一致 `{amount,date,payee,cur: true/false（比べられない項目は無し）, txCur, at}`（読み取り精度の表示用）。項目の追加のみで、旧版はこれらを無視する |
+| `ai` | object | AI読み取り結果 | `{ via, model, at, fields, notes, issues[], isReceipt, forFill?, filled?, check? }`（`js/ai.js` `applyItem`）。`ai.at` があれば再送しない。v2.5.0〜: `forFill`＝登録済みの取引に付いた状態で読み取った（空欄の補完が目的）、`filled`＝補完を確認した日時、`check`＝本人の確認後の値との一致 `{amount,date,payee,cur: true/false（比べられない項目は無し）, txCur, at}`（読み取り精度の表示用）。項目の追加のみで、旧版はこれらを無視する 2026-12-21〜（K-39）: `batch`・`label`（ChatGPT の回答を取り込んだバッチと番号）、`prev`（修正された回答で置き換えた前の結果 `{at, via, fields, notes, isReceipt}`、1つ前だけ）。`fields` に請求書などの項目（任意）：`docType`（e_receipt/invoice/expense_report/payment_statement/bank_transfer/refund。領収書は無し）・`stage`（deposit/final）・`paid`（paid/unpaid/unknown）・`issueDate`・`dueDate`・`periodFrom`・`periodTo`・`event`・`eventNo`・`amounts`（`{deposit,total_cost,additional,refund,paid,billed}` の一部）・`breakdown`（`[{item, amount}]`）。**読み取り失敗**＝`isReceipt:false` または金額・利用日・支払先・発行日がどれも無い（`AiPrompt.isFailed`）。旧版はこれらを無視する |
+| `aiPrev` | object / 無し | 再読み取りに回した前の AI 結果（2026-12-21〜） | 読み取りに失敗した結果を「未処理」に戻すときに `ai` から移す（`AI.requeue`）。画像・取引は変えない | 任意 |
 | `aiErr` | string / null | AI読み取りの失敗理由（最大200字） | |
 | `keep` | string（日時）/ 無し | 「保管のみ」にした日時（v2.10.0〜）| 経費にしない画像。取引が無いときだけ有効で、表示状態は `'keep'`（保管のみ）。未処理の件数・AI読み取りの対象から外す。外すと項目ごと消える。旧版は無視する（未処理として表示されるだけ） |
+| `shot` | object / 無し | まとめ取り込みで保存した画像（2026-12-17） | `{sess:'M…', at}`。取り込み中は未処理の件数・領収書の AI 読み取りの対象から外す。「終える」で未登録の画像からは消える（通常の未処理に戻る） |
+| `txIds` | string[] / 無し | 1枚の画像に写った複数の決済の支出（2026-12-17） | `txId` は最初の支出。各支出の `receiptIds` にこの画像が入る。旧版は `txId` だけを使う。返金を記録した元の支出も入る |
+| `shotRes` | object / 無し | まとめ取り込みの読み取り結果（2026-12-17） | `{at, via:'claude'|'chatgpt', docType, service, card4, entries:[AiPrompt.parseShots の決済（date, time, payee, alts, amount, cur, jpy, fee, feeLocal, disc, card4, method, service, orderNo, refund, incoming（受け取ったお金）, postDate（カードの計上日）, cat, desc）＋確認画面で直した場合 edited（日時）・orig（直す前の date, time, payee, amount, cur, refund, dateConfident）]}`。「終える」後も残る（画像の表示で確認）。無ければ表示しないだけで、旧版のデータに影響しない |
 | `cloud` | object | 同期先の画像の場所 | `{ path:'<SupabaseユーザーID>/<encodeURIComponent(rcId)>', size, at }`。大きすぎて送れない場合 `{ path:null, skipped:'too_large', size, at }`（§9） |
 | `created` / `updated` / `del` / `_sync` | | 取引と同じ | |
 
@@ -185,7 +195,7 @@
 | `_t` | 何 | ID | 主な項目（確認済み） | 作成場所 |
 |---|---|---|---|---|
 | `settings` | 設定（1件だけ） | 固定 `'settings'` | §6 | `Store.saveSettings` |
-| `trip` | 遠征・大会 | `uid('p')`（取り込み時は末尾に連番） | `name, kind('大会'/'合宿'/'その他'), country, city, cur（任意）, start, end, memo, importId?` | `js/views1.js` `openTripForm`、`js/io.js` |
+| `trip` | 遠征・大会 | `uid('p')`（取り込み時は末尾に連番） | `name, kind('大会'/'合宿'/'その他'), country, city, cur（任意）, start, end, memo, importId?, billDone?`（2026-12-21〜 最終精算を完了にした日。本人が遠征の画面で付け外しする） | `js/views1.js` `openTripForm`、`js/io.js` |
 | `proj` | プロジェクト | `uid('p')`（取り込み時は `j<n>` 付き） | `name, type（設定 projTypes）, scope（設定 scopes、既定 '個人'）, memo, importId?` | `js/views1.js` `openProjForm`、`js/io.js` |
 | `sup` | 応援チケットの支援者 | `uid('s')` | `name, contact（連絡先・個人情報）, date（申込日）, amount, tickets（発行枚数）, expiry, payStatus, paidDate, memo` | `js/views2.js` `openSupForm`、CSV取り込み |
 | `use` | チケット使用 | `uid('u')` | `supId, date, count, memo` | `js/views2.js` `openSupDetail` |
@@ -219,6 +229,7 @@
 | `payeeLearned` | `{正規化した読み取り名: 本人が直した支払先}` | 支払先の学習（最大500件。既定には無い） |
 | `cardFps` | `{明細行の指紋: cardimpのID}` | カード明細の二重取り込み防止（既定には無い） |
 | `cards` | `[{id, name, last4, at, del?}]` | 登録カード（v2.8.0）。**下4桁だけ**（カード番号全体・セキュリティコードは保存しない）。削除は `del` |
+| `shotPrivate` | `{日付|通貨|金額|店名(正規化): 日付}` | まとめ取り込みで私的利用にした決済の印（2026-12-17、最大500件）。次回の取り込みで同じ決済を私的利用として表示 |
 | `cardAlias` | `{明細の店名(正規化): 取引の支払先(正規化)}` | 本人が確定した店名の表記ゆれ（v2.8.0、最大500件） |
 | `settleTemplates` | object[] | 精算書テンプレート `{id,name,recipient,columns:[{key,label}],groupBy,dateFormat,includeForeign,sheetName,notes}`。無ければ組み込み（`Fin` `BUILTIN_TEMPLATES`） |
 | `lastSettleTpl` | string | 最後に使ったテンプレートID |
@@ -239,10 +250,11 @@
 | `kh_upd_stuck` | 公開中の新しい版を準備できない状態の記録 `{build, version, n, first, last, err}`（v2.14.1。準備できたら消える。設定画面に表示するだけ） | updater.js | ✕ |
 | `kh_fx_cache_v1` | 為替キャッシュ `{通貨: {rate, date, fetchedAt}}` | fx.js | ✕ |
 | `kh_ai_cfg` | AI読み取り設定 `{mode('device'/'chatgpt'/'api'), proxyUrl, session:{token,expires}, consentApi, consentChatgpt, autoOnCapture, deviceOcr, lastModel}`。`deviceOcr`（v2.5.0〜、既定 false）＝撮影後に端末内OCRを自動実行するか。`gptChunk`（v2.6.0〜、1〜10、既定3。v2.6.1 で4・6〜9も可）＝ChatGPT に1回に送る枚数、`gptSize`（'std' 長辺1600px・1枚約380KB超なら画質0.75 / 'small' 長辺1280px・約240KB超なら画質0.7）、`gptShareText`（false なら画像だけ共有）、`gptVia`（v2.7.0〜、'share' 共有で送る（既定）/ 'photos' 写真に保存して添付）、`gptChunkPhotos`（写真方式の1回の枚数、既定10）。v2.7.0 で標準の画像は画質0.85固定（自動の画質下げは『小さめ』のみ）。**v2.14.2〜**：`gptViaV`（2＝「共有で送る」を基本にする一度だけの移行が済んだ印。写真の方式だった端末を共有に戻す）、1回の枚数は送り方に関係なく `gptChunk` の1つの値（`gptChunkPhotos` は読み込み時の移行にだけ使う） | ai.js | ✅（**`session` 等の秘密情報は除去**: `/token|secret|password|passwd|apikey|api_key|session|credential/i` に合うキーを削除） |
-| `kh_ai_batches` | ChatGPT半自動のバッチ `[{id, created, items:[{label, rcId}], imported, discarded?, run?, sent?}]`。`run`＝一括読み取りのID（v2.6.0〜）、`sent`＝共有・保存した日時、`via`（v2.7.0〜）＝'share'/'photos'/'files'、`discarded`＝分け直し・破棄した日時。v2.11.0〜 `fill`（登録済みの取引の領収書＝空欄の補完の対象の rcId）、`doneLabels`・`partial`（一部だけ取り込んだバッチの取り込み済みの番号と日時。未処理分だけ回答待ちに残る）、`resolved: true`（回答待ちの領収書が無くなり自動で片付けた）、`by: 'user'`（一覧から破棄）。回答待ちかどうかは元の領収書の実データ（`rc.ai.at`・`txId`・`del`・`keep`）から毎回判定する（`AI.waitingBatches`）。**取り込み前のバッチは件数に関係なく保持**、取り込み済みは直近50件（v2.6.0〜。以前は全体で最新10件） | ai.js | ✅ |
+| `kh_ai_batches` | ChatGPT半自動のバッチ `[{id, created, items:[{label, rcId}], imported, discarded?, run?, sent?}]`。`run`＝一括読み取りのID（v2.6.0〜）、`sent`＝共有・保存した日時、`via`（v2.7.0〜）＝'share'/'photos'/'files'、`discarded`＝分け直し・破棄した日時。v2.11.0〜 `fill`（登録済みの取引の領収書＝空欄の補完の対象の rcId）、`doneLabels`・`partial`（一部だけ取り込んだバッチの取り込み済みの番号と日時。未処理分だけ回答待ちに残る）、`resolved: true`（回答待ちの領収書が無くなり自動で片付けた）、`by: 'user'`（一覧から破棄）。回答待ちかどうかは元の領収書の実データ（`rc.ai.at`・`txId`・`del`・`keep`）から毎回判定する（`AI.waitingBatches`）。**取り込み前のバッチは件数に関係なく保持**、取り込み済みは直近50件（v2.6.0〜。以前は全体で最新10件） | ai.js | ✅ 2026-12-21〜: `imported` はもう取り込みを拒否する印ではない（画像ごとに、保存済み＝拒否・読み取り失敗＝取り込み直し・取り込み済み未保存＝確認して置き換え）。自動で片付けたバッチ（`discarded`＋`resolved`）も保存前の修正なら取り込める。データの形は変えていない |
 | `kh_ai_gpt_run` | 進行中の ChatGPT 一括読み取り（v2.6.0〜）`{id:'run_…', created, rcIds:[選んだ領収書のID（送る順）], fill:[開始時に取引登録済みだった領収書のID（空欄の補完が目的）]}`。各領収書の状態（送信待ち・回答待ち・読み取り完了・登録済み）は保存せず、毎回 領収書の `ai`・`txId` とバッチから数える。終了・完了で削除 | ai.js | ✕ |
 | `kh_ai_gpt_return` | ChatGPT 一括読み取りで送った直後の印（v2.14.2〜）`{batch:'K…', at:ミリ秒}`。アプリに戻ったとき・起動し直したときに一括読み取りの画面を自動で開くためだけに使う。開いたら・その回を取り込んだら・終了したら・6時間たったら削除。領収書・取引のデータには影響しない | ai.js | ✕ |
 | `kh_ai_share_log` | 共有の記録（v2.6.0〜、最新30件）`[{at, n（枚数）, bytes, size('std'/'small'), text（指示文も共有したか）, batch, result('ok'/'cancel'/'error'), reason?('not-listed'＝ChatGPTが共有先に出なかった/'user-cancel'), msg?}]`。画像そのものは含まない | ai.js | ✕ |
+| `kh_shots` | まとめ取り込みの途中経過（2026-12-17）`{id:'M…', created, rcIds, res:{rcId: 読み取り結果（AiPrompt.parseShots の1画像）}, batches:[{id, rcIds, labels, created, imported?}], done:[登録・私的利用にした決済 'rcId#番号'], stmtDone}`。「終える」で削除。画像・取引は消さない | shots.js | ✕ |
 | `kh_ocr_online` | OCR.space の ON/OFF（`'1'`/`'0'`） | ocr.js | ✕ |
 | `kh_ocrspace_key` | OCR.space の APIキー | ocr.js | ✕ |
 | `kh_cloud_cfg` | 同期先 `{url, anonKey}`（Supabase）または `{type:'cf', url}`（Cloudflare、2026-12-14。本人確認は `kh_ai_cfg.session` を共用） | cloud.js | ✕ |
@@ -282,7 +294,7 @@ erDiagram
 - **tx ↔ rc**: 双方向。取引保存時に `receiptIds` の各 rc に `txId` を付け、外した rc は `txId:null`（`js/forms.js` `save`）。1取引に複数の領収書可。rc をごみ箱に移しても取引の `receiptIds` からは外れない（推定：参照が残る）。
 - **プロジェクト → 管理区分**: `tx.scope` が無ければ `proj.scope` を使う。
 - **精算**: 立替（`burden` が `adv_company`/`adv_other`）の支出だけが精算対象。`batch` で申請・精算済みにすると、各取引の `settle` が `{status, batchId, date, amount（按分）}` に上書きされる（`applyBatch`）。
-- **カード**: `billed` 入力で `jpy`・`rate` を確定値に置き換え、`fxSource.prev` に暫定値を残す。明細照合の取り消しは `cardimp.changes[].before` で元の値に戻す（`Fin.revert`、対象キー: `billed, rate, jpy, rateMissing, fxSource, cardMatched, fee, card, refunds, refundJpy`）。v2.8.0〜 照合済み1件ごとの解除は `cardMatched.before` で戻し、その行の指紋を `cardFps` から外す。localStorage `kh_card_session`（取り込み途中の明細行と選択。反映・やめるで消える。v2.12.0〜 `hold`（保留にした行番号の配列）・`saved`（最後に保存した日時）。以前の保存には無く、無ければ空として読む）、`kh_card_ai_req`（ChatGPT への明細読み取り依頼の記録。`js/gptq.js` が管理。v2.11.0〜 `src`（image/text/pdf）・`text`（テキストで依頼）・`discarded`（一覧から破棄）。v2.10.1 以前の依頼は、取り込みの記録（cardimp の file に依頼ID）があれば取り込み済みとみなす。v2.10.2〜 取り込んだ依頼に `imported`（日時）を付け、回答待ちは件数に関係なく残し、取り込み済みだけ直近20件に整理。以前は全体で直近10件）。どちらも消えても取引データには影響しない。v2.13.0〜 `kh_card_session` の選択の値に `multi:支出ID,支出ID`（1件の決済に複数の支出）、明細の行に `edited`（反映前に修正した日時。`fp` は変えない）。取り込みの記録（misc `_t:'cardimp'`）の行に `released`（照合を解除した日時。再取り込みで重複とみなさない）。いずれも旧版の保存データはそのまま読める（無ければ従来どおり）。v2.14.0〜 選択の値に空文字（＝選択解除。自動の候補も出さない）。候補の「弱い候補」「カード以外の支払い」の印はその場で計算し、保存しない。v2.8.1 の為替レートによる照合は保存データの形を変えない（参考レートはその場で計算。`kh_fx_cache_v1`・`settings.rates` を読むだけ）。v2.9.0 の一覧の一括操作（`js/bulk.js`）も既存の項目（`cat`・`burden`・`settle`・`method`・`card`・`tripId`・`projId`・`rate`・`jpy`・`rateMissing`・`fxSource`）を書き換えるだけで、新しい保存項目は無い（「元に戻す」の記録は画面を開いている間のメモリだけ。変更は各取引の `hist` に残る）。
+- **カード**: `billed` 入力で `jpy`・`rate` を確定値に置き換え、`fxSource.prev` に暫定値を残す。明細照合の取り消しは `cardimp.changes[].before` で元の値に戻す（`Fin.revert`、対象キー: `billed, rate, jpy, rateMissing, fxSource, cardMatched, fee, card, refunds, refundJpy`、2026-12-21〜 `payStatus, paidDate, paidVia`）。v2.8.0〜 照合済み1件ごとの解除は `cardMatched.before` で戻し、その行の指紋を `cardFps` から外す。localStorage `kh_card_session`（取り込み途中の明細行と選択。反映・やめるで消える。v2.12.0〜 `hold`（保留にした行番号の配列）・`saved`（最後に保存した日時）。以前の保存には無く、無ければ空として読む）、`kh_card_ai_req`（ChatGPT への明細読み取り依頼の記録。`js/gptq.js` が管理。v2.11.0〜 `src`（image/text/pdf）・`text`（テキストで依頼）・`discarded`（一覧から破棄）。v2.10.1 以前の依頼は、取り込みの記録（cardimp の file に依頼ID）があれば取り込み済みとみなす。v2.10.2〜 取り込んだ依頼に `imported`（日時）を付け、回答待ちは件数に関係なく残し、取り込み済みだけ直近20件に整理。以前は全体で直近10件）。どちらも消えても取引データには影響しない。v2.13.0〜 `kh_card_session` の選択の値に `multi:支出ID,支出ID`（1件の決済に複数の支出）、明細の行に `edited`（反映前に修正した日時。`fp` は変えない）。取り込みの記録（misc `_t:'cardimp'`）の行に `released`（照合を解除した日時。再取り込みで重複とみなさない）。いずれも旧版の保存データはそのまま読める（無ければ従来どおり）。v2.14.0〜 選択の値に空文字（＝選択解除。自動の候補も出さない）。候補の「弱い候補」「カード以外の支払い」の印はその場で計算し、保存しない。v2.8.1 の為替レートによる照合は保存データの形を変えない（参考レートはその場で計算。`kh_fx_cache_v1`・`settings.rates` を読むだけ）。v2.9.0 の一覧の一括操作（`js/bulk.js`）も既存の項目（`cat`・`burden`・`settle`・`method`・`card`・`tripId`・`projId`・`rate`・`jpy`・`rateMissing`・`fxSource`）を書き換えるだけで、新しい保存項目は無い（「元に戻す」の記録は画面を開いている間のメモリだけ。変更は各取引の `hist` に残る）。
 - **conflict**: 同期で採用されなかった側の内容を丸ごと保存。設定画面で採用（`adoptConflict`）か破棄（`discardConflict` = 完全削除）。
 
 ---

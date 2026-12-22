@@ -14,7 +14,9 @@ const IO = (() => {
         '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': miss ? '' : t.jpy, '円換算の状態': Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)], 'カード請求額': isExp ? (t.billed || '') : '', '手数料': isExp ? (t.fee || '') : '', '返金額': isExp ? (t.refundJpy || '') : '', '実際の支払額': isExp ? (miss ? '' : Calc.eff(t)) : '',
         '支払い方法': isExp ? (t.method || '') : '', '使ったカード': isExp && t.card ? Fin.cardLabel(Fin.cards(Store.st.settings).find(c => c.id === t.card)) : '', '負担区分': isExp ? (BURDEN_LABEL[t.burden] || '') : '', '自己負担額': isExp ? (miss ? '' : Calc.selfOf(t)) : '',
         '精算状況': isExp && Calc.isAdv(t) ? SETTLE_LABEL[(t.settle && t.settle.status) || 'unfiled'] : '', '精算日': (t.settle && t.settle.date) || '', '精算金額': isExp ? (Calc.settledAmt(t) || '') : '',
-        '入金状況': isExp ? '' : (t.incType === 'inkind' ? '現物支援' : t.payStatus === 'paid' ? '入金済み' : '未入金'), '入金予定日': t.dueDate || '', '入金日': t.paidDate || '',
+        '入金状況': isExp ? '' : (t.incType === 'inkind' ? '現物支援' : t.payStatus === 'paid' ? '入金済み' : '未入金'), '入金予定日': isExp ? '' : (t.dueDate || ''), '入金日': isExp ? '' : (t.paidDate || ''),
+        // 支出の支払状況（予納金・遠征後の請求書など、K-40）。payStatus が無い支出は支払済み
+        '支払状況': isExp ? (t.payStatus === 'unpaid' ? '未払い' : '支払済み') : '', '支払期限': isExp ? (t.dueDate || '') : '', '支払日': isExp ? (t.paidDate || '') : '', '経費計上日': t.bookDate || '', '請求の段階': isExp && t.bill ? Billing.STAGE_LABEL[t.bill.stage] || '' : '',
         '所得区分': isExp ? '' : (INC_CLS_LABEL[t.incCls] || ''), '大会・遠征': trip ? trip.name : '', 'プロジェクト': proj ? proj.name : '', '管理区分': t.scope ? t.scope : proj ? (proj.scope || '個人') : '個人',
         '確定申告': TAX_LABEL[t.tax || 'review'], '経費算入割合(%)': isExp ? (t.taxRatio == null ? 100 : t.taxRatio) : '', '領収書枚数': (t.receiptIds || []).length, 'メモ': t.memo || '', 'ID': t.id,
       };
@@ -65,8 +67,8 @@ const IO = (() => {
     const all = Store.txs(), r = Calc.taxReport(all, Store.st.misc, year), S = Store.st.settings;
     const exp = r.targets.filter(t => t.kind === 'exp'), inc = r.targets.filter(t => t.kind === 'inc');
     const withTax = list => txRows(list).map((row, i) => Object.assign(row, { '経費算入額': list[i].kind === 'exp' ? Calc.taxAmt(list[i]) : '' }));
-    const yearRc = Store.rcs().map(rc => ({ rc, t: rc.txId && Store.st.tx.get(rc.txId) })).filter(x => x.t && !x.t.del && (x.t.date || '').startsWith(String(year)));
-    const inYear = all.filter(t => (t.date || '').startsWith(String(year)) && Calc.isPersonal(t, Store.st.misc)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    const yearRc = Store.rcs().map(rc => ({ rc, t: rc.txId && Store.st.tx.get(rc.txId) })).filter(x => x.t && !x.t.del && Calc.bookDateOf(x.t).startsWith(String(year)));
+    const inYear = all.filter(t => Calc.bookDateOf(t).startsWith(String(year)) && Calc.isPersonal(t, Store.st.misc)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
     const incCls = [];
     const incCats = Object.entries(r.incByCat).sort((a, b) => b[1] - a[1]);
     incCats.forEach(([k, v]) => incCls.push({ '収入区分': '副業・雑所得など（申告対象）', 'カテゴリー': k, '金額': v, '件数': inc.filter(t => (t.cat || '未分類') === k && t.incCls !== 'salary' && t.incType !== 'inkind').length }));

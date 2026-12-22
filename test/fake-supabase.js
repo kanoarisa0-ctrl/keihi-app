@@ -49,6 +49,7 @@ function createFakeSupabase({ anonKey = 'test-anon-key', tokenTtl = 3600 } = {})
       const q = Object.fromEntries(u.searchParams);
       if (p === '/__test/code') return send(res, 200, { code: S.codes.get(q.email) || null });
       if (p === '/__test/down') { S.down = +q.on || 0; return send(res, 200, { down: S.down }); }
+      if (p === '/__test/quota') { S.quota = +q.on || 0; return send(res, 200, { quota: S.quota }); }
       if (p === '/__test/expire-access') { for (const v of S.access.values()) v.exp = 0; return send(res, 200, { ok: true }); }
       if (p === '/__test/revoke-refresh') { S.refresh.clear(); return send(res, 200, { ok: true }); }
       if (p === '/__test/requests') return send(res, 200, { requests: S.requests });
@@ -120,6 +121,8 @@ function createFakeSupabase({ anonKey = 'test-anon-key', tokenTtl = 3600 } = {})
     if (m && (req.method === 'POST' || req.method === 'PUT')) {
       const path = m[1];
       if (path.split('/')[0] !== uid) return send(res, 403, { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' });
+      // 本物の Storage と同じ形の応答（HTTP 400・本文の statusCode が 413）。容量の上限に達した状態の代役
+      if (S.quota) return send(res, 400, { statusCode: '413', error: 'Payload too large', message: 'The object exceeded the maximum allowed size' });
       if (S.objects.has(path) && req.headers['x-upsert'] !== 'true') return send(res, 409, { message: 'The resource already exists' });
       S.objects.set(path, { buf: body, type: req.headers['content-type'] || 'application/octet-stream' });
       return send(res, 200, { Key: 'receipts/' + path });

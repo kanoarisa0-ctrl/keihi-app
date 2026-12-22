@@ -119,12 +119,23 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
   const { handle } = await import('../worker/src/index.js');
   const { Guard } = await import('../worker/src/guard.js');
   const upstreamCalls = [];
+  let upstreamDelay = 0, upstreamError = null; // 応答の遅れ（読み取り中の二重送信の確認）・Anthropic 側のエラー（残高不足など）の再現
   const upstream = http.createServer((req, res) => {
     let body = ''; req.on('data', c => { body += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
       const b = JSON.parse(body || '{}'); upstreamCalls.push(b);
+      if (upstreamDelay) await new Promise(r => setTimeout(r, upstreamDelay));
+      if (upstreamError) { res.writeHead(upstreamError.status, { 'content-type': 'application/json' }); res.end(JSON.stringify(upstreamError.body)); return; }
       const labels = b.messages[0].content.filter(c => c.type === 'text' && /^R\d+$/.test(c.text)).map(c => c.text);
       const k = upstreamCalls.length;
+      if (b.output_config && b.output_config.format.schema.properties.lines) { // カード利用明細：1ページ目 A・B、2ページ目 B・C（スクロールの重なり）
+        const L = (d, p, a) => ({ date: '2026-11-' + d, post_date: null, payee: p, amount_jpy: a, fee_jpy: null, foreign_amount: null, currency: null, refund: false, card_last4: null });
+        const stmtN = upstreamCalls.filter(x => x.output_config && x.output_config.format.schema.properties.lines).length;
+        const lines = stmtN % 2 ? [L('03', 'STMT SHOP A', 1200), L('04', 'STMT SHOP B', 3400)] : [L('04', 'STMT SHOP B', 3400), L('05', 'STMT SHOP C', 5600)];
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'msg_s' + k, type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: JSON.stringify({ card_last4: null, lines }) }], stop_reason: 'end_turn', usage: { input_tokens: 4200, output_tokens: 900 } }));
+        return;
+      }
       const receipts = labels.map((l, i) => ({ label: l, is_receipt: true, date: '2026-11-' + String(10 + k).padStart(2, '0'), date_certain: true, total: 1000 + k * 100 + i, currency: 'JPY', tax: null, payee: 'API見本店' + k, payment_method: 'emoney', category: '交通費', description: null, receipt_number: null, invoice_reg_no: null, notes: null }));
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ id: 'msg_' + k, type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: JSON.stringify({ batch: null, receipts }) }], stop_reason: 'end_turn', usage: { input_tokens: 3700, output_tokens: 600 } }));
@@ -254,6 +265,85 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     assert.ok(rc && rc.aiErr && /上限/.test(rc.aiErr), 'AIの失敗理由（上限）が記録されていない: ' + (rc && rc.aiErr));
     assert.strictEqual(upstreamCalls.length, before, '上限超過なのに Claude API を呼んだ');
     assert.ok(await page.evaluate(id => Store.imageBlob(Store.st.rc.get(id)).then(b => !!b && b.size > 0), rc.id), '画像が保存されていない');
+    await closeSheets(page);
+    await ctx.close(); proxy.srv.close();
+  });
+  await step('25. Claude API: 撮影直後の自動読み取り中に「AI自動読み取り」を押しても二重に送らない（費用の二重払い防止）', async () => {
+    const proxy = await startProxy();
+    const { ctx, page } = await launch('ai-api-dup');
+    await setupApi(page, proxy.url);
+    await page.click('#ai-device-register'); await page.fill('#ai-setup-code', SETUP); await page.click('#ai-code-login');
+    await page.waitForFunction(() => AI.loggedIn(), null, { timeout: 10000 });
+    upstreamDelay = 2500;
+    const before = upstreamCalls.length;
+    const f = await makePng(ctx, 'Dup test receipt 1,300', 'api_dup.png');
+    await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-camera');
+    const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-camera')]);
+    await ch.setFiles(f);
+    await page.waitForSelector('#rc-choice-api', { timeout: 15000 });
+    assert.ok(/\bon\b/.test(await page.getAttribute('#rc-choice-api', 'class')), '自動読み取り中なのに「AI自動読み取り」が選択済みになっていない');
+    await page.waitForFunction(() => Store.rcs().some(r => AI.isReading(r.id)), null, { timeout: 10000 });
+    await page.click('#rc-choice-api'); await page.click('#rc-ai-read');
+    await page.waitForFunction(() => /AI（Claude）で読み取りました/.test((document.getElementById('ocr-state') || {}).textContent || ''), null, { timeout: 30000 });
+    assert.ok(+(await page.inputValue('#f-amount')) > 0, '読み取り結果が入力されていない');
+    await page.waitForTimeout(500);
+    assert.strictEqual(upstreamCalls.length - before, 1, '同じ領収書を二重に送った');
+    upstreamDelay = 0;
+    await closeSheets(page);
+    await ctx.close(); proxy.srv.close();
+  });
+
+  await step('26. Claude API: Anthropic のクレジット残高不足では1回で止め、残りは未処理のまま（画像は保存済み）', async () => {
+    const proxy = await startProxy();
+    const { ctx, page } = await launch('ai-api-billing');
+    await setupApi(page, proxy.url);
+    await page.click('#ai-device-register'); await page.fill('#ai-setup-code', SETUP); await page.click('#ai-code-login');
+    await page.waitForFunction(() => AI.loggedIn(), null, { timeout: 10000 });
+    await ctx.setOffline(true);
+    const files = [];
+    for (const k of [1, 2, 3]) files.push(await makePng(ctx, 'Billing test receipt ' + k, 'api_bill' + k + '.png'));
+    await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-file');
+    const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-file')]);
+    await ch.setFiles(files);
+    await page.waitForFunction(() => AI.pending().length === 3, null, { timeout: 15000 });
+    await ctx.setOffline(false);
+    upstreamError = { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } } };
+    const before = upstreamCalls.length;
+    await page.evaluate(() => AI.readWithApi(AI.pending().map(r => r.id)));
+    assert.strictEqual(upstreamCalls.length - before, 1, '残高不足なのに続けて送った');
+    const st = await page.evaluate(() => ({ n: AI.pending().length, err: Store.rcs().map(r => r.aiErr || '').join('|') }));
+    assert.strictEqual(st.n, 3, '未処理から外れた');
+    assert.ok(/クレジット残高/.test(st.err), '失敗の理由が分からない: ' + st.err);
+    upstreamError = null;
+    await closeSheets(page);
+    await ctx.close(); proxy.srv.close();
+  });
+  await step('27. Claude API: カード明細のスクリーンショット2枚を1ページずつ自動で読み取り、重なった行を除いて照合の画面へ（ChatGPT とのやり取りなし）', async () => {
+    const proxy = await startProxy();
+    const { ctx, page } = await launch('ai-api-stmt');
+    await setupApi(page, proxy.url);
+    await page.click('#ai-device-register'); await page.fill('#ai-setup-code', SETUP); await page.click('#ai-code-login');
+    await page.waitForFunction(() => AI.loggedIn(), null, { timeout: 10000 });
+    const files = [await makePng(ctx, 'STATEMENT PAGE 1', 'stmt1.png'), await makePng(ctx, 'STATEMENT PAGE 2', 'stmt2.png')];
+    await page.goto(BASE + '#card'); await page.waitForSelector('#ci-photo');
+    const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#ci-photo')]);
+    await fc.setFiles(files);
+    await page.waitForSelector('#ci-tray-send', { timeout: 20000 });
+    assert.ok(/AIで読み取る/.test(await page.textContent('#ci-tray-send')));
+    await page.click('#ci-tray-send');
+    await page.waitForSelector('#ci-api-read', { timeout: 20000 });
+    assert.ok(await page.isVisible('#ci-ai-open') || await page.isVisible('#ci-ai-save') || await page.isVisible('#ci-ai-download'), 'ChatGPT の方法が残っていない');
+    const before = upstreamCalls.length;
+    await page.click('#ci-api-read');
+    await page.waitForSelector('#dlg-ok', { timeout: 15000 }); await page.click('#dlg-ok');
+    await page.waitForFunction(() => { const s = JSON.parse(localStorage.getItem('kh_card_session') || 'null'); return s && s.lines && s.lines.length; }, null, { timeout: 20000 });
+    assert.strictEqual(upstreamCalls.length - before, 2, '1ページずつ送られていない');
+    const ses = await page.evaluate(() => JSON.parse(localStorage.getItem('kh_card_session')));
+    assert.deepStrictEqual(ses.lines.map(l => l.payee), ['STMT SHOP A', 'STMT SHOP B', 'STMT SHOP C'], '重なりの除去・行の順番が違う');
+    const req = await page.evaluate(() => JSON.parse(localStorage.getItem('kh_card_ai_req') || '[]').pop());
+    assert.ok(req && req.imported, '明細の依頼が取り込み済みにならない（回答待ちに残る）');
+    const stored = await page.evaluate(() => JSON.stringify(localStorage));
+    assert.ok(!/sk-ant-/.test(stored), 'ブラウザに APIキーが保存されている');
     await closeSheets(page);
     await ctx.close(); proxy.srv.close();
   });

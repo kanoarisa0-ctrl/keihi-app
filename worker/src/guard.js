@@ -18,6 +18,9 @@ const DAY = 86400000;
 const SESSION_MS = 30 * DAY, CHALLENGE_MS = 5 * 60000, RESERVE_MS = 3 * 60000;
 const CODE_MAX_FAILS = 5, PASSKEY_MAX_FAILS = 20, LOCK_MS = 3600000;
 const RATE_PER_MIN = 20, AUTH_RATE_PER_MIN = 30, MAX_CHALLENGES = 20, DEFAULT_MAX_DEVICES = 5;
+// 同期（sync.js）の要求の上限。Cloudflare の無料枠（Workers・Durable Objects とも1日10万回。超えるとエラーになり課金はされない）を
+// 同期だけで使い切らないよう、1日の回数を抑える。1分あたりは最初の画像の一括送信でも止まらない程度
+const SYNC_RATE_PER_MIN = 240, DEFAULT_SYNC_DAILY_MAX = 20000;
 
 function jst(now) { const d = new Date(now + 9 * 3600000).toISOString(); return { month: d.slice(0, 7), day: d.slice(0, 10) }; }
 function sameSecret(a, b) {
@@ -38,7 +41,7 @@ export class GuardCore {
     if (this.s) return this.s;
     const s = (await this.storage.get('state')) || {};
     this.s = Object.assign({ creds: [], sessions: {}, challenges: {}, usage: { month: '', usd: 0, n: 0, day: '', dayN: 0 }, reservations: {},
-      locks: { code: { fails: 0, until: 0 }, passkey: { fails: 0, until: 0 } }, rate: { start: 0, n: 0 }, authRate: { start: 0, n: 0 }, usedCodes: [] }, s);
+      locks: { code: { fails: 0, until: 0 }, passkey: { fails: 0, until: 0 } }, rate: { start: 0, n: 0 }, authRate: { start: 0, n: 0 }, syncRate: { start: 0, n: 0 }, syncDay: { day: '', n: 0 }, usedCodes: [] }, s);
     return this.s;
   }
   save() { return this.storage.put('state', this.s); }
@@ -206,6 +209,18 @@ export class GuardCore {
         s.usage.dayN += r.items;
         await this.save();
         return { ok: true, spentUsd: s.usage.usd };
+      }
+      case 'syncAuth': {
+        // 同期の要求ごとの本人確認。利用者ID（ログインした本人のID）を返す。保存（書き込み）は回数の記録だけ
+        await this.session(a.token);
+        this.rateLimit('syncRate', SYNC_RATE_PER_MIN);
+        const day = jst(this.now()).day;
+        if (s.syncDay.day !== day) s.syncDay = { day, n: 0 };
+        const max = Number(this.env.SYNC_DAILY_MAX) || DEFAULT_SYNC_DAILY_MAX;
+        if (++s.syncDay.n > max) { await this.save(); throw new Fail(429, 'sync_daily_limit', '今日の同期の回数の上限に達しました。明日、自動で再開します（無料枠を超えないための上限です。データは端末に残っています）'); }
+        if (!s.userId) s.userId = randomB64u(16);
+        await this.save();
+        return { uid: s.userId };
       }
       default: throw new Fail(404, 'not_found', '不明な操作です');
     }

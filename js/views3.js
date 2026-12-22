@@ -205,7 +205,7 @@ App.views.card = root => {
     h('span', { class: 'cm-cdate', text: [...new Set(ts.map(t => shortDate(t.date)))].join('・') }),
     h('span', { class: 'cm-cstore', text: ts.map(t => t.payee || '（支払先未入力）').join(' ＋ ') }),
     h('span', { class: 'cm-camt', text: ts.length + '件の合計 ' + multiSum(ts) }),
-    rateCell(m), h('span', { class: 'cm-tags' }, pill('複数の領収書を1件の決済に', 'ok'), m && m.id && r.best === m.id ? pill('最有力', 'ok') : null)]; };
+    rateCell(m), h('span', { class: 'cm-tags' }, pill(m && m.by === 'group' ? '請求の内訳の合計（1回の支払い）' : '複数の領収書を1件の決済に', 'ok'), m && m.id && r.status === 'matched' && r.pick === m.id ? pill('確実', 'ok') : m && m.id && r.best === m.id ? pill('最有力', 'ok') : null)]; };
   const ST_LABEL = { sure: '確定候補', review: '要確認', norc: '領収書なし', hold: '保留' };
   const ST_TONE = { sure: 'ok', review: 'warn', norc: '', hold: '' };
   /* 明細の1行（iPhone はカード型、Mac は表の1行） */
@@ -706,7 +706,7 @@ App.views.card = root => {
       h('button', { type: 'button', class: 'ci-tray-del', id: 'ci-tray-del-' + i, 'aria-label': '削除', text: '×', onclick: () => { const r = CardUI.tray.splice(i, 1)[0]; if (r && r.url) revokeLater(r.url); drawTray(); } })))));
     const local = trayLocalLines();
     el.append(h('div', { class: 'btn-row' },
-      btn('ChatGPTで読み取る', { cls: 'primary', id: 'ci-tray-send', icon: 'spark', onclick: () => openStatementAi(CardUI.tray.slice(), CardUI.meta()) }),
+      btn(typeof AI !== 'undefined' && AI.apiConfigured() ? 'AIで読み取る' : 'ChatGPTで読み取る', { cls: 'primary', id: 'ci-tray-send', icon: 'spark', onclick: () => openStatementAi(CardUI.tray.slice(), CardUI.meta()) }),
       local.length ? btn('この端末で読み取る（' + local.length + '件・確認してから反映）', { cls: 'sm', id: 'ci-tray-local', onclick: () => {
         const p = Fin.parseAiStatement({ lines: local, card_last4: Fin.textLast4(trayText()) });
         if (!p.ok || !p.lines.length) { toast('明細の行を読み取れませんでした。ChatGPT で読み取ってください', 'warn'); return; }
@@ -806,9 +806,31 @@ App.views.card = root => {
     const can = files => typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files }); } catch (e) { return false; } })();
     const canShare = imgs.length && can(imgs), pdfFiles = pdfs.map(x => x.file), canPdf = pdfFiles.length && can(pdfFiles);
     const what = [imgs.length ? '画像 ' + imgs.length + '枚' : '', text ? '明細のテキスト' : '', pdfs.length && !text && !imgs.length ? 'PDF' : ''].filter(Boolean).join('と');
+    // Claude API（自動）が使えるときは、ChatGPT とやり取りせずにその場で読み取る（2026-12-16〜。画像・PDF のページ・明細のテキスト）
+    const cardName = c ? Fin.cardLabel(c) : m.method;
+    const apiBox = typeof AI !== 'undefined' && AI.apiConfigured() && (imgs.length || text) ? h('div', { class: 'stack', id: 'ci-api' },
+      btn('AI（Claude）で自動で読み取る', { cls: 'primary big', id: 'ci-api-read', icon: 'spark', onclick: async ev => {
+        const b = ev.currentTarget; // await の後は currentTarget が空になるため先に取る
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) { toast('オフラインです。通信が回復してから読み取れます', 'warn'); return; }
+        if (!AI.loggedIn() && !(await AI.openLogin())) return;
+        const units = imgs.length + (text ? Math.ceil(text.length / 30000) : 0);
+        if (!(await confirmDlg('カード明細を AI（Claude）で読み取りますか？', { detail: '明細（' + what + '）を中継サーバー経由で Anthropic へ送信します。費用の目安: 約' + Math.max(1, Math.round(units * 0.3)) + '円（月の上限を超える場合は自動で止まります）。読み取った行は、反映する前に確認できます。', ok: '読み取る' }))) return;
+        b.disabled = true;
+        try {
+          const r = await AI.readStatement({ images: imgs, text, card: cardName, onProgress: (i, n) => toast('明細を読み取り中… ' + (i + 1) + ' / ' + n) });
+          if (!r.ok) { toast('読み取れませんでした: ' + (r.error || '不明なエラー') + '（ChatGPT でも読み取れます）', 'err'); return; }
+          if (!r.lines.length) { toast('明細の行が見つかりませんでした（ChatGPT でも読み取れます）', 'warn'); return; }
+          const e = importStatementText(JSON.stringify({ batch: id, kind: 'card_statement', card_last4: r.card_last4, lines: r.lines }), m, () => s.close());
+          if (e) { toast(e, 'err'); return; }
+          if (AI.spentNote(r)) setTimeout(() => toast('明細の読み取りの費用 約' + Math.max(0.01, r.costUsd * 150).toFixed(2) + '円' + AI.spentNote(r)), 1600);
+          if (r.overlap) setTimeout(() => toast('ページの重なりで2回写っていた ' + r.overlap + '行を1回分にしました（内容を確認してください）', 'warn'), 3200);
+        } finally { b.disabled = false; }
+      } }),
+      h('p', { class: 'note', text: '下の ChatGPT の方法も使えます（追加費用なし）。' })) : null;
     const body = h('div', { class: 'stack', id: 'ci-ai-send' },
       h('p', { text: '明細（' + what + '）を ChatGPT で読み取ります（依頼ID ' + id + '）。あなたの操作で ChatGPT にだけ送られます。' }),
       inkBad ? h('p', { class: 'note warn-note', id: 'ci-ai-ink', text: 'PDF を画像にすると文字が欠けるページがあります。「元のPDFをそのまま共有」を使ってください。' }) : null,
+      apiBox,
       h('ol', { class: 'steps' }, h('li', { text: imgs.length ? '「ChatGPTに送る」（または写真に保存して ChatGPT で添付）。指示文は自動でコピーされます' : '「指示文をコピーしてChatGPTを開く」→ ChatGPT の入力欄に貼り付けて送信（明細のテキストは指示文に入っています）' }), h('li', { text: 'ChatGPT の回答の「コピー」を押してこのアプリに戻る' }), h('li', { text: '「コピーした回答を取り込む」→ 内容を確認して反映（自動で照合します）' })),
       canShare ? btn('ChatGPTに送る（' + imgs.length + '枚）', { cls: 'primary big', id: 'ci-ai-share', icon: 'spark', onclick: async () => { copy(); try { await navigator.share({ files: imgs, text: prompt }); toast('回答をコピーしたら、このアプリに戻って取り込んでください', 'ok'); } catch (e) { /* キャンセル */ } } }) : null,
       !imgs.length && text ? btn('指示文（明細のテキスト入り）をコピーしてChatGPTを開く', { cls: 'primary big', id: 'ci-ai-text', icon: 'spark', onclick: () => { copy(); window.open('https://chatgpt.com/', '_blank', 'noopener'); toast('ChatGPT の入力欄に貼り付けて送信してください', 'ok'); } }) : null,
@@ -821,13 +843,14 @@ App.views.card = root => {
         imgs.length || !text ? btn('指示文をコピーしてChatGPTを開く', { cls: 'sm', id: 'ci-ai-open', onclick: () => { copy(); window.open('https://chatgpt.com/', '_blank', 'noopener'); } }) : null),
       h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'ci-ai-prompt', text: prompt })));
     const footer = h('div', { class: 'btn-row' }, btn('コピーした回答を取り込む', { cls: 'primary', id: 'ci-ai-goto', onclick: () => { s.close(); openStatementAnswer(m); } }));
-    const s = Sheet.open({ title: 'カード明細を ChatGPT で読み取る', body, footer });
+    const s = Sheet.open({ title: apiBox ? 'カード明細を AI で読み取る' : 'カード明細を ChatGPT で読み取る', body, footer });
     clearTray(); drawTray();
   }
   /* カード利用明細の回答（JSON）を取り込む。成功なら null、失敗なら理由を返す。
      領収書の回答（kind: receipts・バッチ K…）が貼り付けられたら、領収書の取り込みへ回す（どちらの画面から貼り付けても正しく処理する） */
   function importStatementText(text, m, onOk) {
     const kind = AiPrompt.classifyAnswer(text);
+    if (kind.type === 'shots') { if (onOk) onOk(); return typeof Shots !== 'undefined' ? Shots.importAnswer(text) : '読み取れませんでした'; }
     if (kind.type === 'receipt') {
       if (onOk) onOk();
       toast('領収書の読み取り結果です（バッチ ' + (kind.batch || '番号なし') + '）。領収書として取り込みます', 'ok');

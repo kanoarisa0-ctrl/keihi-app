@@ -13,6 +13,8 @@
        一括読み取りの画面が自動で開く。先に用意した回があってもバッチ番号の無い回答を取り込める
    G12. 「共有で送る」が基本（2026-12-16）：初期設定は共有。写真の方式に切り替わっていた端末は一度だけ共有に戻し、枚数は引き継ぐ。送り方と枚数は記憶され
        開き直し・取り込み後も同じ。「共有できませんでしたか？」の写真の方式は、もう一度共有しても完了しないときだけ出る
+   G13. 実機の状態からの更新（2026-12-16）：写真の方式（4枚ずつ）で全部を写真に保存し、一部を登録した途中で v2.14.2 に更新 → 共有に戻り、
+       保存済みの回は同じ番号のまま「ChatGPTに送る」で続けられる。登録済みは二重に登録されず、画像は残る
    実行: node test/gptrun-e2e.js */
 const { chromium, webkit } = require('playwright');
 const WEBKIT = process.env.GPTRUN_BROWSER === 'webkit'; // GPTRUN_BROWSER=webkit で Safari と同じエンジンでも実行（npm test では両方）
@@ -525,9 +527,55 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     await page.evaluate(() => Sheet.closeAll());
   });
 
+  await step('G13. 写真の方式の途中で更新 → 共有に戻って同じ番号で続けられる（登録済みは二重にならない・画像は残る）', async () => {
+    await page.evaluate(() => Sheet.closeAll());
+    const tx0 = await page.evaluate(() => Store.txs().length);
+    const fs = [];
+    for (let i = 1; i <= 8; i++) fs.push(await makePng(ctx, 'G13 RECEIPT No.' + i + ' TOTAL ' + (i * 60) + ' JPY', 'gptrun13_' + i + '.png'));
+    await page.goto(BASE + '#receipts'); await page.waitForSelector('#rc-file');
+    const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#rc-file')]);
+    await ch.setFiles(fs);
+    await page.waitForFunction(() => AI.pending().length === 8, null, { timeout: 30000 });
+    const ids = await page.evaluate(() => AI.pending().map(r => r.id));
+    await page.evaluate(() => AI.setCfg({ gptVia: 'photos', gptChunk: 4 }));
+    await page.evaluate(ids => AI.startRun(ids), ids);
+    await page.waitForSelector('#gpt-save', { timeout: 20000 });
+    await page.click('#gpt-save'); await page.waitForSelector('#gpt-open');
+    const open = await page.evaluate(() => AI.runState(AI.getRun()).open);
+    assert.deepStrictEqual(open.map(b => b.items.length), [4, 4]);
+    const imp = async text => { await page.evaluate(t => navigator.clipboard.writeText(t), text); await page.click('#gpt-paste-run'); };
+    await imp(answerFor(open[0]));
+    await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=read] b').textContent === '4');
+    await page.click('#gpt-review'); await page.waitForSelector('#ai-review'); await page.click('#ai-register');
+    await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=registered] b') && document.querySelector('#gpt-prog [data-k=registered] b').textContent === '4', null, { timeout: 15000 });
+    // v2.14.1 の端末の設定（写真の方式・送り方ごとの枚数）に戻してから「更新」（読み込み直し）
+    await page.evaluate(() => { const c = AI.cfg(); delete c.gptViaV; delete c.gptChunk; c.gptVia = 'photos'; c.gptChunkPhotos = 4; localStorage.setItem('kh_ai_cfg', JSON.stringify(c)); Sheet.closeAll(); });
+    await page.evaluate(() => Store.flush()); // 登録の書き込みが端末に保存されてから読み込み直す（待たないと、保存の途中で読み込み直して結果が毎回変わる）
+    await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+    assert.deepStrictEqual(await page.evaluate(() => [AI.cfg().gptVia, AI.cfg().gptChunk]), ['share', 4]);
+    await page.click('#ai-run-continue'); await waitReady();
+    assert.strictEqual((await curBatch(page)).id, open[1].id, '保存済みの番号が変わった');
+    assert.ok(/^ChatGPTに送る（4枚）/.test((await page.textContent('#gpt-share')).trim()), 'ボタン: ' + await page.textContent('#gpt-share'));
+    assert.deepStrictEqual(await prog(page), { total: 8, queued: 4, waiting: 0, read: 0, registered: 4, remaining: 4 });
+    await page.click('#gpt-share');
+    await page.waitForFunction(id => { const b = JSON.parse(localStorage.getItem('kh_ai_batches')).find(x => x.id === id); return b && b.via === 'share'; }, open[1].id);
+    // 登録済みの回の回答をもう一度取り込もうとしても拒否
+    const again = await page.evaluate(a => AI.importChatgpt(a), answerFor(open[0]));
+    assert.ok(!again.ok, '登録済みの回の回答が取り込まれた');
+    await imp(answerFor(open[1]));
+    await page.waitForFunction(() => document.querySelector('#gpt-prog [data-k=read] b').textContent === '4');
+    await page.click('#gpt-review'); await page.waitForSelector('#ai-review'); await page.click('#ai-register');
+    await page.waitForSelector('#gpt-run-done', { timeout: 15000 });
+    const r = await page.evaluate(ids => ({ n: Store.txs().length, linked: ids.map(id => Store.txs().filter(t => t.receiptIds.includes(id)).length), imgs: ids.every(id => Store.st.rc.get(id) && !Store.st.rc.get(id).del) }), ids);
+    assert.strictEqual(r.n, tx0 + 8);
+    assert.deepStrictEqual(r.linked, Array(8).fill(1), '重複または漏れ: ' + JSON.stringify(r.linked));
+    assert.ok(r.imgs, '画像が消えた');
+    await page.evaluate(() => Sheet.closeAll());
+  });
+
   // WebKit は、画像の読み込み（Img.load の createImageBitmap）が失敗すると、アプリ側で受け止めて次の方法に切り替えた後でも
   // 「Cannot load blob:… due to access control checks」を画面エラーとして別に報告することがある（CI の WebKit で G12 の先読みの途中に発生。
-  // 項目の結果はすべて合格）。この1種類だけは警告として表示し、それ以外の画面エラーは今までどおり失敗にする（2026-12-17 develop ff6da65 から）
+  // 13項目の結果はすべて合格）。この1種類だけは警告として表示し、それ以外の画面エラーは今までどおり失敗にする（2026-12-17）
   const engineNoise = e => WEBKIT && /Cannot load blob:.* due to access control checks/.test(e) && /store\.js:\d+/.test(e);
   for (const e of errors.filter(engineNoise)) console.log('（警告・WebKit）' + e);
   assert.deepStrictEqual(errors.filter(e => !engineNoise(e)), [], '画面エラー: ' + errors.join(' / '));

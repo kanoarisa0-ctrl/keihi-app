@@ -53,6 +53,9 @@ create policy records_update_own on public.records for update to authenticated
 -- delete のポリシーは意図的に作らない（削除は論理削除のみ）
 
 revoke all on public.records from anon;
+-- Supabase は public の新しいテーブルに全権限（delete・truncate を含む）を既定で与えるため、使わない権限は外す
+-- （delete はポリシーが無いので元々0件になるが、truncate には行レベルの制御が効かないため明示的に外す）
+revoke delete, truncate, references, trigger on public.records from authenticated;
 grant select, insert, update on public.records to authenticated;
 grant usage, select on sequence public.records_rev_seq to authenticated;
 

@@ -7,6 +7,10 @@ const Calc = (() => {
   const eff = t => Math.max(0, (t.billed > 0 ? t.billed : (t.jpy || 0)) - (t.refundJpy > 0 ? t.refundJpy : 0));
   /* 精算された金額 */
   /* 円換算が未確定（外貨でレートもカード請求額も無い）。金額は 0 として扱わず、集計では件数を別に数える（Fin.jpyStatus の 'missing' と同じ定義） */
+  /* 未払いの請求（予納金・遠征後の請求書など、K-40）。payStatus が無い支出は支払済み（既存の支出は変わらない） */
+  const isUnpaidExp = t => !!t && t.kind === 'exp' && t.payStatus === 'unpaid';
+  /* 経費計上日（確定申告の年の判定）。本人・税理士が決めた日（bookDate）が無ければ利用日 */
+  const bookDateOf = t => (t && t.bookDate) || (t && t.date) || '';
   const isMissing = t => !!t && !!t.cur && t.cur !== 'JPY' && !(t.billed > 0) && !(t.jpy > 0);
   /* 円換算が暫定（あとで変わりうる）: カード払いで請求額が未確定、または取得できなかったので端末の直近のレートを使ったもの。
      現金などで利用日のレートを取得済みなら、その円換算で確定（カード明細で変わることはない） */
@@ -41,9 +45,11 @@ const Calc = (() => {
   /* ダッシュボード用の主要数値。txs は削除済みを除いた配列 */
   function summary(txs, projects, cats, period) {
     const sport = new Set((cats || []).filter(c => c.sport).map(c => c.name));
-    const r = { income: 0, salary: 0, inkind: 0, expense: 0, paid: 0, sport: 0, self: 0, company: 0, advance: 0, count: 0, nMissing: 0, nMissingInc: 0, nProvisional: 0 };
+    const r = { income: 0, salary: 0, inkind: 0, expense: 0, paid: 0, sport: 0, self: 0, company: 0, advance: 0, count: 0, nMissing: 0, nMissingInc: 0, nProvisional: 0, unpaidExp: 0, nUnpaidExp: 0 };
     for (const t of txs) {
       if (!inPeriod(t.date, period) || !isPersonal(t, projects)) continue;
+      // 実際の支出の集計には未払いの請求を含めない（件数・金額は別に数える。遠征費の集計 tripSummary には含める）
+      if (isUnpaidExp(t)) { r.nUnpaidExp++; if (!isMissing(t)) r.unpaidExp += eff(t); continue; }
       r.count++;
       if (isMissing(t)) { if (t.kind === 'inc') r.nMissingInc++; else r.nMissing++; } else if (isProvisional(t)) r.nProvisional++;
       if (t.kind === 'inc') {
@@ -63,19 +69,20 @@ const Calc = (() => {
   /* 期間に依存しない「いま対応が必要な残高」 */
   function outstanding(txs) {
     // 件数は状態で数える（円換算未確定の立替・未入金も件数に入れ、金額には含めず unsettledMiss・unpaidMiss に数える）
-    let unsettled = 0, unsettledN = 0, unsettledMiss = 0, unpaid = 0, unpaidN = 0, unpaidMiss = 0, overpay = 0, overpayN = 0;
+    let unsettled = 0, unsettledN = 0, unsettledMiss = 0, unpaid = 0, unpaidN = 0, unpaidMiss = 0, overpay = 0, overpayN = 0, billUnpaid = 0, billUnpaidN = 0;
     for (const t of txs) {
       if (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) { unsettledN++; if (isMissing(t)) unsettledMiss++; else unsettled += eff(t); }
       if (t.kind === 'inc' && t.payStatus !== 'paid' && t.incType !== 'inkind') { unpaidN++; if (isMissing(t)) unpaidMiss++; else unpaid += t.jpy || 0; }
+      if (isUnpaidExp(t)) { billUnpaidN++; if (!isMissing(t)) billUnpaid += eff(t); }
       const o = overpaid(t); if (o) { overpay += o; overpayN++; }
     }
-    return { unsettled, unsettledN, unsettledMiss, unpaid, unpaidN, unpaidMiss, overpay, overpayN };
+    return { unsettled, unsettledN, unsettledMiss, unpaid, unpaidN, unpaidMiss, overpay, overpayN, billUnpaid, billUnpaidN };
   }
   function monthly(txs, projects, year) {
     const rows = [];
     for (let m = 1; m <= 12; m++) rows.push({ m, ym: year + '-' + String(m).padStart(2, '0'), income: 0, expense: 0, paid: 0 });
     for (const t of txs) {
-      if (!inPeriod(t.date, String(year)) || !isPersonal(t, projects)) continue;
+      if (!inPeriod(t.date, String(year)) || !isPersonal(t, projects) || isUnpaidExp(t)) continue; // 未払いの請求は実際の支出に含めない
       const r = rows[+t.date.slice(5, 7) - 1]; if (!r) continue;
       if (t.kind === 'inc') { if (t.incType !== 'inkind' && t.incCls !== 'salary') r.income += t.jpy || 0; }
       else { r.expense += selfOf(t); r.paid += eff(t); }
@@ -86,7 +93,7 @@ const Calc = (() => {
   function byCategory(txs, kind, period, valueFn) {
     const m = new Map();
     for (const t of txs) {
-      if (t.kind !== kind || !inPeriod(t.date, period)) continue;
+      if (t.kind !== kind || !inPeriod(t.date, period) || isUnpaidExp(t)) continue; // 未払いの請求は実際の支出に含めない
       const k = t.cat || '未分類';
       const o = m.get(k) || { name: k, total: 0, self: 0, n: 0, nMissing: 0 };
       if (isMissing(t)) o.nMissing++;
@@ -97,7 +104,8 @@ const Calc = (() => {
     return [...m.values()].sort((a, b) => b.total - a.total);
   }
   function tripSummary(trip, txs) {
-    const r = { total: 0, self: 0, company: 0, advance: 0, settled: 0, unsettled: 0, overpaid: 0, income: 0, nMissingInc: 0, n: 0, cats: {}, confirmed: 0, provisional: 0, nProvisional: 0, nMissing: 0 };
+    // 遠征費の集計は未払いの請求も含める（unpaid に内数。本人の決定 2026-12-21）
+    const r = { total: 0, self: 0, company: 0, advance: 0, settled: 0, unsettled: 0, overpaid: 0, income: 0, nMissingInc: 0, n: 0, cats: {}, confirmed: 0, provisional: 0, nProvisional: 0, nMissing: 0, unpaid: 0, nUnpaid: 0 };
     for (const t of txs) {
       if (t.tripId !== trip.id) continue;
       r.n++;
@@ -105,6 +113,7 @@ const Calc = (() => {
       // 外貨: カード確定請求額（確定）と為替レートによる暫定額を分けて数える。レート未確定は金額0のまま件数だけ
       if (t.cur && t.cur !== 'JPY') { if (isMissing(t)) r.nMissing++; else if (isProvisional(t)) { r.provisional += eff(t); r.nProvisional++; } else r.confirmed += eff(t); }
       r.total += eff(t); r.self += selfOf(t); r.company += companyOf(t);
+      if (isUnpaidExp(t)) { r.nUnpaid++; r.unpaid += eff(t); }
       if (isAdv(t)) r.advance += eff(t);
       r.settled += settledAmt(t); r.unsettled += unsettledOf(t); r.overpaid += overpaid(t);
       if (!isMissing(t)) r.cats[t.cat || '未分類'] = (r.cats[t.cat || '未分類'] || 0) + eff(t); // 円換算未確定は費目別の金額に入れない（件数は nMissing）
@@ -127,9 +136,11 @@ const Calc = (() => {
   }
   /* 確定申告用の年間整理（判断はしない。設定された区分どおりに集計するだけ） */
   function taxReport(txs, projects, year) {
-    const r = { year, miscIncome: 0, miscExpense: 0, salary: 0, inkind: 0, review: [], excluded: [], incByCat: {}, expByCat: {}, self: 0, company: 0, advSettled: 0, targets: [], missing: [] };
+    const r = { year, miscIncome: 0, miscExpense: 0, salary: 0, inkind: 0, review: [], excluded: [], incByCat: {}, expByCat: {}, self: 0, company: 0, advSettled: 0, targets: [], missing: [], unpaid: [] };
     for (const t of txs) {
-      if (!inPeriod(t.date, String(year)) || !isPersonal(t, projects)) continue;
+      // 年は経費計上日（bookDate）で判定（無ければ利用日）。支払年に固定しない（本人の決定 2026-12-21。税理士と相談して後から変えられる）
+      if (!inPeriod(bookDateOf(t), String(year)) || !isPersonal(t, projects)) continue;
+      if (isUnpaidExp(t)) r.unpaid.push(t); // 未払いの請求（申告の画面で知らせる）
       if (t.kind === 'exp') { r.self += selfOf(t); r.company += companyOf(t); r.advSettled += settledAmt(t); }
       const st = t.tax || 'review';
       if (st === 'review') { r.review.push(t); continue; }
@@ -188,12 +199,14 @@ const Calc = (() => {
     unfiled: t => t.kind === 'exp' && isAdv(t) && settleSt(t) === 'unfiled',
     unsettled: t => t.kind === 'exp' && isAdv(t) && (settleSt(t) === 'filed' || settleSt(t) === 'checking'),
     unpaid: t => t.kind === 'inc' && t.payStatus !== 'paid' && t.incType !== 'inkind',
+    billunpaid: t => isUnpaidExp(t), // 未払いの請求（予納金・遠征後の請求書など）
   };
   const txFlag = (name, t, td) => !!(TX_FLAGS[name] && TX_FLAGS[name](t, td));
   /* 取引から「やること」の件数をまとめて数える（1回の走査で済ませる。5,000件でも数ms） */
   function todoCounts(txs, td, year) {
     const r = { review: 0, noCat: 0, noPayee: 0, future: 0, ratemissing: 0, cardbill: 0, cardbillAmt: 0, unfiled: 0, unfiledAmt: 0, unfiledMiss: 0, unfiledOther: 0, unsettledMiss: 0, unpaidMiss: 0,
-      unsettled: 0, unsettledAmt: 0, filed: 0, checking: 0, unpaid: 0, unpaidAmt: 0, late: 0, lateAmt: 0, taxReview: 0 };
+      unsettled: 0, unsettledAmt: 0, filed: 0, checking: 0, unpaid: 0, unpaidAmt: 0, late: 0, lateAmt: 0, taxReview: 0, billunpaid: 0, billunpaidAmt: 0, billDue: 0, billOverdue: 0 };
+    const soon = td ? new Date(new Date(td + 'T00:00:00Z').getTime() + 7 * 86400000).toISOString().slice(0, 10) : '';
     for (const t of txs) {
       if (TX_FLAGS.review(t, td)) { r.review++; if (!t.cat) r.noCat++; if (!String(t.payee || '').trim()) r.noPayee++; if (td && t.date > td) r.future++; }
       if (TX_FLAGS.ratemissing(t)) r.ratemissing++;
@@ -201,10 +214,11 @@ const Calc = (() => {
       if (TX_FLAGS.unfiled(t)) { r.unfiled++; if (isMissing(t)) r.unfiledMiss++; else r.unfiledAmt += eff(t); if (t.burden === 'adv_other') r.unfiledOther++; }
       if (TX_FLAGS.unsettled(t)) { r.unsettled++; if (isMissing(t)) r.unsettledMiss++; else r.unsettledAmt += eff(t); if (settleSt(t) === 'filed') r.filed++; else r.checking++; }
       if (TX_FLAGS.unpaid(t)) { r.unpaid++; if (isMissing(t)) r.unpaidMiss++; else r.unpaidAmt += t.jpy || 0; if (t.dueDate && td && t.dueDate < td) { r.late++; r.lateAmt += t.jpy || 0; } }
-      if (year && (t.date || '').startsWith(String(year)) && (t.tax || 'review') === 'review') r.taxReview++;
+      if (TX_FLAGS.billunpaid(t)) { r.billunpaid++; if (!isMissing(t)) r.billunpaidAmt += eff(t); if (t.dueDate && td && t.dueDate <= soon) { r.billDue++; if (t.dueDate < td) r.billOverdue++; } }
+      if (year && bookDateOf(t).startsWith(String(year)) && (t.tax || 'review') === 'review') r.taxReview++;
     }
     return r;
   }
-  return { isAdv, isMissing, isProvisional, isCardPay, overpaid, eff, selfOf, companyOf, settledAmt, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
+  return { isAdv, isUnpaidExp, bookDateOf, isMissing, isProvisional, isCardPay, overpaid, eff, selfOf, companyOf, settledAmt, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;

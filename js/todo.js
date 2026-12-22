@@ -37,10 +37,11 @@ const HomeTodo = (() => {
   /* 未登録の領収書（AIの読み取り結果が確認待ちのものは別項目にするので除く） */
   function receiptCounts() {
     const ready = typeof AI !== 'undefined' ? new Set(AI.readyForReview().map(r => r.id)) : new Set();
+    const failed = typeof AI !== 'undefined' && AI.failedRcs ? new Set(AI.failedRcs().map(r => r.id)) : new Set();
     let todo = 0;
-    // Receipts.status は取引が無い（ごみ箱にある場合を含む）領収書だけを new / review にする
-    for (const rc of Store.rcs()) if (!ready.has(rc.id) && ['new', 'review'].includes(Receipts.status(rc))) todo++;
-    return { todo, ready: ready.size };
+    // Receipts.status は取引が無い（ごみ箱にある場合を含む）領収書だけを new / review にする。読み取りに失敗した画像は別の項目
+    for (const rc of Store.rcs()) if (!ready.has(rc.id) && !failed.has(rc.id) && !rc.shot && ['new', 'review'].includes(Receipts.status(rc))) todo++; // まとめ取り込み中の画像は別の項目
+    return { todo, ready: ready.size, failed: failed.size };
   }
 
   /* 表示する項目の一覧（件数0の項目は含めない）。テストからも参照する */
@@ -57,8 +58,15 @@ const HomeTodo = (() => {
     }
     add({ id: 'receipts', icon: 'receipt', label: '未処理の領収書', count: rc.todo, tone: 'warn', href: '#receipts?tab=todo',
       hint: action ? '撮影した領収書をまとめて読み取って登録できます' : '撮影した領収書を取引として登録しましょう', action });
+    // まとめ取り込み（スクリーンショット・領収書の混在）の途中
+    if (typeof Shots !== 'undefined' && Shots.active()) {
+      const n = Store.rcs().filter(r => r.shot && ['new', 'review'].includes(Receipts.status(r))).length;
+      add({ id: 'shots', icon: 'image', label: 'まとめ取り込みの続き', count: n, tone: 'warn', href: '#home', hint: 'スクリーンショット・領収書の読み取りと登録の続き', action: { label: '続ける', fn: () => Shots.open() } });
+    }
     // 2. AIの読み取り結果の確認待ち
     add({ id: 'ai-review', icon: 'spark', label: 'AI読み取り結果の確認待ち', count: rc.ready, tone: 'warn', onclick: () => AI.openReview(), hint: '内容を確認して、まとめて登録できます' });
+    // 2a. AIの読み取りに失敗した画像（取り込み済みには数えない。修正された回答の取り込み・再読み取り・手入力）
+    add({ id: 'ai-failed', icon: 'alert', label: 'AI読み取りの失敗', count: rc.failed, tone: 'warn', onclick: () => AI.openFailed(), hint: '修正された回答の取り込み・再読み取り・手入力ができます' });
     // 2b. ChatGPT の回答待ち（領収書とカード利用明細の件数を区別。0件なら表示しない）
     if (typeof GptQueue !== 'undefined') { try { const g = GptQueue.todoItem(); if (g) add(g); } catch (e) { console.warn('[HomeTodo] gpt', e); } }
     // 3. 要確認の取引
@@ -76,6 +84,9 @@ const HomeTodo = (() => {
     add({ id: 'unsettled', icon: 'building', label: '未精算の経費', count: c.unsettled, tone: 'info', href: '#settle',
       onclick: () => { V.settle.tab = c.filed ? 'filed' : 'checking'; V.settle.picked.clear(); },
       hint: [c.filed ? '申請済み ' + c.filed + '件' : '', c.checking ? '確認中 ' + c.checking + '件' : ''].filter(Boolean).join('・') + '（' + yen(c.unsettledAmt) + (c.unsettledMiss ? '・円換算未確定 ' + c.unsettledMiss + '件' : '') + '）' });
+    // 7a. 未払いの請求（予納金・遠征後の請求書など、K-40）。支払期限が7日以内・過ぎたものがあれば強調
+    add({ id: 'billunpaid', icon: 'doc', label: '未払いの請求', count: c.billunpaid, tone: c.billDue ? 'warn' : 'info', href: '#tx?f=billunpaid',
+      hint: yen(c.billunpaidAmt) + (c.billDue ? '（支払期限が7日以内・過ぎたもの ' + c.billDue + '件' + (c.billOverdue ? '、うち期限切れ ' + c.billOverdue + '件' : '') + '）' : '') });
     // 8. 未入金
     add({ id: 'unpaid', icon: 'inc', label: '未入金', count: c.unpaid, tone: c.late ? 'warn' : 'info', href: '#tx?f=unpaid',
       hint: yen(c.unpaidAmt) + (c.unpaidMiss ? '・円換算未確定 ' + c.unpaidMiss + '件' : '') + (c.late ? '（入金予定日を過ぎたもの ' + c.late + '件・' + yen(c.lateAmt) + '）' : '') });

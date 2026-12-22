@@ -104,9 +104,18 @@ small{font-size:.8125rem;color:var(--ink2)}
 .choice-btn.primary{background:var(--btn-bg);color:var(--btn-fg);border-color:var(--btn-bg)} .choice-btn.primary small{color:var(--btn-fg);opacity:.85}
 .choice-btn.on{outline:2px solid var(--accent);outline-offset:1px}
 .choice-btn:disabled{opacity:.45}
+.shot-row{display:flex;gap:var(--sp-3);align-items:flex-start;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);padding:var(--sp-3);min-width:0}
+.shot-row.low{border-color:var(--line-2);background:var(--surface)}
+.shot-check{width:24px;height:24px;flex:0 0 auto;margin-top:2px}
+.shot-main{display:flex;flex-direction:column;gap:6px;min-width:0;flex:1}
+.shot-line{display:flex;justify-content:space-between;gap:var(--sp-2);align-items:baseline;min-width:0}.shot-line b{overflow-wrap:anywhere}
+.shot-amt{white-space:nowrap;font-variant-numeric:tabular-nums}
+.shot-thumbs{display:flex;flex-wrap:wrap;gap:var(--sp-2)}
 .ai-bulk{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .ai-row .rc-open{border:0;background:none;padding:0;cursor:pointer} .ai-row .thumb{width:96px;height:128px;border-radius:8px} .ai-row .thumb img{width:100%;height:100%;object-fit:contain}
 .banner.warn{background:var(--warn-bg);color:var(--warn)} .banner.err{background:var(--err-bg);color:var(--neg)} .banner.info{background:var(--info-bg);color:var(--ink)}
+/* 予納金・遠征費の精算（K-40） */
+.banner.ok{background:var(--ok-bg);color:var(--ink)} .rc-strip{display:flex;gap:6px;flex-wrap:wrap} .rc-strip .rc-open{border:0;background:none;padding:0;cursor:pointer} .bill-row{display:grid;gap:4px} .bill-row .btn-row{justify-content:flex-end} .doc-act{border-left:3px solid var(--line);padding-left:10px}
 #view{display:flex;flex-direction:column;gap:var(--sp-4);min-width:0}
 .stack{display:flex;flex-direction:column;gap:18px;min-width:0}
 
@@ -360,7 +369,7 @@ html.kb-open .sheet-foot{padding-bottom:8px}
 html.kb-open #tabbar{display:none}
 html.kb-open #toasts{bottom:auto;top:calc(var(--vvt,0px) + env(safe-area-inset-top,0px) + 8px)}
 .dlg{position:relative;background:var(--bg);border-radius:16px;padding:20px;max-width:420px;width:100%;max-height:100%;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
-.dlg-msg{font-weight:700}.dlg-detail{font-size:.875rem;color:var(--ink2);overflow-wrap:anywhere}
+.dlg-msg{font-weight:700}.dlg-detail{font-size:.875rem;color:var(--ink2);overflow-wrap:anywhere;white-space:pre-line}
 .dlg-btns{display:flex;gap:8px;justify-content:flex-end;margin-top:6px} .dlg-btns .btn{flex:1}
 .add-menu{display:flex;flex-direction:column;gap:10px}
 .add-item{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;min-height:72px;padding:12px 16px;border:1px solid var(--line-2);border-radius:var(--r);width:100%;background:var(--bg)}
@@ -577,6 +586,7 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
   <!-- 本アプリケーション -->
   <script src="./js/core.js"></script>
   <script src="./js/calc.js"></script>
+  <script src="./js/billing.js"></script>
   <script src="./js/db.js"></script>
   <script src="./js/store.js"></script>
   <script src="./js/ocr.js"></script>
@@ -589,6 +599,7 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
   <script src="./js/io.js"></script>
   <script src="./js/finance.js"></script>
   <script src="./js/views3.js"></script>
+  <script src="./js/shotcore.js"></script>
   <script src="./js/ai.js"></script>
   <script src="./js/backup.js"></script>
   <script src="./js/clip.js"></script>
@@ -597,6 +608,7 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
   <script src="./js/cloud.js"></script>
   <script src="./js/preview.js"></script>
   <script src="./js/bulk.js"></script>
+  <script src="./js/shots.js"></script>
   <script src="./js/main.js"></script>
 
   <!-- Service Worker登録・新しい版の確認と自動適用（js/updater.js。アプリ本体の起動には影響しない） -->
