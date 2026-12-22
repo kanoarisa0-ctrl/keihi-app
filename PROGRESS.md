@@ -58,7 +58,7 @@ main（本番。push ＝ 本人の iPhone に配信）
 | ① 引き継ぎ資料の整備（古い記述の整理、この資料・DECISIONS.md・DEVICE_CHECK.md の新設） | **完了**（本人の確認後 `develop` にマージ、2026-12-10。`main` には未反映＝資料のみで本番に影響なし） | `claude/project-thread-ku8x7u` → `develop`（PR #1） | なし | 2026-12-10 |
 | ② 実機確認・カード明細の照合 | 本人の報告待ち | 未作成 | 本人の報告（DEVICE_CHECK.md） | — |
 | ③ 実際の利用で発見した不具合の修正 | **ChatGPT 一括読み取りが途中で手動に切り替わる（2026-12-15 報告）→ 修正・テスト合格・**公開済み（v2.14.2、2026-12-16、PR #7）**。自動再開・「共有で送る」が基本（2026-12-16 の追加の指示）も含む。実機確認待ち（DEVICE_CHECK C7） | `claude/project-thread-fp041o` → `develop` 宛て | ②の報告 | 2026-12-15 |
-| ③ 暗号化バックアップの失敗（2026-12-21 報告、The I/O read operation failed.） | **修正・自動テスト（Chromium）合格、未公開（v2.14.3）**。実機での原因の画像の特定と、公開の指示待ち。v2.15.0 の公開はバックアップが取れるまで保留 | `claude/project-thread-1szhp4`（`main` から） | 本人の公開の指示 | 2026-12-21 |
+| ③ 暗号化バックアップの失敗（2026-12-21 報告、The I/O read operation failed.） | **v2.14.3 を公開（2026-12-22、PR #25。Chromium と WebKit の全テスト合格）**。本人の iPhone での更新・暗号化バックアップの確認待ち。v2.15.0 の公開はそれまで保留。`develop`・`release/v2.15.0` への取り込みが残り | `claude/project-thread-1szhp4`（`main` から） | 本人の実機確認 | 2026-12-22 |
 | ④ 同期の導入 | **Cloudflare 版を実装・自動テスト済み（2026-12-14、K-36）。中継サーバーの公開待ち**（公開は⑤のスレッドが案内。公開後に同期の開始を案内）。2026-12-14 以前：Supabase の無料枠が PRIVATE STUDIO で埋まっていたため構成を比較（ROLLOUT.md 0章）。それまで：準備完了・本人の承認済み（実装とセキュリティの再確認、`schema.sql` を本物の PostgreSQL で検査、容量の上限での画像の扱いと秘密のキーの拒否を修正、開始手順 docs/supabase/ROLLOUT.md） | `claude/project-thread-wdl7lk` → `develop`（PR） | 本人のアカウント作成・外部送信の承認 | 2026-12-10 |
 | ⑤ Claude API の導入 | **承認済み（2026-12-12）・設定待ち**（料金の再確認・試算・上限の動作・手順を worker/README.md に。上限到達時の停止・二重送信の防止を追加。未公開） | `claude/project-thread-v0mlgq` → `develop` | 本人の費用の承認・アカウント作成・設定 | 2026-12-10 |
 | ⑥ 精算書の書式調整 | 未着手 | 未作成 | 本人から提出先の書式 | — |
