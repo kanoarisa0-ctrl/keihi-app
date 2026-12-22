@@ -11,7 +11,7 @@
 
 | 項目 | 状態 |
 |---|---|
-| 本番 | `main` ＝ **v2.14.2（2026-12-16 公開、PR #7・merge commit 7d9d2e6・BUILD_ID 659ea4ec6ddf。本人の暗号化バックアップ作成と公開の指示の後）**：ChatGPT 一括読み取りの修正だけ（途中で写真の方式に切り替わらない・「共有で送る」が基本で送り方と枚数を記憶・戻ったときの自動再開・次の回の先読み。CHANGELOG 67・K-37）。**`develop` の Cloudflare 同期・Claude API 導入準備の変更は含めていない**（`main` から作った `release/v2.14.2` に PR #6 のアプリの変更だけを載せた）。公開前に `npm test` の Chromium 分（22ファイル）と `npm run test:worker` 16件が合格（WebKit はこの環境で未実行）。公開は GitHub Actions の成功・デプロイ状態（success）・version.json（2.14.2 / 659ea4ec6ddf）で確認。IndexedDB・manifest は変更なし。v2.14.1 の自動更新で、再インストールなしに切り替わる |
+| 本番 | `main` ＝ **v2.15.0（2026-12-22 公開、PR #23・merge commit 9441bcb。本人の承認の後）**：予納金・遠征費の精算・請求書の再取り込み・まとめ取り込み・同期の画面・v2.14.3 のバックアップの修正を含む。実機確認は docs/OWNER_RUNBOOK.md の S3〜。以前：**v2.14.2（2026-12-16 公開、PR #7・merge commit 7d9d2e6・BUILD_ID 659ea4ec6ddf。本人の暗号化バックアップ作成と公開の指示の後）**：ChatGPT 一括読み取りの修正だけ（途中で写真の方式に切り替わらない・「共有で送る」が基本で送り方と枚数を記憶・戻ったときの自動再開・次の回の先読み。CHANGELOG 67・K-37）。**`develop` の Cloudflare 同期・Claude API 導入準備の変更は含めていない**（`main` から作った `release/v2.14.2` に PR #6 のアプリの変更だけを載せた）。公開前に `npm test` の Chromium 分（22ファイル）と `npm run test:worker` 16件が合格（WebKit はこの環境で未実行）。公開は GitHub Actions の成功・デプロイ状態（success）・version.json（2.14.2 / 659ea4ec6ddf）で確認。IndexedDB・manifest は変更なし。v2.14.1 の自動更新で、再インストールなしに切り替わる |
 | 統合ブランチ | **`develop`**（2026-12-10 に `main` から作成。この時点で `main` と同一）。各作業はここから分けてここへ戻す（3章） |
 | 未公開の変更 | `develop` に資料の整備（2026-12-10）だけ。アプリのファイルの変更は無い |
 | 外部サービス | Supabase（同期）・Cloudflare/Anthropic（Claude API）は未作成・未契約 |
