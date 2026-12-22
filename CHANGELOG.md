@@ -98,7 +98,7 @@
 - 復元：不完全なバックアップである旨と件数を表示。代わりの画像は元の画像が無い端末にだけ入れる（元の画像を上書きしない）。「作成中に削除された」との誤った案内を出さない
 - 「出力・バックアップ」に「画像の読み出しを確認」（バックアップを作らずに確認だけ。書き込みなし）
 - 失敗時の表示に段階（画像の確認／ファイルの作成）と、端末のデータを変更していない旨を追加
-- 版数 2.14.3。データの形式・IndexedDB・同期は変更なし。`main`（v2.14.2）から作った修正で、`develop` の同期・Claude API の変更は含まない。テスト：新しい `test/bkread-e2e.js`（6件。ブラウザの読み出しを決まった Blob だけ失敗させて再現）。WebKit はこの環境で入れられず未実行 → **公開前に GitHub Actions で全テスト（Chromium と WebKit）合格**（2026-12-22。`main` 宛ての PR でもテストを実行する `.github/workflows/test.yml` を追加。WebKit の非永続コンテキストは IndexedDB に Blob を保存できないため bkread は永続のプロフィールで実行。gptrun の WebKit 特有の警告は develop ff6da65 と同じ扱い。paste-e2e の WebKit Q7b が1回目に Service Worker の読み込みの警告で不合格、再実行で合格）
+- 版数 2.14.3。データの形式・IndexedDB・同期は変更なし。`main`（v2.14.2）から作った修正で、`develop` の同期・Claude API の変更は含まない。テスト：新しい `test/bkread-e2e.js`（6件。ブラウザの読み出しを決まった Blob だけ失敗させて再現）。WebKit はこの環境で入れられず未実行 → **公開前に GitHub Actions で全テスト（Chromium と WebKit）合格**（2026-12-22。`main` 宛ての PR でもテストを実行する `.github/workflows/test.yml` を追加。WebKit の非永続コンテキストは IndexedDB に Blob を保存できないため bkread は永続のプロフィールで実行。gptrun の WebKit 特有の警告は develop ff6da65 と同じ扱い。paste-e2e の WebKit Q7b がページ移動で中断された Service Worker の更新確認の報告（アプリは受け止め済み）で不合格になることがあり、再実行で合格。この1種類を警告として扱うようテストを修正（PR #27））
 
 ---
 
