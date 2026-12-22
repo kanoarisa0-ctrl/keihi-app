@@ -13,7 +13,7 @@ const OUT = path.join(__dirname, 'out-bkread-' + BROWSER);
 const PORT = +process.env.BKR_E2E_PORT || (BROWSER === 'webkit' ? 8892 : 8890), PREFIX = '/keihi-app', BASE = `http://localhost:${PORT}${PREFIX}/`;
 const PW = 'Backup-Read-1234';
 const results = [];
-let serverProc;
+let serverProc, profiles = 0;
 
 function startServer() {
   return new Promise((resolve, reject) => {
@@ -62,9 +62,12 @@ const FAULTS = () => {
   URL.createObjectURL = function (b) { return (b instanceof Blob && window.__undecodable.has(b.size)) ? 'data:image/png;base64,AAAA' : cou.call(URL, b); };
 };
 async function openApp(browser, hash) {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true, hasTouch: BROWSER === 'webkit', isMobile: false });
+  // WebKit の一時的な（非永続の）コンテキストは IndexedDB に Blob を保存できないため、端末ごとに永続のプロフィールを使う
+  const dir = path.join(OUT, 'profile' + (++profiles));
+  const opts = { viewport: { width: 390, height: 844 }, acceptDownloads: true, hasTouch: BROWSER === 'webkit' };
+  const ctx = BROWSER === 'webkit' ? await pw.webkit.launchPersistentContext(dir, opts) : await pw.chromium.launchPersistentContext(dir, Object.assign({ executablePath: '/opt/pw-browsers/chromium' }, opts));
   await ctx.addInitScript(FAULTS);
-  const page = await ctx.newPage();
+  const page = ctx.pages()[0] || await ctx.newPage();
   page.on('pageerror', e => console.log('[pageerror]', e.message));
   await page.goto(BASE + (hash || ''), { waitUntil: 'networkidle' });
   await page.waitForSelector('#app:not([hidden])', { timeout: 15000 });
@@ -106,7 +109,7 @@ const b64 = async blob => { const u = new Uint8Array(await blob.arrayBuffer()); 
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(OUT, { recursive: true });
   await startServer();
-  const browser = BROWSER === 'webkit' ? await pw.webkit.launch() : await pw.chromium.launch({ executablePath: '/opt/pw-browsers/chromium' });
+  const browser = null; // 端末ごとに openApp で永続のプロフィールを開く
   const src = await openApp(browser, '#export');
   let before, partialFiles = [], seeded;
 
@@ -247,7 +250,6 @@ const b64 = async blob => { const u = new Uint8Array(await blob.arrayBuffer()); 
     await dst.ctx.close(); await s.ctx.close();
   });
 
-  await browser.close();
   serverProc.kill();
   const pass = results.filter(r => r[0] === 'PASS').length, fail = results.filter(r => r[0] === 'FAIL');
   console.log('\n=== 画像を読み出せないときのバックアップ E2E（' + BROWSER + '）結果 ===\n' + pass + '/' + results.length + ' PASS');
