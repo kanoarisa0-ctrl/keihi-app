@@ -335,7 +335,8 @@ function barList(rows, opts) {
 /* 月別（または年別など）の収入・支出（2系列の縦棒）。凡例つき、タップ/ホバーで値を表示。行に label があればそれを軸に使う */
 function monthChart(rows, onPick, opts) {
   opts = opts || {};
-  const W = 720, H = 220, L = 58, B = 26, T = 10, innerH = H - B - T, bw = (W - L) / Math.max(rows.length, opts.minCols || 12);
+  const narrow = window.innerWidth < 600; // iPhone の幅では縮小されて文字が読めなくなるため、幅に合わせた大きさで描く
+  const W = narrow ? 380 : 720, H = narrow ? 180 : 220, L = narrow ? 36 : 58, B = 26, T = 10, innerH = H - B - T, bw = (W - L) / Math.max(rows.length, opts.minCols || 12);
   const max = Math.max(1, ...rows.map(r => Math.max(r.income, r.expense)));
   const mag = Math.pow(10, Math.floor(Math.log10(max))); const top = Math.ceil(max / mag) * mag;
   const y = v => T + innerH - (v / top) * innerH;
@@ -345,7 +346,7 @@ function monthChart(rows, onPick, opts) {
   const lbl = r => r.label || r.m + '月';
   for (const f of [0, 0.5, 1]) {
     svg.appendChild(mk('line', { x1: L, x2: W, y1: y(top * f), y2: y(top * f), class: 'grid' }));
-    svg.appendChild(mk('text', { x: L - 6, y: y(top * f) + 4, class: 'axis', 'text-anchor': 'end' }, top * f >= 1e8 ? +(top * f / 1e8).toFixed(1) + '億' : top * f >= 10000 ? Math.round(top * f / 10000) + '万' : String(Math.round(top * f))));
+    svg.appendChild(mk('text', { x: L - 6, y: y(top * f) + 4, class: 'axis', 'text-anchor': 'end' }, top * f >= 1e8 ? +(top * f / 1e8).toFixed(1) + '億' : top * f >= 10000 ? +(top * f / 10000).toFixed(1) + '万' : String(Math.round(top * f))));
   }
   const tip = h('div', { class: 'chart-tip', hidden: true });
   rows.forEach((r, i) => {

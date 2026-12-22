@@ -280,14 +280,9 @@ App.views.export = root => {
       btn('取引CSV（全期間）', { icon: 'down', onclick: () => IO.saveCsv('取引_全期間.csv', IO.txRows([...txs].sort((a, b) => (a.date || '').localeCompare(b.date || '')))) }),
       btn('確定申告用Excel', { icon: 'down', onclick: () => IO.saveXlsx('確定申告用_' + y + '.xlsx', IO.taxWorkbook(+y)) }))));
     out.append(StudioExport.card());
-    out.append(section('バックアップ', null,
-      h('p', { class: 'note', text: 'データはこの端末のブラウザ内（IndexedDB）に保存されています。機種変更・誤削除・故障に備えて、定期的にバックアップファイルを保存してください。' }),
-      h('div', { class: 'btn-row' },
-        btn('全データをバックアップ（JSON・画像は含まない）', { icon: 'down', id: 'bk-json', onclick: () => IO.save('経費アプリ_バックアップ_' + today() + '.json', JSON.stringify(Store.exportAll())) }),
-        btn('領収書画像（' + y + '年・ZIP）', { icon: 'down', id: 'bk-zip', onclick: () => IO.receiptsZip(y) }), btn('領収書画像（全期間・ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(null) }))));
     out.append(section('暗号化バックアップ（推奨・領収書画像/PDFを含む）', null,
       Backup.statusCard(),
-      h('p', { class: 'note', text: '取引データと領収書の画像・PDF（ごみ箱の分も含む）をパスワードで暗号化して保存します（AES-GCM）。画像が多い場合は複数のファイルに分かれます。他の端末やブラウザでそのまま復元できます。' }),
+      h('p', { class: 'note', text: '機種変更・誤削除・故障に備えて、定期的に作成してください。取引データと領収書の画像・PDF（ごみ箱の分も含む）をパスワードで暗号化して保存します（AES-GCM）。画像が多い場合は複数のファイルに分かれます。他の端末やブラウザでそのまま復元できます。' }),
       h('div', { class: 'btn-row' },
         btn('暗号化バックアップを作成', { icon: 'down', cls: 'primary', id: 'bk-enc-make', onclick: async () => {
           const btnEl = $('#bk-enc-make'); if (btnEl) btnEl.disabled = true;
@@ -303,8 +298,13 @@ App.views.export = root => {
     out.append(section('復元', null, h('div', { class: 'btn-row' },
       btn('暗号化バックアップから復元', { icon: 'up', cls: 'primary', id: 'bk-enc-restore', onclick: async () => { const f = await pickFile('.keihibackup', true); if (!f.length) return; await Backup.runRestoreUI(f); } }),
       btn('JSONバックアップから復元', { icon: 'up', id: 'bk-restore', onclick: async () => { const f = await pickFile('.json'); if (!f.length) return; try { await doRestore(JSON.parse(await f[0].text())); } catch (e) { toast('ファイルを読み込めませんでした', 'err'); } } })),
-      snaps.length ? h('details', { class: 'more' }, h('summary', { text: 'この端末の自動スナップショット（' + snaps.length + '日分）' }), h('p', { class: 'note', text: 'アプリを開いた日ごとに、この端末内へ自動保存された控えです（最大14日分）。' }),
-        h('div', { class: 'tx-list' }, snaps.map(k => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: String(k).split(':').pop() })), h('button', { type: 'button', class: 'btn sm', text: 'この日の状態から復元', onclick: async () => doRestore(await Store.readSnapshot(k)) }))))) : null));
+      snaps.length ? h('details', { class: 'more' }, h('summary', { text: 'この端末の自動スナップショット（' + snaps.length + '日分）' }), h('p', { class: 'note', text: 'アプリを開いた日ごとに、この端末内へ自動保存された控えです（最大14日分・画像は含みません）。今の端末から無くなったデータだけを戻します。あとから編集した内容は変えません（削除したものは「ごみ箱」から戻せます）。' }),
+        h('div', { class: 'tx-list' }, snaps.map(k => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: String(k).split(':').pop() })), h('button', { type: 'button', class: 'btn sm', text: '無くなったデータを戻す', onclick: async () => doRestore(await Store.readSnapshot(k)) }))))) : null));
+    out.append(section('そのほかの保存（暗号化なし）', null,
+      h('p', { class: 'note', text: 'ふだんは上の「暗号化バックアップ」で足ります。下のファイルは暗号化されないので、保存先に注意してください。' }),
+      h('div', { class: 'btn-row' },
+        btn('全データをバックアップ（JSON・画像は含まない）', { icon: 'down', id: 'bk-json', onclick: () => IO.save('経費アプリ_バックアップ_' + today() + '.json', JSON.stringify(Store.exportAll())) }),
+        btn('領収書画像（' + y + '年・ZIP）', { icon: 'down', id: 'bk-zip', onclick: () => IO.receiptsZip(y) }), btn('領収書画像（全期間・ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(null) }))));
   };
   root.append(yearSwitch(refresh), out);
   return refresh;
@@ -505,7 +505,7 @@ App.views.config = root => {
     if (document.activeElement && out.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
     clear(out);
     out.append(section('保存状態', null, h('div', { class: 'stats' },
-      stat('保存先', 'この端末（オフライン）', { tone: 'ok' }),
+      stat('保存先', 'この端末', { tone: 'ok' }),
       stat('iPhone と Mac の同期', cs && cs.signedIn ? (cs.pending ? '未送信 ' + cs.pending + '件' : '同期中') : cs && cs.needLogin ? '要ログイン' : '未設定'),
       stat('取引', Store.txs().length + '件'), stat('領収書', Store.rcs().length + '件', { sub: usage && usage.usage != null ? 'この端末の使用量 ' + (usage.usage / 1048576).toFixed(1) + 'MB' : '' })),
       h('p', { class: 'note', text: 'すべてのデータはこの端末のブラウザ内（IndexedDB）に保存され、オフラインでも読み書きできます。' + (cs && cs.signedIn ? '同期を設定しているため、通信できるときに iPhone と Mac の間で自動的にやり取りします。' : 'iPhone と Mac の同期は下の「iPhone と Mac の同期」で設定できます（設定しなくても、この端末だけでそのまま使えます）。') })));
@@ -612,6 +612,6 @@ const NAV = [
   ['import', 'インポート', 'up'], ['export', '出力・バックアップ', 'down'], ['assist', 'AI補助', 'spark'], ['config', '設定', 'gear'], ['trash', 'ごみ箱', 'trash'],
 ];
 App.views.more = root => {
-  root.append(h('nav', { class: 'menu-grid', 'aria-label': 'メニュー' }, NAV.slice(3).map(([k, l, ic]) => h('a', { class: 'menu-item', href: '#' + k }, icon(ic, 24), h('span', { text: l })))));
+  root.append(h('nav', { class: 'menu-grid', 'aria-label': 'メニュー' }, NAV.slice(3).map(([k, l, ic]) => h('a', { class: 'menu-item', href: '#' + k }, icon(ic, 24), h('span', {}, ...l.split('・').flatMap((w, i, a) => (i < a.length - 1 ? [w + '・', h('wbr')] : [w])))))));
   return () => {};
 };

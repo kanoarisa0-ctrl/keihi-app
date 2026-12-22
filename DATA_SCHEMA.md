@@ -49,7 +49,7 @@
 | `rc` | `keyPath: 'id'` | 領収書のメタデータ（§4） | 数百〜2,000件（性能テストは2,000件） |
 | `images` | `keyPath: 'id'` | 領収書の画像/PDF本体（Blob）と一覧用の縮小画像（§4-2） | rc とほぼ同数＋縮小画像 |
 | `snaps` | `keyPath: 'id'` | 日次スナップショット。`id = <kh_user_id>:<YYYY-MM-DD>`、`data` = `Store.exportAll()` の JSON 文字列（**画像は含まない**）。同じ利用者IDで新しい14件を残し古いものを削除（`js/store.js` `dailySnapshot`） | 最大14件／利用者ID |
-| `syncQueue` | `keyPath: 'id', autoIncrement: true`（実際は文字列キーを明示して保存） | 同期の送信待ち。`{id:'種類:ID', kind, rid, seq, purge}`（§9）。同期未設定なら空 | 未送信の件数分 |
+| `syncQueue` | `keyPath: 'id', autoIncrement: true`（実際は文字列キーを明示して保存） | 同期の送信待ち。`{id:'種類:ID', kind, rid, seq, purge}`（§9）。同期の設定を消した後も、一度同期したデータの変更は記録する（2026-12-22）。同期未設定なら空 | 未送信の件数分 |
 
 ---
 
@@ -237,6 +237,7 @@
 | `accountMap` | object | 勘定科目の対応 `{exp:{カテゴリー:科目}, inc:{…}, expDefault, incDefault, expCredit, incDebit, taxClass}` |
 | `lastBackup` | object | 最後のバックアップ記録 `{at, backupId, parts, counts, files, unknownTypes}`（端末間で共有するため設定にも保存） |
 
+- **合わせ方（2026-12-22）**：同期の食い違い・復元では、設定を1件まるごと置き換えず項目ごとに合わせる（`SyncLogic.mergeSettings`・`Backup.planRecords`）。形式の変更は無い
 - 設定も misc の1件として **同期・バックアップの対象**（`payeeLearned`・`rates` 等も含む）。
 
 ---
