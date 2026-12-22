@@ -45,6 +45,23 @@ const Backup = (() => {
     }
     return parts.map(p => p.items);
   }
+  /* 設定（1件にカテゴリー・登録カード・学習内容などが入っている）の復元。丸ごと置き換え・丸ごと見送りにすると、
+     新しい端末でバックアップの記録だけが先にできている場合などに、片方の設定がすべて失われる（同期と同じ原因。2026-12-22）。
+     バックアップの方が新しい: 項目ごとに合わせ、この端末にだけある項目は残す。この端末の方が新しい: 無い項目と無いカードだけを補う（ある項目は変えない）。
+     戻り値は保存する内容。変わらなければ null */
+  function restoreSettings(cur, d) {
+    const L = typeof SyncLogic !== 'undefined' ? SyncLogic : require('./cloud.js').SyncLogic;
+    let out;
+    if ((d.updated || '') > (cur.updated || '')) out = L.mergeSettings(L.strip(cur), L.strip(d), false).doc;
+    else {
+      out = Object.assign({}, L.strip(d), L.strip(cur));
+      const has = new Set((cur.cards || []).map(c => c.id));
+      if (cur.cards && d.cards) out.cards = cur.cards.concat(d.cards.filter(c => c && c.id && !has.has(c.id)));
+    }
+    if (L.same(out, cur)) return null;
+    if (cur._sync) out._sync = cur._sync;
+    return out;
+  }
   /* 記録の統合計画: 無い→追加、バックアップの方が updated が新しい→更新、それ以外→変更なし（既存データを消さない） */
   function planRecords(data, getLocal) {
     const plan = { add: [], update: [], skip: 0, bad: 0 };
@@ -53,6 +70,7 @@ const Backup = (() => {
       if (!d || !d.id) { plan.bad++; continue; }
       const cur = getLocal(k, d.id);
       if (!cur) plan.add.push([k, d]);
+      else if (k === 'misc' && d.id === 'settings') { const m = restoreSettings(cur, d); if (m) plan.update.push([k, m]); else plan.skip++; }
       else if ((d.updated || '') > (cur.updated || '')) plan.update.push([k, d]);
       else plan.skip++;
     }
@@ -271,6 +289,23 @@ const Backup = (() => {
     return { total: items.length, ok: items.length - unreadable.length, unreadable };
   }
 
+  /* ================= この端末にまだ無い画像（同期を使っているとき。2026-12-22） =================
+     別の端末で撮った画像は、必要になったときや同期のついでに少しずつ取得する。取得し終わる前にこの端末でバックアップを作ると
+     画像が入らないので、作成の前に取得し、それでも無いものは本人に知らせて「不完全」として扱う。同期を使っていなければ常に0件 */
+  async function notHere() {
+    if (typeof CloudSync === 'undefined' || !CloudSync.missingImages) return [];
+    return CloudSync.missingImages();
+  }
+  async function fetchNotHere(onProgress, isCancelled) {
+    const list = await notHere();
+    for (let i = 0; i < list.length; i++) {
+      if (isCancelled && isCancelled()) break;
+      if (onProgress) onProgress(i + 1, list.length);
+      if (!(await CloudSync.fetchImage(list[i])) && !CloudSync.status().online) break;
+    }
+    return list.length ? (await notHere()).filter(r => !r.del) : [];
+  }
+
   /* ================= 作成 ================= */
   async function imageInventory() {
     // 一覧用の縮小画像（'thumb:<id>'）は端末で作り直せるためバックアップに含めない
@@ -297,6 +332,8 @@ const Backup = (() => {
     data.local = collectLocal();
     const dataBytes = new TextEncoder().encode(JSON.stringify(data));
     const items = await imageInventory();
+    const away = (await notHere()).filter(r => !r.del).map(r => r.id);
+    if (away.length && !opts.allowIncomplete) throw bad('not_here', 'この端末にまだ届いていない画像が ' + away.length + '件あります。通信できる場所で同期してから、もう一度作成してください');
     let unknown = 0;
     for (const it of items) { if (extFor(it.mime) === 'bin') unknown++; }
     const parts = planParts(items, { maxBytes: cfg.maxPartBytes, maxImages: cfg.maxPartImages, firstReserve: dataBytes.length });
@@ -308,6 +345,7 @@ const Backup = (() => {
       total, counts, ids: { tx: data.tx.map(d => d.id), rc: data.rc.map(d => d.id), misc: data.misc.map(d => d.id) },
       parts: parts.map((p, i) => ({ index: i + 1, images: p.map(it => ({ id: it.id, size: it.size, mime: it.mime, path: pathOf(it) })) })),
     };
+    if (away.length) manifest.notHere = away;
     const names = [], unreadable = [];
     // 本人が「除いて作成」を選んだ画像は、データ（ファイル1）の目録にも書いておく（復元時に「元の端末で読めなかった画像」と分かるように）
     if (opts.allowIncomplete && opts.knownUnreadable) manifest.unreadable = opts.knownUnreadable.map(u => ({ id: u.id, size: u.size, mime: u.mime, error: u.error, rescue: u.rescue }));
@@ -352,9 +390,10 @@ const Backup = (() => {
       names.push(name);
     }
     const summary = { backupId, parts: total, counts, files: names, unknownTypes: unknown };
-    if (unreadable.length) {
+    if (unreadable.length || away.length) {
       // 不完全なバックアップ: 最終バックアップ（成功）の記録は更新しない
       summary.incomplete = true;
+      if (away.length) summary.notHere = away.length;
       summary.unreadable = unreadable.map(u => ({ id: u.id, rescue: u.rescue }));
       summary.rescued = unreadable.filter(u => u.rescue).length;
       recordPartial(summary);
@@ -425,6 +464,7 @@ const Backup = (() => {
     for (const id of [...srcBad.keys()]) if (inParts.has(id)) srcBad.delete(id); // 作成時に読めた分は除く
     const rescuedN = [...srcBad.values()].filter(u => u.rescue).length;
     if (srcBad.size) warnings.push('このバックアップは不完全です。作成した端末で読み出せなかった画像 ' + srcBad.size + '件は元の画像が入っていません' + (rescuedN ? '（うち ' + rescuedN + '件は縮小版などの代わりの画像を、この端末に画像が無い場合だけ入れます）' : '') + '。');
+    if (manifest && (manifest.notHere || []).length) warnings.push('このバックアップは不完全です。作成した端末に届いていなかった画像 ' + manifest.notHere.length + '件は入っていません（撮影した端末や同期サーバーには残っています）。');
     if (manifest) {
       if (manifest.backupId !== chk.backupId) throw bad('mixed', '別々の日に作成したバックアップのファイルが混ざっています。');
       for (const mp of manifest.parts || []) {
@@ -515,11 +555,13 @@ const Backup = (() => {
     const d = new Date(iso);
     return d.getFullYear() + '/' + pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
+  /* 不完全なバックアップに入っていないもの */
+  const leftOut = s => [(s.unreadable || []).length ? '読み出せない画像 ' + s.unreadable.length + '件' : '', s.notHere ? 'この端末に届いていない画像 ' + s.notHere + '件' : ''].filter(Boolean).join('・');
   function partialRow(lastAt) {
     const p = readLocal(PARTIAL_KEY);
     if (!p || !p.at || (lastAt && p.at <= lastAt)) return null;
     return h('div', { class: 'bk-row', id: 'bk-partial-row' }, h('span', { class: 'bk-l', text: '不完全なバックアップ' }),
-      h('span', { class: 'bk-v', text: fmtAt(p.at) + '（読み出せない画像 ' + ((p.unreadable || []).length) + '件を除く・' + p.parts + 'ファイル）' }));
+      h('span', { class: 'bk-v', text: fmtAt(p.at) + '（' + leftOut(p) + 'を除く・' + p.parts + 'ファイル）' }));
   }
   function statusCard() {
     const s = status();
@@ -571,17 +613,20 @@ const Backup = (() => {
     const sheet = Sheet.open({ title: '暗号化バックアップを作成', body: h('div', { class: 'stack' }, msg, note, extra, slot), onClose: () => { if (!finished) cancelled = true; } });
     let stage = '画像の確認';
     try {
+      const away = await fetchNotHere((i, n) => { msg.textContent = '別の端末で撮った画像を取得しています… ' + i + ' / ' + n; }, () => cancelled);
+      if (cancelled) throw bad('cancelled', '中止しました');
       const chk = await checkImages((i, n) => { msg.textContent = '画像を確認しています… ' + i + ' / ' + n; });
       if (cancelled) throw bad('cancelled', '中止しました');
       let allowIncomplete = false;
-      if (chk.unreadable.length) {
+      if (chk.unreadable.length || away.length) {
         const nr = chk.unreadable.filter(u => u.rescue).length;
-        msg.textContent = '画像 ' + chk.total + '件のうち ' + chk.unreadable.length + '件を、この端末で読み出せませんでした。';
-        extra.append(unreadableList(chk.unreadable),
+        msg.textContent = [chk.unreadable.length ? '画像 ' + chk.total + '件のうち ' + chk.unreadable.length + '件を、この端末で読み出せませんでした。' : '', away.length ? '別の端末で撮った画像 ' + away.length + '件が、この端末にまだ届いていません。' : ''].filter(Boolean).join('');
+        if (away.length) extra.append(h('p', { class: 'note', id: 'bk-away', text: '通信できる場所で「iPhone と Mac の同期」を行ってから作り直すと、すべての画像が入ります。急ぐときは、撮影した端末でバックアップを作ってください。' }));
+        extra.append(chk.unreadable.length ? unreadableList(chk.unreadable) : h('div'),
           h('p', { class: 'note', text: '「除いて作成」を選ぶと、それ以外のデータ（取引・領収書の情報・ほかの画像すべて）と、代わりの画像（' + nr + '件）を入れた不完全なバックアップを作ります。不完全なバックアップは「最終バックアップ」として記録しません。' }));
         const go = await new Promise(resolve => {
           clear(slot).append(
-            h('button', { type: 'button', class: 'btn primary', id: 'bk-partial', text: '読み出せない画像を除いて作成（不完全）', onclick: () => resolve(true) }),
+            h('button', { type: 'button', class: 'btn primary', id: 'bk-partial', text: (chk.unreadable.length ? '読み出せない画像' : '届いていない画像') + 'を除いて作成（不完全）', onclick: () => resolve(true) }),
             h('button', { type: 'button', class: 'btn', id: 'bk-stop', text: '作成しない', onclick: () => resolve(false) }));
           const iv = setInterval(() => { if (cancelled) { clearInterval(iv); resolve(false); } }, 300);
         });
@@ -608,8 +653,8 @@ const Backup = (() => {
       });
       finished = true;
       if (sum.incomplete) {
-        msg.textContent = '不完全なバックアップを作成しました（' + sum.parts + ' ファイル）。読み出せない画像 ' + sum.unreadable.length + '件は元の画像が入っていません（代わりの画像 ' + sum.rescued + '件）。最終バックアップの記録は更新していません。';
-        toast('不完全なバックアップを保存しました（読み出せない画像 ' + sum.unreadable.length + '件を除く）', 'warn');
+        msg.textContent = '不完全なバックアップを作成しました（' + sum.parts + ' ファイル）。' + leftOut(sum) + 'は元の画像が入っていません（代わりの画像 ' + sum.rescued + '件）。最終バックアップの記録は更新していません。';
+        toast('不完全なバックアップを保存しました（' + leftOut(sum) + 'を除く）', 'warn');
       } else {
         msg.textContent = 'バックアップが完了しました（' + sum.parts + ' ファイル）';
         toast('暗号化バックアップを保存しました（' + sum.parts + 'ファイル）', 'ok');

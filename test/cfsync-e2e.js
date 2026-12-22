@@ -343,6 +343,89 @@ async function step(name, f) {
     await evalp(a, async () => { Store.hardDelete('tx', 'st-2'); await Store.flush(); }); await sync(a); await idle(a); // 完全削除は、もう一方の端末ではごみ箱に残る仕様（C12 の比較のため、こちらも消す）
   });
 
+  await step('C16. 設定の合わせ方：バックアップの記録だけがある新しい端末が、カテゴリー・登録カード・学習内容を消さない。両方で設定を変えても項目ごとに残る', async () => {
+    await evalp(a, async () => { const S = Store.st.settings; Store.saveSettings({ expCats: S.expCats.concat([{ name: '独自カテゴリー', sport: true }]), cards: [{ id: 'cd1', name: '架空カード', last4: '1234' }], payeeLearned: { x: 1 } }); await Store.flush(); });
+    await sync(a); await idle(a);
+    const D = await launch('settings-mac'), d = D.page;
+    await d.waitForTimeout(30);
+    await evalp(d, async () => { Backup.recordSuccess({ parts: 1 }); await Store.flush(); }); // iPhone の設定より新しい、中身のほとんど無い設定
+    await connect(d, { first: true }); await sync(d); await idle(d); await sync(a); await idle(a);
+    const get = p => evalp(p, () => { const s = Store.st.settings; return { cat: s.expCats.some(c => c.name === '独自カテゴリー'), card: (s.cards || []).map(c => c.id).join(), learn: s.payeeLearned && s.payeeLearned.x, last: !!s.lastBackup }; });
+    for (const p of [a, d]) assert.deepStrictEqual(await get(p), { cat: true, card: 'cd1', learn: 1, last: true }, '設定が消えた');
+    assert.strictEqual(await evalp(d, () => CloudSync.conflicts().filter(c => c.rid === 'settings').length), 0, '失われた値が無いのに競合扱いになった');
+    // 両方で別々の設定を変える → どちらも残る
+    await evalp(a, async () => { Store.saveSettings({ cards: Store.st.settings.cards.concat([{ id: 'cd2', name: '架空カード2' }]) }); await Store.flush(); });
+    await evalp(d, async () => { Store.saveSettings({ cards: Store.st.settings.cards.concat([{ id: 'cd3', name: '架空カード3' }]), company: '架空の会社' }); await Store.flush(); });
+    await sync(a); await idle(a); await sync(d); await idle(d); await sync(a); await idle(a);
+    for (const p of [a, d]) assert.deepStrictEqual(await evalp(p, () => [Store.st.settings.cards.map(c => c.id).sort().join(), Store.st.settings.company]), ['cd1,cd2,cd3', '架空の会社']);
+    await D.ctx.close();
+    // 同じ原因の点検：先にバックアップの記録だけができている新しい端末に、暗号化バックアップを復元しても、設定が入る（反対に、この端末の設定も消えない）
+    const PW2 = 'settings-restore-1';
+    const bk = p => evalp(p, async pw => { let b64; await Backup.create(pw, { onPart: async ({ blob }) => { const u = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); b64 = btoa(s); } }); return b64; }, PW2);
+    const rs = (p, b64) => evalp(p, async ([b64, pw]) => { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); const r = await Backup.restore([new File([u], 'x.keihibackup')], pw); await r.apply(); await Store.flush(); }, [b64, PW2]);
+    const R = await launch('restore-mac'), full = await bk(a), cards = p => evalp(p, () => (Store.st.settings.cards || []).map(c => c.id).sort().join() + '/' + Store.st.settings.expCats.some(c => c.name === '独自カテゴリー'));
+    await R.page.waitForTimeout(30); const thin = await bk(R.page); // full より新しい、中身のほとんど無い設定
+    await rs(R.page, full); assert.strictEqual(await cards(R.page), 'cd1,cd2,cd3/true', '復元で設定が入らない');
+    await rs(a, thin); assert.strictEqual(await cards(a), 'cd1,cd2,cd3/true', '復元で設定が消えた');
+    await R.ctx.close(); await sync(a); await idle(a);
+  });
+
+  await step('C17. 同期の設定をいったん消し、その間に変更してから設定し直しても、変更が失われずに送られる', async () => {
+    await putTx(a, { id: 'rs1', payee: '元の内容', amount: 1, jpy: 1 }); await putTx(a, { id: 'rs2', payee: '元の内容', amount: 1, jpy: 1 });
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    await a.waitForTimeout(1500); const n = S.requests; // 画像の先読みなどが終わってから数える
+    await evalp(a, async () => { CloudSync.clearConfig(); for (const id of ['rs1', 'rs2']) Store.put('tx', Object.assign({}, Store.st.tx.get(id), { payee: '停止中に変更' })); await Store.flush(); });
+    await a.waitForTimeout(300); assert.strictEqual(S.requests, n, '設定を消したのに通信した');
+    await evalp(b, async () => { Store.put('tx', Object.assign({}, Store.st.tx.get('rs2'), { payee: 'もう一方で変更' })); await Store.flush(); }); await sync(b); await idle(b);
+    await a.reload({ waitUntil: 'networkidle' }); await a.waitForSelector('#app:not([hidden])');
+    await evalp(a, async url => { const s = AI.cfg().session; CloudSync.configure({ type: 'cf', url }); AI.setCfg({ session: s }); await CloudSync.signInCf(); }, PROXY);
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    assert.strictEqual((await tx(b, 'rs1')).payee, '停止中に変更', '停止中の変更が送られていない');
+    const c = await evalp(a, () => CloudSync.conflicts().filter(c => c.rid === 'rs2').map(c => [c.local.payee, c.remote.payee].sort().join('/')));
+    assert.deepStrictEqual(c, ['もう一方で変更/停止中に変更'], '食い違いの一方が黙って消えた');
+  });
+
+  await step('C18. Mac で2つのタブを開いていても、片方の変更をもう片方が消さない（設定・取引・受信した内容・送信待ち）', async () => {
+    const b2 = await B.ctx.newPage(); await b2.goto(BASE, { waitUntil: 'networkidle' }); await b2.waitForSelector('#app:not([hidden])');
+    await evalp(b, async () => { Store.saveSettings({ company: 'タブ1の会社' }); Store.put('tx', { id: 'tab1', kind: 'exp', date: '2026-11-20', cur: 'JPY', rate: 1, amount: 10, jpy: 10, payee: 'タブ1' }); await Store.flush(); });
+    await b2.waitForFunction(() => Store.st.tx.has('tab1') && Store.st.settings.company === 'タブ1の会社', null, { timeout: 5000 });
+    assert.strictEqual(await evalp(b2, () => CloudSync._outbox.has('tx:tab1')), true, '送信待ちが共有されていない');
+    await evalp(b2, async () => { Store.saveSettings({ rates: { USD: 150 } }); await Store.flush(); });
+    await b.waitForFunction(() => (Store.st.settings.rates || {}).USD === 150, null, { timeout: 5000 });
+    assert.strictEqual(await evalp(b, () => Store.st.settings.company), 'タブ1の会社', '古い設定で上書きされた');
+    await sync(b2); await sync(b);
+    for (const p of [b, b2]) assert.strictEqual(await evalp(p, () => CloudSync.status().pending), 0);
+    await putTx(a, { id: 'tab2', payee: 'iPhone から', amount: 20, jpy: 20 }); await sync(a); await idle(a); await sync(b2);
+    await b.waitForFunction(() => Store.st.tx.has('tab2'), null, { timeout: 5000 });
+    await Promise.all([sync(b), sync(b2)]);
+    assert.strictEqual(serverRows().filter(r => r.id === 'tab1').length, 1);
+    await b2.close();
+  });
+
+  await step('C19. まだ届いていない画像がある端末のバックアップ：先に取得して全部入れる。取得できなければ「不完全」と知らせ、成功として記録しない', async () => {
+    const add = async id => { await saveImg(a, id, 'png'); await sync(a); await idle(a); };
+    // 取得しないまま受信した状態を作る（画像の先読みを止める）
+    const recvOnly = async id => { S.down = 0; await sync(b); await idle(b); await b.waitForTimeout(500); await evalp(b, id => DB.delete('images', id), id); };
+    await add('rc-away1'); await recvOnly('rc-away1');
+    const make = async () => {
+      await b.goto(BASE + '#export'); await evalp(b, () => { window.__sum = undefined; Store.download = async () => ({ status: 'saved' }); Backup.runCreateUI().then(r => { window.__sum = r; }); });
+      await b.waitForSelector('#pwd-1'); await b.fill('#pwd-1', 'cfsync-away-pw-1'); await b.fill('#pwd-2', 'cfsync-away-pw-1'); await b.click('.sheet-foot button:has-text("OK")');
+    };
+    const before = await evalp(b, () => Backup.status().lastAt);
+    await make(); await b.waitForSelector('#bk-done');
+    let sum = await evalp(b, () => window.__sum);
+    assert.ok(sum && !sum.incomplete, '取得できるのに不完全になった'); assert.ok(await evalp(b, async () => !!(await DB.get('images', 'rc-away1'))), '画像を取得していない');
+    const ok = await evalp(b, () => Backup.status().lastAt); assert.notStrictEqual(ok, before);
+    await b.click('#bk-done');
+    await add('rc-away2'); await recvOnly('rc-away2'); S.down = 1;
+    await make(); await b.waitForSelector('#bk-away', { timeout: 30000 }); await b.click('#bk-partial'); await b.waitForSelector('#bk-done');
+    sum = await evalp(b, () => window.__sum);
+    assert.ok(sum.incomplete && sum.notHere === 1); assert.strictEqual(await evalp(b, () => Backup.status().lastAt), ok, '不完全なバックアップを成功として記録した');
+    assert.ok(/届いていない画像 1件/.test(await b.textContent('#bk-progress')));
+    await b.click('#bk-done'); S.down = 0;
+    await sync(b); await idle(b);
+  });
+
   await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {
     await sync(a); await idle(a); await sync(b); await idle(b); await sync(a); await idle(a);
     const snap = p => evalp(p, () => [...Store.st.tx.values()].map(t => t.id + ':' + (t.payee || '') + ':' + (t.amount || 0) + ':' + (t.del ? 'D' : '')).sort());
