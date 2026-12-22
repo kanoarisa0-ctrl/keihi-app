@@ -77,7 +77,7 @@
 | 項目 | 状態・理由 |
 |---|---|
 | ~~v2.4.0 の本番公開~~ | **完了**（2026-12-03 公開。以後 v2.14.1 まで公開済み。2026-12-10 の整理で取り消し線にした） |
-| PRIVATE STUDIO 用の費用の書き出し（K-41） | **実装・自動テスト済み（studio S1〜S7・unit、STUDIO の取り込み SQL との通し確認）・未公開・実機未確認**（2026-12-22）。`js/studio.js`。仕様と STUDIO 側への提案は docs/INTEGRATION_SPEC.md 6章 |
+| PRIVATE STUDIO 用の費用の書き出し（K-41） | **実装・自動テスト済み（studio S1〜S7・unit、STUDIO の取り込み SQL との通し確認）・未公開・実機未確認**（2026-12-22）。`js/studio.js`。仕様と STUDIO 側の修正は docs/INTEGRATION_SPEC.md 6章 |
 | 請求書の読み取り・再取り込み（K-39） | **`develop` 統合済み（2026-12-21、PR 19。GitHub Actions の `npm test` 全件合格）・未公開・実機未確認**。reimport の WebKit は K-40 で `npm test` に追加。Claude API の指示文の変更は中継サーバーを公開し直すまで AI自動には入らない（ChatGPT はアプリの公開で入る） |
 | 予納金・遠征費精算の管理（K-40） | **実装・自動テスト済み（billing B1〜B8 を Chromium で合格・WebKit は PR の GitHub Actions・unit）・未公開・実機未確認**（2026-12-21、本人の回答 Q1〜Q4 で確定。`js/billing.js`）。既存の支出は書き換えない（`payStatus` が無ければ支払済み）。既知の制限：内訳ごとに分けた請求のカード明細の照合は手動の「複数の支出で1件の決済」で選ぶ。（以前の状態：方針の案だけ・本人の回答待ち） |
 | スクリーンショット・領収書のまとめ取り込み（K-38） | **`develop` 統合済み（PR 11）・実装・自動テスト済み（模擬の AI の回答）・未公開・実機未確認**（2026-12-17。同日の追加の指示で返金（元の支出に記録）・割引・手数料・読み取り結果の保持（`rc.shotRes`）と確認画面での修正を追加）。本物の AI（Claude・ChatGPT）での読み取り精度（決済履歴の一覧の複数の決済・中国語の店名の別名・カード番号の下4桁）は、本人の承認後に実際の画像で確認が必要。WebKit の shots-e2e はこの環境で未実行（GitHub Actions で実行） |
@@ -157,7 +157,7 @@
 - Claude API（⑤）：**2026-12-21 回1 完了**：登録コード・APIキーを Cloudflare の Secret に登録（本人が再発行して暗号化を確認）、iPhone でパスキー登録、「接続・利用額を確認」で利用額 $0.0000・上限 $1・登録端末1台。設定画面の「画像を送ることへの同意」「撮影後すぐに読み取る」はオフのまま（画像は未送信・費用0）。次は回2（暗号化バックアップ・まとめて承認）。（以下は経緯）**2026-12-17 時点：中継サーバーは公開済み（登録コード・APIキーは未登録＝誰も使えない）。本人の次の操作は docs/AI_SETUP_STEPS.md 1章の①〜⑥（画像は送らない）、⑦同期・⑧5枚の試験は承認の後**。（以下は経緯）2026-12-16 時点で本人の設定は Console（上限 $1・Ultra 付帯クレジット）・Cloudflare の MY FINANCE 専用アカウント・APIトークン（MY FINANCE だけに限定）・GitHub のシークレット（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）まで完了。シークレットを使うのは `deploy-worker.yml` だけで、アプリの公開（`deploy.yml`）・テスト（`test.yml`）は使わない（既存の自動処理への影響なし）。次は**中継サーバーの公開の承認**（`deploy/worker` への push。公開の前にトークンが MY FINANCE だけに限定されていること・workers.dev のサブドメインを自動で確認し、違えば何も変えずに止まる）→ Cloudflare の画面で `SETUP_CODE`・`ANTHROPIC_API_KEY` を登録 → アプリの設定・Face ID → 5枚の試験（外部送信の承認）。2026-12-16 夜：カード明細を Claude API で自動で読み取る機能（`/v1/extract-statement`・`AI.readStatement`）、今月の利用額の表示を追加（実装済み・模擬テスト済み・実機未確認・未公開）。Ultra 解約（2027年1月予定）前後の運用と維持費は docs/AI_COST_PLAN.md。`deploy/worker` への push は Claude の実行環境の安全機能で止まったため、本人の承認で再実行する
 - まとめ取り込み（K-38、`develop` 統合済み・未公開）：本番公開の後に、海外遠征の画像で試して報告する（DEVICE_CHECK C8）。本物の AI での読み取り精度の確認は、実際の領収書を外部に送るので本人の承認後
 - 請求書の読み取り・再取り込み（K-39、2026-12-21）：`develop` に統合済み（PR 19）→ 次の本番公開の後に、実際の請求書で読み取り・失敗時の再取り込みを確認（DEVICE_CHECK C9）
-- PRIVATE STUDIO 用の費用の書き出し（K-41）：PR の全テスト合格を確認 → 本番公開は本人の承認後 → 実機で書き出しと STUDIO での取り込みを確認（DEVICE_CHECK C11）。STUDIO 側の変更の提案は PRIVATE STUDIO のプロジェクトで判断
+- PRIVATE STUDIO 用の費用の書き出し（K-41）：PR の全テスト合格を確認 → 本番公開は本人の承認後 → 実機で書き出しと STUDIO での取り込みを確認（DEVICE_CHECK C11）。STUDIO 側の修正は PRIVATE STUDIO のプロジェクトで対応
 - 予納金・遠征費精算の管理（K-40）：PR を確認して `develop` に統合 → 次の本番公開の後に、実際の予納金の請求書・振込明細・遠征後の請求書で確認（DEVICE_CHECK C10）。（以前：Q1〜Q4 に答える → 2026-12-21 回答済み）
 - 提出先の精算書の書式（⑥）：共有できるときに（個人情報は伏せる）
 
