@@ -269,6 +269,64 @@ const server = http.createServer((req, res) => {
     await ctx2.close();
   });
 
+  if (v2150Dir) await step('M6. 公開の予行：本番 v2.15.0 の端末が v2.17.0 に更新され、すべての記録・画像・設定・バックアップの記録が1件も変わらない。同期を始める前なら、v2.15.0 に戻しても、もう一度更新しても失われない', async () => {
+    root = v2150Dir;
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));
+    const ready = () => page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+    const newVer = /APP_VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(ROOT_NEW, 'js/core.js'), 'utf8'))[1];
+    /* 保存されている内容を IndexedDB から直接読む（画像は中身のハッシュ） */
+    const dump = () => page.evaluate(async () => {
+      const out = {};
+      for (const s of ['tx', 'rc', 'misc', 'syncQueue']) out[s] = (await DB.getAll(s)).sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
+      out.images = [];
+      for (const r of (await DB.getAll('images')).filter(r => !String(r.id).startsWith('thumb:'))) out.images.push([r.id, r.blob.type, [...new Uint8Array(await crypto.subtle.digest('SHA-256', await r.blob.arrayBuffer()))].join()]);
+      out.local = ['kh_user_id', 'kh_last', 'kh_ai_cfg', 'kh_ai_batches', 'kh_backup_status'].map(k => localStorage.getItem(k));
+      return JSON.stringify(out);
+    });
+    const swap = async (dir, ver) => {
+      root = dir; const end = Date.now() + 60000; let v = '';
+      while (Date.now() < end && v !== ver) {
+        try { await page.reload({ waitUntil: 'networkidle' }); await ready(); await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); }).catch(() => {}); await page.waitForTimeout(1200); v = await page.evaluate(() => APP_VERSION); } catch (e) { /* 切り替えの途中 */ }
+      }
+      assert.strictEqual(v, ver, '版が切り替わらない'); await page.waitForFunction(() => Store.st && Store.st.status === 'ready', null, { timeout: 20000 });
+    };
+    const same = (a, b, msg) => { if (a === b) return; let i = 0; while (a[i] === b[i]) i++; assert.fail(msg + '：' + a.slice(Math.max(0, i - 150), i + 120) + '\n  ← 前：' + b.slice(Math.max(0, i - 60), i + 120)); };
+    const visit = async () => { for (const x of ['home', 'tx', 'receipts', 'analysis', 'settle', 'card', 'trips', 'projects', 'tax', 'export', 'config', 'trash', 'more']) { await page.evaluate(h => { location.hash = h; }, x); await page.waitForTimeout(150); } };
+    await page.goto(BASE, { waitUntil: 'networkidle' }); await ready();
+    await page.evaluate(async () => {
+      const png = async t => { const c = document.createElement('canvas'); c.width = 200; c.height = 120; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 200, 120); g.fillStyle = '#000'; g.fillText(t, 5, 50); return new Promise(r => c.toBlob(r, 'image/png')); };
+      Store.put('misc', { id: 'm6-trip', _t: 'trip', name: '架空オープン', kind: '大会', start: '2026-12-01', end: '2026-12-03', country: '香港' });
+      for (let i = 0; i < 30; i++) {
+        const b = i % 5 ? await png('2026/12/01 No.' + i) : new Blob(['%PDF-1.4\n% ' + i], { type: 'application/pdf' });
+        Store.put('rc', Object.assign({ id: 'm6-rc' + i, status: 'done', name: 'r' + i, size: b.size, txId: 'm6-t' + i }, await Store.saveImage('m6-rc' + i, b)));
+        Store.put('tx', { id: 'm6-t' + i, kind: 'exp', date: '2026-12-01', amount: 1000 + i, cur: i % 3 ? 'JPY' : 'HKD', rate: i % 3 ? 1 : 19.5, jpy: i % 3 ? 1000 + i : Math.round((1000 + i) * 19.5), payee: '架空の店' + i, cat: '独自カテゴリー', method: '架空カード', card: 'c1', burden: 'self', tax: 'review', tripId: 'm6-trip', receiptIds: ['m6-rc' + i] });
+      }
+      Store.put('tx', Object.assign({}, Store.st.tx.get('m6-t1'), { payStatus: 'unpaid', dueDate: '2026-12-31', bill: { doc: 'invoice', stage: 'deposit' } }));
+      Store.trash('tx', 'm6-t2');
+      const S = Store.st.settings; Store.saveSettings({ expCats: S.expCats.concat([{ name: '独自カテゴリー', sport: true }]), cards: [{ id: 'c1', name: '架空カード', last4: '1234' }], cardAlias: { a: 'b' }, cardFps: { f1: 1 }, payeeLearned: { x: { cat: '食費' } }, company: '架空の会社' });
+      localStorage.setItem('kh_ai_cfg', JSON.stringify({ mode: 'chatgpt', proxyUrl: 'https://example.invalid', session: null }));
+      Backup.recordSuccess({ parts: 1, counts: { tx: 30, rc: 30, images: 30 } });
+      await Store.flush();
+    });
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 30000 }).catch(() => {});
+    await page.reload({ waitUntil: 'networkidle' }); await ready(); await visit();   /* v2.15.0 自身が補う初期値を入れてから比べる */
+    await page.waitForTimeout(800);
+    const before = await dump();
+    await swap(ROOT_NEW, newVer);
+    same(await dump(), before, '更新で保存した内容が変わった');
+    await visit();
+    same(await dump(), before, '画面を開いただけで内容が変わった');
+    await page.evaluate(async () => { Store.put('tx', { id: 'm6-new', kind: 'exp', date: '2026-12-28', amount: 1, cur: 'JPY', rate: 1, jpy: 1, payee: '更新後', receiptIds: [] }); Store.saveSettings({ rates: { USD: 150 } }); await Store.flush(); });
+    const after = await dump();
+    await swap(v2150Dir, '2.15.0'); await visit();
+    same(await dump(), after, 'v2.15.0 に戻すと内容が変わった');
+    await swap(ROOT_NEW, newVer);
+    same(await dump(), after, 'もう一度更新すると内容が変わった');
+    assert.deepStrictEqual(errors.filter(e => !/Failed to fetch|NetworkError|Load failed/.test(e)), []);
+    await ctx.close();
+  });
+
   await step('M2. 最初期（DB version 2：misc にキー指定なし・images のキーが assetId・settings ストアあり）のデータベースからでも、データを消さずに移行して保存できる', async () => {
     root = ROOT_NEW;
     const ctx = await browser.newContext({ serviceWorkers: 'block' });
