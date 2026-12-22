@@ -16,3 +16,4 @@ test/out-bulk/
 test/out-cardimp/
 test/out-cmsafe/
 test/out-update/
+test/out-bkread-*/
