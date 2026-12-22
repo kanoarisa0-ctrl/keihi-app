@@ -21,6 +21,8 @@ MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホ�
 
 ## 2. 公開の手順（毎回）
 
+> **2026-12-22〜：`develop` には公開保留の PRIVATE STUDIO 用の書き出し（K-41）が入っている。公開条件がそろうまで `develop` を `main` に反映しない。** 本番の修正だけを公開するときは、`main` から `release/vX.Y.Z` を作る（PROGRESS.md 3章 5a）。その場合、下の 1 と 5 の `develop` は `release/vX.Y.Z` に読み替え、公開後に `main` を `develop` に取り込む
+
 1. 作業用ブランチ（`develop` から作成）で変更 → `develop` 宛てのプルリクエスト → `develop` に集める（2026-12-10〜、PROGRESS.md 3章）。公開する内容は `develop` で `node --check js/*.js` → `npm test`（全ファイル合格）。`worker/` を変えたら `npm run test:worker`
 2. 版数を上げる（機能追加時）：`js/core.js` の `APP_VERSION`、`service-worker.js` の `APP_VERSION`、`package.json` の `version` を**同じ値**に（単体テストで検査）
 3. CHANGELOG.md・HANDOFF.md ほか関連資料を更新
