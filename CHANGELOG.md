@@ -94,7 +94,7 @@
 
 ---
 
-## v2.15.0 — 公開の準備（2026-12-21。`main` への反映は本人の暗号化バックアップの確認と「公開して」の指示の後）
+## v2.15.0 — 公開済み（2026-12-22、PR #23・merge commit 9441bcb。本人の暗号化バックアップの保存の連絡と承認の後。GitHub Actions の公開・デプロイ状態 success）
 - 版数を 2.15.0 に（`js/core.js`・`service-worker.js`・`package.json`）。中身は下の「未公開（`develop`）」の各節：予納金・遠征費の精算（K-40）・請求書の読み取りと再取り込み（K-39）・スクショのまとめ取り込み（K-38）・同期の画面（Cloudflare、K-36）・Claude API の導入準備・自動更新の前に保存を待つ修正（69）。本番 v2.14.3 の暗号化バックアップの修正（73、2026-12-22 に develop へ取り込み・PR 28）も含む
 - 公開前の安全確認：docs/RELEASE_SAFETY_CHECK.md（2026-12-21 に K-40 まで再確認。manifest・アイコン・IndexedDB は変更なし）。手順：docs/OWNER_RUNBOOK.md の S2
 
