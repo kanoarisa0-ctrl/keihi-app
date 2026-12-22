@@ -50,12 +50,15 @@ async function main() {
   const exportNow = async (setup, name) => {
     await page.clock.setFixedTime(new Date(clock += 60000)); // 書き出すたびに時刻が進む
     await openSheet(); if (setup) await setup();
+    const shown = async () => (await page.textContent('#st-sum b')).replace(/[^\d-]/g, ''), before = await shown();
     const [d] = await Promise.all([page.waitForEvent('download'), page.click('#st-go')]);
     assert.ok(/^private-studio-finance-\d{8}-\d{6}\.json$/.test(d.suggestedFilename()), d.suggestedFilename());
     const f = path.join(OUT, 'studio-' + (WEBKIT ? 'wk-' : '') + (++nFile) + '-' + name + '.json'); await d.saveAs(f);
     await page.waitForSelector('#st-done');
     const j = JSON.parse(fs.readFileSync(f, 'utf8'));
     assert.ok(/T.*(Z|[+-]\d\d:\d\d)$/.test(j.exported_at) && j.exported_at > lastAt, '書き出し日時が前のファイルより新しくない'); lastAt = j.exported_at;
+    // 画面の合計＝ファイルの全行の合計（取り込み先の確認画面の「合計」と見比べる数字）
+    const sum = String(j.costs.reduce((a, c) => a + c.amount_yen, 0)); assert.strictEqual(before, sum); assert.strictEqual(await shown(), sum);
     return j;
   };
   const shot = async n => { await page.waitForTimeout(400); await page.screenshot({ path: path.join(OUT, 'studio' + (WEBKIT ? '-wk' : '') + '-' + n + '.png') }); };
@@ -146,6 +149,11 @@ async function main() {
     const m = await exportNow(async () => { await page.click('#st-mode [data-v=all]'); await page.waitForSelector('#st-n-free'); await shot('4-all'); }, 'unlinked');
     assert.deepStrictEqual(['t_free', 't_b2'].map(i => [cost(m, i).event_id, cost(m, i).amount_yen]), [['#free', 700], ['#free', 3000]]);
     assert.strictEqual(total(m, 'ev_a'), await appTotal('ev_a'));
+    // 「大会・遠征の費用だけ」でも、以前に書き出した結び付いていない費用が変わると入る。遠征別の合計とはずれるが、画面の合計には入る（exportNow の検査）
+    await patch('t_free', { amount: 800, jpy: 800 });
+    const f = await exportNow(null, 'free-changed');
+    assert.deepStrictEqual([cost(f, 't_free').event_id, cost(f, 't_free').amount_yen], ['#free', 800]);
+    assert.ok(f.costs.reduce((a, c) => a + c.amount_yen, 0) > f.events.reduce((a, e) => a + total(f, e.id), 0));
   });
 
   await step('S6. 控えを保存できないときはファイルを作らない', async () => {

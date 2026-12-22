@@ -170,6 +170,9 @@ const StudioExport = (() => {
   const totalList = p => h('div', { class: 'tx-list', id: 'st-totals' }, p.totals.map(t => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: t.name }), h('span', { class: 'tx-sub', text: '費用 ' + t.n + '件' })), h('span', { text: yen(t.total) }))));
   const countText = p => '大会・遠征 ' + p.file.events.length + '件・費用 ' + p.file.costs.length + '件';
 
+  /* 取り込み先の確認画面の「合計」は、ファイルの全行の合計（遠征に結び付いていない費用も含む）。本人が足し算をせずに見比べられるように、同じ数字を出す */
+  const sumLine = p => h('p', { id: 'st-sum' }, h('b', { text: '合計 ' + yen(p.file.costs.reduce((s, c) => s + c.amount_yen, 0)) }), h('span', { class: 'note', text: '　PRIVATE STUDIO の確認画面の「合計」と同じになります' }));
+
   function open() {
     const td = today(), starts = Store.all('trip').map(t => t.start).filter(Boolean);
     const years = f => [...new Set([f(td), ...starts.map(f)])].sort((a, b) => b - a);
@@ -184,7 +187,7 @@ const StudioExport = (() => {
       Sheet.open({ title: '書き出しました', body: h('div', { class: 'stack', id: 'st-done' },
         h('p', { text: countText(p) + 'を書き出しました。' }),
         h('p', { class: 'note', text: 'PRIVATE STUDIO の「活動の記録 › MY FINANCE・MY FENCING から読み込む」で、このファイルを選んでください。いつも一番新しいファイルを使ってください。' }),
-        noteLines(p), totalList(p)) });
+        sumLine(p), noteLines(p), totalList(p)) });
     } });
     const draw = () => {
       const p = make(period, mode), badRange = period.type === 'custom' && period.from && period.to && period.from > period.to;
@@ -193,6 +196,7 @@ const StudioExport = (() => {
       if (badRange) { pv.append(h('p', { class: 'note warn-note', text: '終了日は開始日以降にしてください' })); return; }
       pv.append(h('p', { id: 'st-count', text: p.file.costs.length ? countText(p) + 'を書き出します' : 'この条件で書き出す費用はありません' }));
       if (p.tooMany) pv.append(h('p', { class: 'note warn-note', text: '1つのファイルは' + StudioCore.MAX_ROWS + '行までです。期間を短くしてください' }));
+      if (p.file.costs.length) pv.append(sumLine(p));
       pv.append(...noteLines(p), totalList(p));
     };
     const drawPeriod = () => {
