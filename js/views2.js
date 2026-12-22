@@ -290,7 +290,8 @@ App.views.export = root => {
         btn('暗号化バックアップを作成', { icon: 'down', cls: 'primary', id: 'bk-enc-make', onclick: async () => {
           const btnEl = $('#bk-enc-make'); if (btnEl) btnEl.disabled = true;
           try { await Backup.runCreateUI(); } finally { if (btnEl) btnEl.disabled = false; refresh(); }
-        } }))));
+        } }),
+        btn('画像の読み出しを確認', { id: 'bk-check', onclick: () => Backup.runCheckUI() }))));
     const doRestore = async data => {
       const plan = Store.planRestore(data);
       if (!plan) { toast('このアプリのバックアップファイルではありません', 'err'); return; }
