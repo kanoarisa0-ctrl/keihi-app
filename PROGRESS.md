@@ -46,6 +46,7 @@ main（本番。push ＝ 本人の iPhone に配信）
 3. 同じファイル（特に HANDOFF.md・TODO.md・CHANGELOG.md・MASTER_BRIEF.md・`js/views3.js` など）を複数の作業が変えるときは、先に片方を `develop` へ入れてから、もう片方を `develop` の最新に合わせる。資料の衝突は、両方の記述を残す方向で解決する
 4. **`main` への反映（＝本番公開）は、本人の暗号化バックアップの確認と明示的な公開の指示の後だけ**。並行作業の調整のために勝手に `main` へ反映しない。公開は `develop` → `main`（DEPLOYMENT_GUIDE.md）
 5. force push・履歴の書き換えはしない
+5a. **本番の版だけを直して公開するとき（`develop` に公開保留の機能があるとき。2026-12-22〜）**：`develop` からではなく **`main` から `release/vX.Y.Z` を作り**、その不具合の修正と版数だけを入れて `main` 宛ての PR を作る（全テストは PR で自動実行）。公開後に `main` を `develop` に取り込む。`develop` をそのまま `main` に反映すると、保留中の PRIVATE STUDIO 用の書き出し（K-41）まで公開されるため、**K-41 の公開条件がそろうまで `develop` → `main` はしない**（2026-12-22 に手順を予行：`main` に書き出し機能が無いこと・修正だけの版が作れてテストに通ること・`develop` へ衝突なく戻せることを確認）
 6. 古いブランチ：`feature/update-management`（2026-12-09 まで使った開発ブランチ。`main` と同一）、`handoff/2026-12-02-docs`・`release/v2.2.0`（`main` に含まれる）。消さずに残す。新しい作業には使わない
 
 ## 4. 作業（スレッド）の一覧と依存関係
