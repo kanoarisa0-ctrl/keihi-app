@@ -87,7 +87,7 @@ const IO = (() => {
       '収入区分別集計': incCls, '経費カテゴリー別': expCatRows,
       '明細': detail, '未確認一覧': unconfirmed.length ? unconfirmed : [{ '日付': '', '確認事項': '未確認の取引はありません' }],
       '仕訳（会計ソフト用）': Fin.journalRows(r, acc),
-      '修正履歴': (h => h.length ? h : [{ '変更日時': '', '項目': '修正履歴はありません' }])(Fin.historyRows([...Store.st.tx.values()], year).map(x => ({ '変更日時': localDate(x.at) + ' ' + String(x.at).slice(11, 16), '取引日': x.t.date, '支払先/支払元': x.t.payee || '', '項目': x.label, '変更前': x.from, '変更後': x.to, 'ID': x.t.id }))),
+      '修正履歴': (h => h.length ? h : [{ '変更日時': '', '項目': '修正履歴はありません' }])(Fin.historyRows([...Store.st.tx.values()], year).map(x => ({ '変更日時': localDate(x.at) + ' ' + localTime(x.at), '取引日': x.t.date, '支払先/支払元': x.t.payee || '', '項目': x.label, '変更前': x.from, '変更後': x.to, 'ID': x.t.id }))),
       '収入(申告対象)': withTax(inc), '経費(申告対象)': withTax(exp),
       '収入カテゴリー別': Object.entries(r.incByCat).map(([k, v]) => ({ 'カテゴリー': k, '金額': v })),
       '要確認': txRows(r.review), '申告対象外': txRows(r.excluded),
@@ -101,10 +101,11 @@ const IO = (() => {
     const rows = Fin.journalRows(r, Fin.accounts(Store.st.settings));
     return rows.length ? csvText(rows) : csvText([{ '日付': '', '借方勘定科目': '', '借方金額': '', '貸方勘定科目': '', '貸方金額': '', '摘要': '', '取引先': '', '税区分': '' }]);
   }
-  async function receiptsZip(year, ids) {
+  /* dateOf: 年を判定する日付（既定は取引の日付。申告の画面は経費計上日で、Excel の「領収書一覧」と同じ範囲にする） */
+  async function receiptsZip(year, ids, dateOf) {
     try { await loadLib('jszip'); } catch (e) { /* 読み込み済み */ }
     const zip = new JSZip(); let n = 0, miss = 0, only = ids ? new Set(ids) : null;
-    const list = Store.rcs().filter(rc => { if (only) return only.has(rc.id); if (!year) return true; const t = rc.txId && Store.st.tx.get(rc.txId); return ((t && t.date) || localDate(rc.created)).startsWith(String(year)); });
+    const list = Store.rcs().filter(rc => { if (only) return only.has(rc.id); if (!year) return true; const t = rc.txId && Store.st.tx.get(rc.txId); return ((t && (dateOf ? dateOf(t) : t.date)) || localDate(rc.created)).startsWith(String(year)); });
     for (const rc of list) {
       try {
         const b = await Store.imageBlob(rc); if (!b) { miss++; continue; }

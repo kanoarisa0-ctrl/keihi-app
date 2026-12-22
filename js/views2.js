@@ -2,7 +2,8 @@
 'use strict';
 
 /* ================= 応援プロジェクト・チケット ================= */
-function addMonths(d, n) { const x = new Date(d + 'T00:00:00'); x.setMonth(x.getMonth() + n); return x.getFullYear() + '-' + pad2(x.getMonth() + 1) + '-' + pad2(x.getDate()); }
+function addMonths(d, n) { const x = new Date(d + 'T00:00:00'), day = x.getDate(); x.setMonth(x.getMonth() + n); if (x.getDate() !== day) x.setDate(0); // 8/31 の6か月後は 2月の末日（翌月へはみ出さない）
+  return x.getFullYear() + '-' + pad2(x.getMonth() + 1) + '-' + pad2(x.getDate()); }
 function openSupForm(sup) {
   const cfg = Store.st.settings.ticket, s = sup || { id: uid('s'), _t: 'sup', date: today(), amount: cfg.unitPrice, payStatus: 'unpaid' };
   const name = inp('sp-name', 'text', s.name || ''), contact = inp('sp-contact', 'text', s.contact || '', { placeholder: 'メール・電話など（任意）' });
@@ -203,7 +204,7 @@ App.views.tax = root => {
       btn(y + '年 確定申告用Excel', { icon: 'down', cls: 'primary', id: 'tax-xlsx', onclick: () => IO.saveXlsx('確定申告用_' + y + '.xlsx', IO.taxWorkbook(y)) }),
       btn('経費CSV', { icon: 'down', onclick: () => IO.saveCsv('確定申告_経費_' + y + '.csv', IO.txRows(r.targets.filter(t => t.kind === 'exp'))) }),
       btn('収入CSV', { icon: 'down', onclick: () => IO.saveCsv('確定申告_収入_' + y + '.csv', IO.txRows(r.targets.filter(t => t.kind === 'inc'))) }),
-      btn(y + '年の領収書画像（ZIP）', { icon: 'down', onclick: () => IO.receiptsZip(y) }),
+      btn(y + '年の領収書画像（ZIP）', { icon: 'down', id: 'tax-zip', onclick: () => IO.receiptsZip(y, null, Calc.bookDateOf) }),
       btn('仕訳CSV（会計ソフト用）', { icon: 'down', id: 'tax-journal', onclick: () => IO.save('仕訳_' + y + '.csv', IO.journalCsv(y)) })),
       h('p', { class: 'note', text: 'Excelには「収入区分別集計」「経費カテゴリー別（算入額＝自己負担×算入割合）」「明細（領収書ファイル名・要確認）」「未確認一覧」「仕訳」「修正履歴」が入ります。領収書ファイル名はZIP内の名前と同じです。仕訳の勘定科目は「設定」で変更できます。税務上の扱いはアプリでは判断しません。最終判断はご本人・税理士が行ってください。' })));
   };

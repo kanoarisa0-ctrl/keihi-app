@@ -942,6 +942,20 @@ t('ChatGPT の回答の判別（v2.10.2）: カード利用明細を領収書と
   assert.strictEqual(AiPrompt.classifyAnswer(JSON.stringify({ batch: 'K261208-AB12', kind: 'card_statement', lines: [] })).type, 'statement');
   assert.ok(AiPrompt.extractJson(JSON.stringify({ batch: 'K261208-AB12', receipts: [{ label: 'R1' }] })).receipts);
 });
+t('年またぎ（v2.17.0）: 年の書かれていない明細を1月に読むと、12月の利用は前年になる。変更履歴は経費計上日の年で出る・時刻は端末の時刻', () => {
+  const R = Date, at = iso => { global.Date = class extends R { constructor(...a) { if (a.length) super(...a); else super(iso); } static now() { return R.parse(iso); } }; };
+  const txt = '12/28  カフェ  1,320\n1/3  売店  580';
+  try {
+    at('2027-01-05T03:00:00Z'); assert.deepStrictEqual(Fin.parseTextStatement(txt).map(x => x.date), ['2026-12-28', '2027-01-03']);
+    at('2026-12-30T03:00:00Z'); assert.deepStrictEqual(Fin.parseTextStatement('12/28  カフェ  1,320').map(x => x.date), ['2026-12-28']);
+    // 明細に請求の年月があるときは、いつ読んでも同じ
+    at('2027-06-01T03:00:00Z'); assert.deepStrictEqual(Fin.parseTextStatement('2027年1月お支払い分\n' + txt).map(x => x.date), ['2026-12-28', '2027-01-03']);
+  } finally { global.Date = R; }
+  const x = { id: 'b1', date: '2026-12-30', bookDate: '2027-01-05', hist: [{ at: '2026-12-31T23:00:00.000Z', c: { tax: ['review', 'target'] } }] };
+  assert.strictEqual(Fin.historyRows([x], 2027).length, 1); assert.strictEqual(Fin.historyRows([x], 2026).length, 0);
+  const d = new Date('2026-12-31T23:00:00.000Z');
+  assert.strictEqual(core.localTime('2026-12-31T23:00:00.000Z'), String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'));
+});
 t('明細テキストの読み取り（v2.11.0）: コピーした明細・PDF の文字から利用の行（日付・店名・金額・外貨・返金）。合計などの行は除く。下4桁', () => {
   const txt = ['テストカード ご利用明細 2026年12月お支払い分', 'カード番号 ****-****-****-1234', '利用日\t利用店名\t利用者\t支払方法\t利用金額',
     '2026/11/03\tセブン－イレブン 新宿店\t本人\t1回払い\t1,320\t0\t1,320', '2026/11/05  7-ELEVEN HONG KONG  本人  1回払い  2,450', '  現地利用額 120.50 HKD  換算レート 19.53',

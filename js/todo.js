@@ -103,8 +103,8 @@ const HomeTodo = (() => {
     const now = new Date(), season = now.getMonth() <= 1 || (now.getMonth() === 2 && now.getDate() <= 15);
     if (season) {
       const py = String(now.getFullYear() - 1);
-      const n = Store.txs().filter(t => (t.date || '').startsWith(py) && (t.tax || 'review') === 'review').length;
-      add({ id: 'tax', icon: 'doc', label: '確定申告の区分が未確認', count: n, tone: 'info', href: '#tax', hint: py + '年の取引の申告区分が「要確認」です（確定申告の準備）' });
+      const n = Store.txs().filter(t => Calc.bookDateOf(t).startsWith(py) && (t.tax || 'review') === 'review').length;
+      add({ id: 'tax', icon: 'doc', label: '確定申告の区分が未確認', count: n, tone: 'info', href: '#tax', onclick: () => { App.period = App.mode === 'year' ? py : py + '-12'; }, hint: py + '年の取引の申告区分が「要確認」です（確定申告の準備）' });
     }
     return out;
   }
