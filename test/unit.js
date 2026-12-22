@@ -1536,6 +1536,14 @@ t('STUDIO 書き出し: 予納金と最終請求書は二重に数えない・�
   const S = studioSim([sTrip('a', '2026-11-10')], [dep, add]); let p = S.out(); assert.strictEqual(S.sum('a'), 180000); S.ok('a'); assert.strictEqual(p.notes.billDiff.length, 0);
   add.jpy = add.amount = 180000; p = S.out(); S.ok('a'); assert.strictEqual(p.notes.billDiff[0].diff, 150000);
 });
+t('PDF を開くときの設定: すべての getDocument に安全側の設定が付いている（SECURITY.md 3章）', () => {
+  const fs = require('fs'), path = require('path'), dir = path.join(__dirname, '../js'); let n = 0;
+  for (const f of fs.readdirSync(dir)) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const line of src.split('\n')) if (/getDocument\(/.test(line)) { n++; assert.ok(/isEvalSupported: false/.test(line) || (/CMAP/.test(line) && /const CMAP = \{[^}]*isEvalSupported: false/.test(src)), f + ': ' + line.trim().slice(0, 120)); }
+  }
+  assert.ok(n >= 2);
+});
 t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無い遠征・上限・控えの分割', () => {
   const x = sExp('t1', 'a', '2026-02-01', 9000, { cur: 'EUR', amount: 50, rate: 180 }), S = studioSim([sTrip('a', '2026-02-01'), sTrip('n', '')], [x, sExp('t2', 'n', '2026-02-01', 500)]);
   let p = S.out(); assert.strictEqual(S.sum('a'), 9000); assert.deepStrictEqual(p.notes.noStart.map(e => e.id), ['n']);
