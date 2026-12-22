@@ -279,6 +279,7 @@ App.views.export = root => {
       btn('取引CSV（' + y + '年）', { icon: 'down', id: 'ex-csv', onclick: () => IO.saveCsv('取引_' + y + '.csv', IO.txRows(inYear.sort((a, b) => (a.date || '').localeCompare(b.date || '')))) }),
       btn('取引CSV（全期間）', { icon: 'down', onclick: () => IO.saveCsv('取引_全期間.csv', IO.txRows([...txs].sort((a, b) => (a.date || '').localeCompare(b.date || '')))) }),
       btn('確定申告用Excel', { icon: 'down', onclick: () => IO.saveXlsx('確定申告用_' + y + '.xlsx', IO.taxWorkbook(+y)) }))));
+    out.append(StudioExport.card());
     out.append(section('バックアップ', null,
       h('p', { class: 'note', text: 'データはこの端末のブラウザ内（IndexedDB）に保存されています。機種変更・誤削除・故障に備えて、定期的にバックアップファイルを保存してください。' }),
       h('div', { class: 'btn-row' },
@@ -404,7 +405,7 @@ function csDesc(kind, d) {
   if (kind === 'tx') return [fmtDate(d.date), d.payee || '', d.jpy != null ? (d.kind && Calc.isMissing(d) ? '円換算未確定' : yen(d.jpy)) : (d.amount != null ? d.amount + ' ' + (d.cur || '') : '')].filter(Boolean).join(' ') + (d.del ? '（削除済み）' : '');
   if (kind === 'rc') return (d.name || '領収書') + (d.del ? '（削除済み）' : '');
   if (d.id === 'settings') return '設定';
-  return ({ trip: '遠征', proj: 'プロジェクト', sup: '支援者', use: 'チケット利用', batch: '精算申請', imp: '取り込み' }[d._t] || 'データ') + ' ' + (d.name || d.title || d.memo || '') + (d.del ? '（削除済み）' : '');
+  return ({ trip: '遠征', proj: 'プロジェクト', sup: '支援者', use: 'チケット利用', batch: '精算申請', imp: '取り込み', stexp: 'PRIVATE STUDIO 書き出しの控え' }[d._t] || 'データ') + ' ' + (d.name || d.title || d.memo || '') + (d.del ? '（削除済み）' : '');
 }
 const csTime = iso => { if (!iso) return 'まだありません'; const d = new Date(iso); return fmtDate(localDate(iso)) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 function cloudSyncSection(refresh) {

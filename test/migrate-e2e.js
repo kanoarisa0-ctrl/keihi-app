@@ -3,6 +3,8 @@
        同じアドレスで最新版に更新しても、すべてそのまま読めて編集・保存できる（実際の公開と同じ流れ。Service Worker の更新を含む）
    M4. 公開前の版（develop）で作ったまとめ取り込みの新しい項目（txIds・shot・shotRes・payeeAlt・返金）を、
        本番 v2.14.2 に戻しても読めて、画面がすべて開き、旧版で編集しても新しい項目が消えない（公開後に戻す場合の安全確認）
+   M5. PRIVATE STUDIO 用の書き出し（K-41）を公開した後に本番 v2.15.0 へ戻しても、取引・遠征・書き出しの控えが残り、旧版で作った暗号化バックアップにも控えが入る。
+       もう一度新しい版にすると、旧版の間に消した費用も 0円で書き出せる
    M2. 最初期（DB version 2）の形のデータベースからでも、データを消さずに現行の形へ移行できる
    実行: node test/migrate-e2e.js   （M1 は git が使えない環境では省略して表示する） */
 const { chromium } = require('playwright');
@@ -12,6 +14,7 @@ const PORT = +process.env.MIGRATE_E2E_PORT || 8778, BASE = `http://localhost:${P
 const ROOT_NEW = path.join(__dirname, '..');
 const OLD_COMMIT = '1fd060b'; // 本番 v2.2.0（2026-12-02 時点の main）
 const PROD_COMMIT = '7d9d2e6'; // 本番 v2.14.2（2026-12-16 公開）。公開後に戻す先
+const V2150_COMMIT = '9441bcb'; // 本番 v2.15.0（2026-12-22 公開。書き出しの機能を含まない）
 const results = [];
 async function step(name, f) {
   try { await f(); results.push(['PASS', name]); console.log('PASS', name); }
@@ -207,6 +210,63 @@ const server = http.createServer((req, res) => {
     const pe = errors.filter(e => !/Failed to fetch|NetworkError|Load failed/.test(e));
     assert.deepStrictEqual(pe, [], '画面エラー: ' + pe.join(' / '));
     await ctx.close();
+  });
+
+  let v2150Dir = null;
+  try {
+    v2150Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keihi-v2150-'));
+    execSync(`git archive ${V2150_COMMIT} index.html manifest.json service-worker.js js vendor icons | tar -x -C "${v2150Dir}"`, { cwd: ROOT_NEW, stdio: 'pipe' });
+  } catch (e) { v2150Dir = null; console.log('（git の履歴から v2.15.0 を取り出せないため M5 を省略します: ' + String(e.message).split('\n')[0] + '）'); }
+  if (v2150Dir) await step('M5. PRIVATE STUDIO 用に書き出した後に本番 v2.15.0 へ戻しても、取引・遠征・控えが残り、旧版のバックアップにも入り、新しい版に戻すと旧版の間に消した費用も 0円で書き出せる', async () => {
+    root = ROOT_NEW;
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true });
+    const page = await ctx.newPage();
+    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    const ready = () => page.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+    /* 配信する版を切り替え、端末が自動で切り替わるのを待つ */
+    const swap = async (dir, has) => {
+      root = dir; const end = Date.now() + 90000; let now = !has;
+      while (Date.now() < end && now !== has) {
+        try {
+          await page.reload({ waitUntil: 'networkidle' }); await ready();
+          await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); }).catch(() => {});
+          await page.waitForTimeout(1500); now = await page.evaluate(() => typeof StudioExport !== 'undefined');
+        } catch (e) { }
+      }
+      assert.strictEqual(now, has, '版が切り替わらない'); await page.waitForFunction(() => Store.st && Store.st.tx && Store.st.tx.get('m5-1'), null, { timeout: 30000 });
+    };
+    const snap = () => page.evaluate(() => JSON.stringify([Store.txs(), Store.all('trip'), Store.all('stexp')].map(a => a.slice().sort((x, y) => x.id < y.id ? -1 : 1))));
+    const exportNow = async () => {
+      await page.evaluate(() => { Sheet.closeAll(); location.hash = '#export'; }); await page.click('#ex-studio'); await page.click('#st-type [data-v=all]');
+      const [d] = await Promise.all([page.waitForEvent('download'), page.click('#st-go')]); await page.waitForSelector('#st-done'); const f = await d.path();
+      return Object.fromEntries(JSON.parse(fs.readFileSync(f, 'utf8')).costs.map(c => [c.id, c.amount_yen]));
+    };
+    await page.goto(BASE, { waitUntil: 'networkidle' }); await ready();
+    await page.evaluate(async () => {
+      Store.put('misc', { id: 'm5-trip', _t: 'trip', name: 'テスト大会', kind: '大会', start: '2026-05-01', end: '2026-05-03' });
+      for (const [id, y] of [['m5-1', 1000], ['m5-2', 2000]]) Store.put('tx', { id, kind: 'exp', tripId: 'm5-trip', date: '2026-05-01', cat: '宿泊費', cur: 'JPY', amount: y, rate: 1, jpy: y, payee: 'テスト', burden: 'self', tax: 'review', receiptIds: [] });
+      await Store.flush();
+    });
+    assert.deepStrictEqual(await exportNow(), { 'm5-1': 1000, 'm5-2': 2000 });
+    const before = await snap(); assert.ok(/stexp/.test(before));
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 30000 }).catch(() => {});
+    await swap(v2150Dir, false);
+    assert.strictEqual(await snap(), before, '戻した版でデータが変わった');
+    for (const h of ['home', 'tx', 'receipts', 'analysis', 'settle', 'card', 'trips', 'tax', 'export', 'config']) { await page.evaluate(x => { location.hash = x; }, h); await page.waitForTimeout(250); }
+    const files = await page.evaluate(async () => {
+      Store.hardDelete('tx', 'm5-2'); await Store.flush(); const out = [];
+      await Backup.create('test-password-1', { onPart: async ({ blob, name }) => { const u = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); out.push({ name, b64: btoa(s) }); } });
+      return out;
+    });
+    await swap(ROOT_NEW, true);
+    assert.deepStrictEqual(await exportNow(), { 'm5-1': 1000, 'm5-2': 0 });
+    assert.deepStrictEqual(errors.filter(e => !/Failed to fetch|NetworkError|Load failed/.test(e)), []);
+    await ctx.close();
+    // 旧版で作ったバックアップを、別の端末（新しい版）に復元しても控えが引き継がれる
+    const ctx2 = await browser.newContext(), p2 = await ctx2.newPage(); await p2.goto(BASE, { waitUntil: 'networkidle' }); await p2.waitForSelector('#app:not([hidden])', { timeout: 20000 });
+    await p2.evaluate(async files => { const r = await Backup.restore(files.map(f => new File([Uint8Array.from(atob(f.b64), c => c.charCodeAt(0))], f.name)), 'test-password-1'); if (r.apply) await r.apply(); await Store.flush(); }, files);
+    assert.strictEqual(await p2.evaluate(() => StudioCore.readLedger(Store.all('stexp')).last.size), 2);
+    await ctx2.close();
   });
 
   await step('M2. 最初期（DB version 2：misc にキー指定なし・images のキーが assetId・settings ストアあり）のデータベースからでも、データを消さずに移行して保存できる', async () => {

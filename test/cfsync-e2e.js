@@ -225,6 +225,7 @@ async function step(name, f) {
   });
 
   await step('C9. 本人確認の期限切れ・全端末のログアウト：送信待ちは失わず、もう一度本人確認すると送られる', async () => {
+    await b.waitForTimeout(6000); // b に残っている「保存の4秒後の同期」を終わらせ、下の確認が画面に戻ったときの同期だけを見るようにする
     await evalp(a, async url => { const c = AI.cfg(); await fetch(url + '/v1/auth/logout-all', { method: 'POST', headers: { authorization: 'Bearer ' + c.session.token, 'content-type': 'application/json' }, body: '{}' }); }, PROXY);
     await putTx(a, { id: 'auth1', payee: '期限切れ中', amount: 3, jpy: 3 });
     const st = await sync(a);
@@ -233,6 +234,12 @@ async function step(name, f) {
     assert.strictEqual(st.pending, 1, '送信待ちが失われた');
     await connect(a, { first: false });
     assert.ok(serverRows().some(r => r.id === 'auth1'), '本人確認の後に送られていない');
+    // b は次に同期するまでログアウトされたことを知らない（同期の前は待っても変わらない。CI で失敗、2026-12-22）。
+    // 画面に戻ったときの自動の同期で気づき、設定画面に「もう一度本人確認」が出ることを、操作なしで確かめる
+    assert.strictEqual((await status(b)).signedIn, true);
+    await evalp(b, () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await b.waitForFunction(() => CloudSync.status().needLogin, null, { timeout: 10000 });
+    await b.waitForSelector('#cs-relogin', { timeout: 5000 });
     await connect(b, { first: false });
     assert.ok(await tx(b, 'auth1'));
   });
@@ -314,6 +321,26 @@ async function step(name, f) {
     const ids = serverRows().map(r => r.kind + ':' + r.id);
     assert.strictEqual(ids.length, new Set(ids).size, 'サーバーに重複した行がある');
     await C.ctx.close();
+  });
+
+  await step('C15. PRIVATE STUDIO 用の書き出し：先に同期するので、もう一方の端末の変更と控えが必ず入る（届いていない費用を 0円にしない）。同期できないときは確認し、やめれば何も作らない', async () => {
+    for (const p of [a, b]) await evalp(p, () => { window.__out = []; Store.download = async (n, d) => { window.__out.push(JSON.parse(d)); }; IO.save = async (n, d) => { await Store.download(n, d); return true; }; });
+    const run = p => evalp(p, async () => { const r = await StudioExport.run({ type: 'all' }, 'trip'); const j = window.__out[window.__out.length - 1]; return r && Object.fromEntries(j.costs.map(c => [c.id, c.amount_yen])); });
+    const outs = p => evalp(p, () => window.__out.length);
+    await evalp(a, async () => { Store.put('misc', { id: 'st-trip', _t: 'trip', name: 'テスト大会', kind: '大会', start: '2026-11-20', end: '2026-11-21' }); await Store.flush(); });
+    await putTx(a, { id: 'st-1', tripId: 'st-trip', amount: 1000, jpy: 1000 }); await putTx(a, { id: 'st-2', tripId: 'st-trip', amount: 2000, jpy: 2000 }); await evalp(a, () => Store.flush());
+    const first = await run(a); assert.deepStrictEqual([first['st-1'], first['st-2']], [1000, 2000]);
+    // もう一方の端末は、同期の操作をせずに書き出す
+    const other = await run(b); assert.deepStrictEqual([other && other['st-1'], other && other['st-2']], [1000, 2000]);
+    await evalp(b, async () => { Store.hardDelete('tx', 'st-2'); await Store.flush(); });
+    const del = await run(b); assert.deepStrictEqual([del['st-1'], del['st-2']], [1000, 0]);
+    const back = await run(a); assert.deepStrictEqual([back['st-1'], back['st-2']], [1000, 0], '別の端末で削除した費用が古い金額で出た');
+    // 同期できないとき
+    const n = await outs(b); S.down = 1;
+    const p1 = run(b); await b.waitForSelector('.dlg'); assert.ok(/同期できていません/.test(await b.textContent('.dlg'))); await b.click('.dlg .btn:not(#dlg-ok)'); assert.strictEqual(await p1, null); assert.strictEqual(await outs(b), n);
+    const p2 = run(b); await b.waitForSelector('.dlg'); await b.click('#dlg-ok'); assert.ok(await p2);
+    S.down = 0; await sync(b); await idle(b); await sync(a); await idle(a);
+    await evalp(a, async () => { Store.hardDelete('tx', 'st-2'); await Store.flush(); }); await sync(a); await idle(a); // 完全削除は、もう一方の端末ではごみ箱に残る仕様（C12 の比較のため、こちらも消す）
   });
 
   await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {
