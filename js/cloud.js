@@ -55,6 +55,35 @@ const SyncLogic = (() => {
     if (winner && !winner.cloud && other && other.cloud && other.cloud.path) return Object.assign({}, winner, { cloud: other.cloud });
     return winner;
   }
+  /* 設定（misc の 'settings'。カテゴリー・カード・学習内容などが1件に入っている）の食い違いは、丸ごと置き換えずに項目ごとに合わせる。
+     丸ごと新しい方を採用すると、バックアップの記録だけがある新しい端末の設定が、カテゴリーや登録カードの入った設定を消してしまうため（2026-12-22）。
+     - 片方にしか無い項目は必ず残す。{} の項目（学習・取り込み済みの明細の印など）と、ID の付いた一覧（カード・精算書の書式）は両方を合わせる
+     - 両方にある項目は新しい方。ただし、この端末がまだ一度もサーバーの設定を受け取っていない（first）ときは、サーバーの方
+     lost: 採用されなかった値があるか（あるときだけ競合の控えを残す） */
+  const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const isIdList = v => Array.isArray(v) && v.length > 0 && v.every(x => isMap(x) && x.id);
+  function mergeSettings(local, remote, first) {
+    const win = !first && (local.updated || '') > (remote.updated || '') ? local : remote, lose = win === local ? remote : local;
+    const out = Object.assign({}, lose, win);
+    let lost = false;
+    for (const k of Object.keys(lose)) {
+      if (['id', '_t', '_sync', 'schema', 'created', 'updated'].includes(k) || !(k in win) || stable(win[k]) === stable(lose[k])) continue;
+      const a = win[k], b = lose[k];
+      if (k === 'lastBackup') { out[k] = ((b && b.at) || '') > ((a && a.at) || '') ? b : a; continue; }
+      if (isMap(a) && isMap(b)) { out[k] = Object.assign({}, b, a); if (k !== 'rates' && Object.keys(b).some(x => x in a && stable(a[x]) !== stable(b[x]))) lost = true; continue; }
+      if (isIdList(a) && isIdList(b)) {
+        const ids = new Map(a.map(x => [x.id, x]));
+        out[k] = a.concat(b.filter(x => !ids.has(x.id)));
+        if (b.some(x => ids.has(x.id) && stable(ids.get(x.id)) !== stable(x))) lost = true;
+        continue;
+      }
+      if (Array.isArray(a) && !a.length && isIdList(b)) { out[k] = b; continue; }
+      if (Array.isArray(b) && !b.length) continue;
+      lost = true;
+    }
+    out.updated = (local.updated || '') > (remote.updated || '') ? local.updated : remote.updated;
+    return { doc: out, lost, kept: win === local ? 'local' : 'remote' };
+  }
   /* サーバーの行 row を、この端末のデータ local に反映するときの判定
      dirty: この端末に未送信の変更がある / device: この端末のID（同時刻のときの決定的な順位付け用）
      戻り値 action:
@@ -63,7 +92,7 @@ const SyncLogic = (() => {
        'keep'  … この端末の内容を残し、サーバーへ送り直す（doc = 基準 rev を更新したこの端末の内容）
        'adopt' … 内容は同じ。基準 rev だけ更新して送信待ちから外す
      conflict: 採用されなかった側の内容（競合コピーとして保存する）。無ければ null */
-  function resolve({ local, row, dirty, uid, device }) {
+  function resolve({ local, row, dirty, uid, device, first }) {
     const remote = rowDoc(row);
     if (!local) return { action: 'take', doc: withSync(remote, row.rev, uid), conflict: null };
     const base = baseRev(local, uid);
@@ -73,6 +102,10 @@ const SyncLogic = (() => {
       // 画像の保管場所だけこの端末が新しく知っている場合は、送り直して伝える
       if (local.cloud && local.cloud.path && !(remote.cloud && remote.cloud.path)) return { action: 'keep', doc: withSync(local, row.rev, uid), conflict: null };
       return { action: 'adopt', doc: withSync(keepCloud(remote, local), row.rev, uid), conflict: null };
+    }
+    if (row.kind === 'misc' && row.id === 'settings') {
+      const m = mergeSettings(strip(local), remote, first === undefined ? base == null : first);
+      return { action: same(m.doc, remote) ? 'adopt' : 'keep', doc: withSync(m.doc, row.rev, uid), conflict: m.lost ? { kept: m.kept, local: strip(local), remote } : null };
     }
     const ld = !!local.del, rd = !!remote.del;
     let winner;
@@ -120,7 +153,7 @@ const SyncLogic = (() => {
       return /service_role/.test(JSON.parse(txt).role || '');
     } catch (e) { return false; }
   }
-  return { syncable, strip, same, stable, baseRev, carry, rowDoc, withSync, resolve, pushItem, queueKey, backoff, secretKey, LOCAL_ONLY_PREFIX };
+  return { mergeSettings, syncable, strip, same, stable, baseRev, carry, rowDoc, withSync, resolve, pushItem, queueKey, backoff, secretKey, LOCAL_ONLY_PREFIX };
 })();
 
 const CloudSync = (() => {
@@ -380,11 +413,33 @@ const CloudSync = (() => {
     changed();
   }
 
+  /* 同じ端末で複数のタブを開いているとき、送信待ちを共有する。ほかのタブの未送信の変更を知らないまま受信すると、
+     「変更なし」と見なしてサーバーの内容で上書きしてしまうため（2026-12-22） */
+  const tabs = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('keihi-app-outbox') : null;
+  function tell(m) { if (tabs) try { tabs.postMessage(m); } catch (e) { /* ignore */ } }
+  if (tabs) tabs.onmessage = ev => {
+    const m = ev.data || {};
+    if (m.add && m.add.id) { const c = outbox.get(m.add.id); if (!c || c.seq < m.add.seq) outbox.set(m.add.id, m.add); if (m.add.seq > seqN) seqN = m.add.seq; }
+    else if (m.done) { const c = outbox.get(m.done); if (c && c.seq <= m.seq) outbox.delete(m.done); }
+    changed();
+  };
+  /* 同時に同期するのは1つのタブだけ（受信位置をタブの間で共有しているため）。対応していないブラウザではそのまま実行する */
+  async function oneTab(f) {
+    if (typeof navigator === 'undefined' || !navigator.locks || !navigator.locks.request || typeof AbortController === 'undefined') return f();
+    // 裏で止められたタブが順番を持ったままでも、同期が止まり続けないように20秒で待つのをやめる
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), 20000);
+    let ran = false;
+    try { return await navigator.locks.request('keihi-app-sync', { signal: ac.signal }, () => { ran = true; clearTimeout(t); return f(); }); }
+    catch (e) { if (!ran) return f(); throw e; } // 順番を取れない理由が何でも、同期そのものは行う
+    finally { clearTimeout(t); }
+  }
+
   /* ---- 送信待ちリスト（IndexedDB 'syncQueue'。キー = 種類:ID） ---- */
   function enqueue(kind, rid, purge) {
     const key = L.queueKey(kind, rid);
     const e = { id: key, kind, rid, seq: ++seqN, purge: !!purge };
     outbox.set(key, e);
+    tell({ add: e });
     if (typeof DB !== 'undefined') DB.put('syncQueue', e).catch(err => console.warn('[Cloud] 送信待ちの記録に失敗（メモリ上には残っています）', err));
     scheduleSoon();
   }
@@ -392,6 +447,7 @@ const CloudSync = (() => {
     const cur = outbox.get(entry.id);
     if (!cur || cur.seq !== entry.seq) return; // 送信中に再編集された → 残す
     outbox.delete(entry.id);
+    tell({ done: entry.id, seq: entry.seq });
     if (typeof DB !== 'undefined') DB.delete('syncQueue', entry.id).catch(() => {});
   }
   async function loadOutbox() {
@@ -406,7 +462,9 @@ const CloudSync = (() => {
     } catch (e) { console.warn('[Cloud] 送信待ちの読み込みに失敗', e); }
   }
   function onLocalWrite(kind, doc, deleted) {
-    if (!tracking() || !doc || !doc.id) return;
+    // 同期の設定を消している間でも、以前に同期したデータの変更は送信待ちに記録する（通信はしない）。
+    // 記録しないと、もう一度設定したときに「変更なし」と見なされ、サーバーの内容で上書きされる（2026-12-22）
+    if (!doc || !doc.id || !(tracking() || doc._sync)) return;
     if (deleted) {
       if (String(doc.id).startsWith(L.LOCAL_ONLY_PREFIX)) return;
       // ごみ箱から完全に削除: サーバー側は論理削除のまま残し、この端末に戻ってこないよう記録する
@@ -447,7 +505,7 @@ const CloudSync = (() => {
     if (!local && entry && entry.purge) return null; // この端末で完全削除したもの
     if (!local && isPurged(kind, id)) { if (row.deleted) return null; unPurge(kind, id); }
     // 送信時の食い違い（fromPush）はサーバーの方が必ず新しいので、手元の基準 rev では判定しない
-    const r = L.resolve({ local: fromPush && local ? L.strip(local) : local, row: Object.assign({}, row, { rev: +row.rev }), dirty: !!entry, uid, device: deviceId() });
+    const r = L.resolve({ local: fromPush && local ? L.strip(local) : local, row: Object.assign({}, row, { rev: +row.rev }), dirty: !!entry, uid, device: deviceId(), first: !local || L.baseRev(local, uid) == null });
     if (r.action === 'skip') return null;
     const ps = [];
     if (r.conflict) ps.push(saveConflict(kind, id, r.conflict));
@@ -536,6 +594,13 @@ const CloudSync = (() => {
     }
   }
 
+  /* この端末にまだ無い画像（領収書のデータの一覧）。サーバーにあるもの（cloud.path）に加え、撮影した端末からまだ送られていない・
+     大きすぎて送れないもの（領収書のデータだけ同期で届いた）も含める。含めないと、画像の無いバックアップを「完了」にしてしまう */
+  async function missingImages() {
+    const keys = new Set((await DB.getAllKeys('images')).map(String));
+    return [...Store.st.rc.values()].filter(rc => (rc.cloud || rc._sync) && !isThumb(rc.id) && !keys.has(String(rc.id)));
+  }
+
   /* ---- 送信 ---- */
   async function push(uid) {
     const dev = deviceId();
@@ -620,7 +685,7 @@ const CloudSync = (() => {
     // 実行中に頼まれた場合は、今の回が終わってからもう一度実行する（今の回が失敗していても、頼んだ時点以降の内容で必ずやり直す）
     if (running) return running.then(() => syncNow());
     if (!cfg() || !signedIn()) return Promise.resolve(status());
-    running = (async () => {
+    running = oneTab(async () => {
       busy = true; changed();
       try {
         const uid = await currentUid();
@@ -641,7 +706,7 @@ const CloudSync = (() => {
         if (outbox.size && !failures) scheduleSoon(); // 同期中に保存された変更は少し待ってから送る
       }
       return status();
-    })();
+    });
     return running;
   }
   function auto() { if (running || !signedIn() || !online() || Date.now() < nextAt) return; syncNow().catch(() => {}); }
@@ -662,7 +727,8 @@ const CloudSync = (() => {
     const c = Store.st.misc.get(cid); if (!c || c._t !== 'conflict') return false;
     const other = c.kept === 'local' ? c.remote : c.local;
     const cur = Store.st[c.kind].get(c.rid);
-    const doc = Object.assign({}, L.strip(other), { id: c.rid });
+    // 設定は項目ごとに重ねる（控えに無い項目まで消さない）
+    const doc = Object.assign({}, c.kind === 'misc' && c.rid === 'settings' ? L.strip(cur) : {}, L.strip(other), { id: c.rid });
     if (cur && cur._sync) doc._sync = cur._sync;
     if (cur && cur.cloud && !doc.cloud) doc.cloud = cur.cloud;
     if (!doc.del) delete doc.del;
@@ -688,7 +754,7 @@ const CloudSync = (() => {
 
   return {
     configure, clearConfig, signInSendCode, signInVerify, signInCf, signOut, syncNow, status, start, onChange,
-    fetchImage, conflicts, adoptConflict, discardConflict, deviceId, carry: L.carry,
+    fetchImage, missingImages, conflicts, adoptConflict, discardConflict, deviceId, carry: L.carry,
     _outbox: outbox, _logic: L,
   };
 })();

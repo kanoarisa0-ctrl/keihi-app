@@ -307,7 +307,7 @@ input[type=radio],input[type=checkbox]{accent-color:var(--ink)}
 .mini-stats span{display:flex;flex-direction:column}
 .mini-stats b{font-variant-numeric:tabular-nums}
 .menu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
-.menu-item{border:1px solid var(--line);border-radius:var(--r);background:var(--bg);min-height:88px;padding:var(--sp-4);display:flex;flex-direction:column;gap:8px;justify-content:center;color:var(--ink);font-weight:600}
+.menu-item{border:1px solid var(--line);border-radius:var(--r);background:var(--bg);min-height:88px;padding:var(--sp-4);display:flex;flex-direction:column;gap:8px;justify-content:center;color:var(--ink);font-weight:600;word-break:keep-all}
 .menu-item svg{color:var(--ink)} .menu-item:hover{border-color:var(--line-2)}
 
 /* ---- 領収書 ---- */
@@ -609,6 +609,7 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
   <script src="./js/preview.js"></script>
   <script src="./js/bulk.js"></script>
   <script src="./js/shots.js"></script>
+  <script src="./js/studio.js"></script>
   <script src="./js/main.js"></script>
 
   <!-- Service Worker登録・新しい版の確認と自動適用（js/updater.js。アプリ本体の起動には影響しない） -->

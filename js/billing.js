@@ -164,7 +164,7 @@ const Billing = (() => {
   function tripStatus(trip, txs) {
     const r = { total: 0, paid: 0, unpaid: 0, nUnpaid: 0, refundDue: 0, refunded: 0, deposit: 0, additional: 0, nBills: 0, due: null, overdue: 0, docTotal: null, docs: [], bills: [], hasFinal: false, ready: false, done: !!(trip && trip.billDone), doneAt: trip && trip.billDone || null };
     if (!trip) return r;
-    const td = new Date().toISOString().slice(0, 10);
+    const now = new Date(), td = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10); // 端末の日付（UTC のままだと日本時間の朝9時まで前日になる）
     for (const t of txs) {
       if (t.tripId !== trip.id || t.kind !== 'exp') continue;
       const v = C().isMissing(t) ? 0 : yenOf(t);

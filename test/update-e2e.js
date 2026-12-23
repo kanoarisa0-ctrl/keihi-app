@@ -68,6 +68,9 @@ const server = http.createServer((req, res) => {
     while (Date.now() < end) { try { last = await page.evaluate(fn); if (last) return last; } catch (e) { last = String(e.message).split('\n')[0]; } await page.waitForTimeout(400); }
     throw new Error('待機がタイムアウト: ' + label + ' / ' + JSON.stringify(last));
   };
+  /* 新しい版に切り替わる直前、まだ読み込み直していない画面にも新しい BUILD_ID が知らされる。その画面を「切り替わった」と
+     見なすと、次の操作が読み込み直しとぶつかる。公開の前に今の画面へ印を付け、印の無い（＝読み込み直した）画面になるまで待つ */
+  const release = async b => { await page.evaluate(() => { window.__before = true; }); build = b; };
   const info = () => page.evaluate(async () => ({ v: APP_VERSION, sw: window.__swInfo || null, tx: Store.txs().length, keep: localStorage.getItem('e2e_keep'), caches: await caches.keys() }));
   const installed = () => until(async () => !!navigator.serviceWorker.controller && !!(await caches.match(new URL('vendor/jpn.traineddata.gz.b64.txt', location.href).href, { cacheName: 'keihi-vendor-v1' })), 'インストール', 120000);
   const T0 = Date.now(); const ts = l => process.env.UP_DEBUG && console.log('  @', ((Date.now()-T0)/1000).toFixed(1), l);
@@ -103,9 +106,9 @@ const server = http.createServer((req, res) => {
     if (!oldDir) { root = ROOT_NEW; build = 'b-new-1'; await page.goto(BASE); await page.waitForSelector('#app:not([hidden])'); await installed(); await addData('e2e-old', 'v2.13.0で登録した店'); await page.evaluate(() => localStorage.setItem('e2e_keep', 'yes')); }
     await until(() => window.__swInfo && window.__swInfo.build === 'b-new-1', '版の情報');
     const n = (await info()).tx;
-    build = 'b-new-2';
+    await release('b-new-2');
     await page.evaluate(() => Updater.check(true));
-    await until(() => window.__swInfo && window.__swInfo.build === 'b-new-2' && typeof Store !== 'undefined' && Store.txs().length > 0, '自動で切り替わる');
+    await until(() => !window.__before && window.__swInfo && window.__swInfo.build === 'b-new-2' && typeof Store !== 'undefined' && Store.txs().length > 0, '自動で切り替わる');
     await page.waitForSelector('.toast', { timeout: 5000 });
     assert.ok(/最新版（v[\d.]+）に更新しました/.test(await page.textContent('#toasts, .toasts, body')), '更新の知らせが無い');
     const i = await info();
@@ -120,7 +123,7 @@ const server = http.createServer((req, res) => {
     await page.waitForSelector('.sheet input', { timeout: 10000 });
     const inp = page.locator('.sheet input[inputmode="decimal"], .sheet input[type="number"], .sheet input').first();
     await inp.click(); await page.keyboard.type('777');
-    build = 'b-new-3';
+    await release('b-new-3');
     await page.evaluate(() => Updater.check(true));
     await until(() => Updater.waiting, '新しい版の準備');
     await page.waitForTimeout(2500);
@@ -129,28 +132,28 @@ const server = http.createServer((req, res) => {
     assert.ok(await page.isVisible('.sheet'), '入力画面が消えた');
     // 入力画面を閉じる（下書きの確認が出たら「閉じる」）
     await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); Sheet.closeAll(); document.querySelectorAll('#sheets > *').forEach(x => x.remove()); });
-    await until(() => window.__swInfo && window.__swInfo.build === 'b-new-3' && typeof Store !== 'undefined', '閉じた後の自動切り替え', 30000);
+    await until(() => !window.__before && window.__swInfo && window.__swInfo.build === 'b-new-3' && typeof Store !== 'undefined', '閉じた後の自動切り替え', 30000);
     assert.ok(await page.evaluate(() => !!localStorage.getItem('kh_draft_tx')), '入力が下書きに残っていない');
   });
 
   await step('U4. 長い処理の間は切り替えない。終わると切り替わる。「今すぐ更新」は押せばすぐ切り替わる', async () => {
     await page.evaluate(() => { window.__rel = Updater.hold(); });
-    build = 'b-new-4';
+    await release('b-new-4');
     await page.evaluate(() => Updater.check(true));
     await until(() => Updater.waiting, '新しい版の準備');
     await page.waitForTimeout(2000);
     assert.strictEqual(await page.evaluate(() => window.__swInfo.build), 'b-new-3', '処理中に切り替わった');
     await page.evaluate(() => window.__rel());
-    await until(() => window.__swInfo && window.__swInfo.build === 'b-new-4' && typeof Store !== 'undefined', '処理の後の自動切り替え', 30000);
+    await until(() => !window.__before && window.__swInfo && window.__swInfo.build === 'b-new-4' && typeof Store !== 'undefined', '処理の後の自動切り替え', 30000);
     // 「今すぐ更新」: 入力欄にカーソルがあっても押せば切り替わる
     await page.evaluate(() => { window.__rel = Updater.hold(); });
-    build = 'b-new-5';
+    await release('b-new-5');
     await page.evaluate(() => Updater.check(true));
     await page.waitForSelector('#update-banner #update-now', { timeout: 60000 });
     await page.click('#update-now');
     const dlg = await page.waitForSelector('#dlg-ok', { timeout: 3000 }).catch(() => null);
     if (dlg) await page.click('#dlg-ok');
-    await until(() => window.__swInfo && window.__swInfo.build === 'b-new-5' && typeof Store !== 'undefined', '「今すぐ更新」', 30000);
+    await until(() => !window.__before && window.__swInfo && window.__swInfo.build === 'b-new-5' && typeof Store !== 'undefined', '「今すぐ更新」', 30000);
   });
 
   await step('U5. 新しい版のファイルを取得できない間は今の版（オフラインで使える）を残したまま理由を記録し、取得できるようになると自動で切り替わる', async () => {
@@ -173,10 +176,10 @@ const server = http.createServer((req, res) => {
     await ctx.setOffline(false);
     await page.evaluate(() => { location.hash = '#home'; });
     // ファイルを取得できるようになったら、次の確認で自動で切り替わり、記録は消える
-    failPath = null;
+    await release('b-new-6'); failPath = null;
     await until(() => !!window.__swInfo, '版の情報');
     await page.evaluate(() => Updater.check(true));
-    await until(() => window.__swInfo && window.__swInfo.build === 'b-new-6' && typeof Store !== 'undefined' && Store.txs().length > 0, '取得できた後の自動切り替え', 60000);
+    await until(() => !window.__before && window.__swInfo && window.__swInfo.build === 'b-new-6' && typeof Store !== 'undefined' && Store.txs().length > 0, '取得できた後の自動切り替え', 60000);
     await page.evaluate(() => Updater.check(true));
     assert.strictEqual(await page.evaluate(() => Updater.stuckInfo()), null, '記録が消えない');
     const i = await info();

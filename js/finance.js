@@ -120,7 +120,7 @@ const Fin = (() => {
   function parseTextStatement(text) {
     let s = String(text || ''); try { s = s.normalize('NFKC'); } catch (e) { /* 古い環境 */ }
     const ym = s.match(/(20\d{2})\s*年\s*(\d{1,2})\s*月/) || s.match(/(20\d{2})[\/.-](\d{1,2})(?![\/.-]?\d)/);
-    const baseY = ym ? +ym[1] : new Date().getFullYear(), baseM = ym ? +ym[2] : 12;
+    const now = new Date(), baseY = ym ? +ym[1] : now.getFullYear(), baseM = ym ? +ym[2] : now.getMonth() + 1; // 年月がどこにも無い明細は今月を基準にする（1月に12月の利用を読むと前年）
     const out = [];
     const DATE = /(?:^|[^\d])((20\d{2})[\/.\-年](\d{1,2})[\/.\-月](\d{1,2})日?|(\d{2})[\/.](\d{1,2})[\/.](\d{1,2})|(\d{1,2})[\/月](\d{1,2})日?)(?=[^\d]|$)/;
     const AMT = /(-|▲|△)?[¥￥]?\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\s?円)?(?=\s|$)/g;
@@ -781,11 +781,11 @@ const Fin = (() => {
     if (k === 'taxRatio') return v + '%';
     return String(v);
   }
-  /* 指定年（取引の日付）の修正履歴を新しい順に。行: { at, t, label, from, to } */
+  /* 指定年（経費計上日。無ければ取引の日付。申告の集計と同じ）の修正履歴を新しい順に。行: { at, t, label, from, to } */
   function historyRows(txs, year) {
     const out = [];
     for (const t of txs) {
-      if (!Array.isArray(t.hist) || !(t.date || '').startsWith(String(year))) continue;
+      if (!Array.isArray(t.hist) || !(t.bookDate || t.date || '').startsWith(String(year))) continue;
       for (const e of [...t.hist].reverse()) for (const [k, l] of HIST_FIELDS) if (e.c && e.c[k]) out.push({ at: e.at, t, key: k, label: l, from: histValue(k, e.c[k][0]), to: histValue(k, e.c[k][1]) });
     }
     return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));

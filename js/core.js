@@ -1,6 +1,6 @@
 /* core.js — 共通ユーティリティと初期マスタ */
 'use strict';
-const APP_VERSION = '2.15.0';
+const APP_VERSION = '2.17.0';
 const SCHEMA_VERSION = 1;
 /* プレビュー版の判定: 本番のURL（kanoarisa0-ctrl.github.io）とテスト用の localhost 以外で開かれたときだけ true。
    プレビューでは本番データと保存場所（オリジン）が別になる。保存できない環境では、その場限りのメモリに保存する */
@@ -63,6 +63,8 @@ function today() { const d = new Date(); return d.getFullYear() + '-' + pad2(d.g
 function nowIso() { return new Date().toISOString(); }
 /* ISO日時（UTC）→ 端末の現地日付 YYYY-MM-DD（UTCのまま切り出すと日本時間0〜9時に前日になるため） */
 function localDate(iso) { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? String(iso).slice(0, 10) : d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+/* 端末の時刻（HH:MM）。ISO の文字列をそのまま切り出すと UTC の時刻になる */
+function localTime(iso) { const d = new Date(iso); return isNaN(d) ? '' : pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
 function uid(prefix) {
   const yy = String(new Date().getFullYear()).slice(2);
   return prefix + yy + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -153,4 +155,4 @@ const INC_CLS = [['misc', '副業・雑所得'], ['salary', '給与'], ['other',
 const INC_CLS_LABEL = Object.fromEntries(INC_CLS);
 const RC_STATUS = { new: '未処理', review: '確認待ち', done: '登録済み', wait: '精算待ち', settled: '精算済み', keep: '保管のみ' };
 
-if (typeof module !== 'undefined') module.exports = { num, normDate, norm, localDate, sum, groupBy, yen, today, uid, fmtDate, shortDate, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX, TAX_LABEL, INC_CLS };
+if (typeof module !== 'undefined') module.exports = { num, normDate, norm, localDate, localTime, sum, groupBy, yen, today, uid, fmtDate, shortDate, DEFAULT_SETTINGS, BURDENS, SETTLE, TAX, TAX_LABEL, INC_CLS };

@@ -480,7 +480,7 @@ function openTripDetail(id) {
   const draw = () => {
     const trip = misc(id); clear(body); if (!trip || trip.del) return;
     const txs = Store.txs().filter(t => t.tripId === id).sort(byDateDesc), r = Calc.tripSummary(trip, txs);
-    body.append(h('p', { class: 'note', text: [trip.kind, [trip.country, trip.city].filter(Boolean).join(' '), trip.start ? fmtDate(trip.start) + '〜' + fmtDate(trip.end) : ''].filter(Boolean).join(' / ') }),
+    body.append(h('p', { class: 'note', text: [trip.kind, [...new Set([trip.country, trip.city])].filter(Boolean).join(' '), trip.start ? fmtDate(trip.start) + '〜' + fmtDate(trip.end) : ''].filter(Boolean).join(' / ') }),
       tripBillSection(trip, txs), // 予納金から最終精算までの状況を先頭に（請求のある遠征だけ）
       h('div', { class: 'stats' }, stat('総費用', yen(r.total)), stat('実際の自己負担額', yen(r.self)), stat('会社負担額', yen(r.company)), stat('立替額', yen(r.advance)), stat('精算済み', yen(r.settled)), stat('未精算', yen(r.unsettled), { tone: r.unsettled ? 'warn' : '' })),
       r.overpaid ? h('p', { class: 'note warn-note', id: 'trip-overpaid', text: '精算後の返金などで、受け取った精算額が支払額を ' + yen(r.overpaid) + ' 上回っています（返金が必要か確認してください）。' }) : null,
@@ -504,7 +504,7 @@ App.views.trips = root => {
     out.append(h('div', { class: 'cards' }, trips.map(tr => {
       const r = Calc.tripSummary(tr, txs);
       return h('button', { type: 'button', class: 'card link-card', 'data-id': tr.id, onclick: () => openTripDetail(tr.id) },
-        h('div', { class: 'card-head' }, h('div', {}, h('b', { text: tr.name }), h('small', { text: ' ' + [tr.country, tr.city].filter(Boolean).join(' ') })), pill(tr.kind || '大会')),
+        h('div', { class: 'card-head' }, h('div', {}, h('b', { text: tr.name }), h('small', { text: ' ' + [...new Set([tr.country, tr.city])].filter(Boolean).join(' ') })), pill(tr.kind || '大会')),
         h('small', { class: 'muted', text: tr.start ? fmtDate(tr.start) + ' 〜 ' + fmtDate(tr.end) : '日程未設定' }),
         h('div', { class: 'mini-stats' }, h('span', {}, h('small', { text: '総費用' }), h('b', { text: yen(r.total) })), h('span', {}, h('small', { text: '自己負担' }), h('b', { text: yen(r.self) })), h('span', {}, h('small', { text: '未精算' }), h('b', { class: r.unsettled ? 'warn' : '', text: yen(r.unsettled) }))),
         r.nMissing || r.nProvisional ? h('small', { class: 'warn-note', text: [r.nMissing ? '円換算未確定 ' + r.nMissing + '件（金額に含まない）' : '', r.nProvisional ? '暫定 ' + r.nProvisional + '件' : ''].filter(Boolean).join('・') }) : null);

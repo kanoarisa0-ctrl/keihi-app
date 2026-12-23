@@ -49,7 +49,7 @@
 | `rc` | `keyPath: 'id'` | 領収書のメタデータ（§4） | 数百〜2,000件（性能テストは2,000件） |
 | `images` | `keyPath: 'id'` | 領収書の画像/PDF本体（Blob）と一覧用の縮小画像（§4-2） | rc とほぼ同数＋縮小画像 |
 | `snaps` | `keyPath: 'id'` | 日次スナップショット。`id = <kh_user_id>:<YYYY-MM-DD>`、`data` = `Store.exportAll()` の JSON 文字列（**画像は含まない**）。同じ利用者IDで新しい14件を残し古いものを削除（`js/store.js` `dailySnapshot`） | 最大14件／利用者ID |
-| `syncQueue` | `keyPath: 'id', autoIncrement: true`（実際は文字列キーを明示して保存） | 同期の送信待ち。`{id:'種類:ID', kind, rid, seq, purge}`（§9）。同期未設定なら空 | 未送信の件数分 |
+| `syncQueue` | `keyPath: 'id', autoIncrement: true`（実際は文字列キーを明示して保存） | 同期の送信待ち。`{id:'種類:ID', kind, rid, seq, purge}`（§9）。同期の設定を消した後も、一度同期したデータの変更は記録する（2026-12-22）。同期未設定なら空 | 未送信の件数分 |
 
 ---
 
@@ -202,6 +202,7 @@
 | `batch` | 精算申請のまとまり | `uid('b')` | `title, target（'adv_company'/'adv_other'）, txIds[], filedDate, status（'filed'/'settled'）, settledDate?, amount?（精算額、null＝申請額どおり）` | `js/views1.js` `applyBatch`、`js/views3.js`（精算書作成時） |
 | `imp` | Excel/CSV 取り込みの記録 | `uid('m')` | `file, count, at, undone?` | `js/io.js` `commitImport`/`undoImport` |
 | `cardimp` | カード明細取り込みの記録 | `uid('m')` | `file, method, at, matched, created（**新規登録した件数＝数値**。§12 の注意参照）, changes:[{id, before}], fps[], undone?`（v2.8.0〜 `src`（file/chatgpt）・`card`・`lines:[{date,payee,amount,foreign,card4}]`（別形式の同じ明細の重複防止用）。新規件数は `nNew`。v2.10.0〜 `nSkip`＝「対象外（個人の利用など）」にした行の件数。v2.12.0〜 `lines[]` に `fp`（行の指紋）・`cur`・`skip: true`（対象外にした行）・`unskip`（「対象外」から戻した日時。戻した行は重複防止の照合に使わない）。対象外の行は `fps` に入れ、`settings.cardFps` にも記録して次の取り込みで出さない。取り込みの取り消しで戻る） | `js/views3.js` `applyImport` |
+| `stexp` | PRIVATE STUDIO へ書き出した費用の控え（2026-12-22〜、K-41） | `x…_<番号>` | `b`（1回の書き出しの ID）, `at`（書き出し日時）, `n`（書き出しの順番。1から）, `rows:[[費用のID, 遠征のID, 利用日, カテゴリー, 金額, 1?]]`（最後の `1` は対象から外れて 0円で出した行。1件400行まで）。**追記だけ**（書き換えない）。前回から変わった行だけを足し、費用の ID ごとに `n`（同じなら `at`）が新しい行が有効。費用の ID は常に取引の ID。遠征のIDが空の行は、大会・遠征に結び付いていない費用（ファイルでは `event_id:'#free'`）。`at` は前の控えより後（端末の日時が5分を超えて遅れているときは追いかけず、今の日時のまま）。同期・暗号化バックアップの対象。消すと、以後に削除した費用を 0円で書き出せなくなる | `js/studio.js` `StudioExport.run` |
 | `conflict` | 同期の競合コピー（**この端末だけ**） | `syncconflict_<kind>_<id>_<乱数>` | `kind, rid, kept('local'/'remote'), local, remote, at` | `js/cloud.js` `saveConflict` |
 
 - すべて `created`/`updated`/`del`/`_sync`（conflict を除く）を持ちうる。プレビューのサンプルには `sample:true`。
@@ -236,6 +237,7 @@
 | `accountMap` | object | 勘定科目の対応 `{exp:{カテゴリー:科目}, inc:{…}, expDefault, incDefault, expCredit, incDebit, taxClass}` |
 | `lastBackup` | object | 最後のバックアップ記録 `{at, backupId, parts, counts, files, unknownTypes}`（端末間で共有するため設定にも保存） |
 
+- **合わせ方（2026-12-22）**：同期の食い違い・復元では、設定を1件まるごと置き換えず項目ごとに合わせる（`SyncLogic.mergeSettings`・`Backup.planRecords`）。形式の変更は無い
 - 設定も misc の1件として **同期・バックアップの対象**（`payeeLearned`・`rates` 等も含む）。
 
 ---
