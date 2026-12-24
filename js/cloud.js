@@ -4,8 +4,9 @@
    - この端末の IndexedDB が常に正本。同期が未設定・オフライン・失敗・ログイン切れでも、アプリの動作は一切変わらない
    - 端末で保存したものは、送信待ちリスト（IndexedDB 'syncQueue'。再読み込みしても消えない）に記録してから送る
    - サーバー側は行ごとに単調増加の番号（rev）を持ち、送信時に「前回受け取った rev」を添える。食い違ったら競合
-   - 競合時は updated が新しい方を残し、もう一方は「競合コピー」として保存（設定画面で採用・破棄を選べる）。
-     削除と編集がぶつかった場合は編集を残す（削除を取り消す）
+   - 両方の端末で直されていたら、項目の組ごとに合わせる（js/merge.js、K-46）。片方だけが直した組は両方の直しを残し、
+     同じ組が食い違ったら新しい方を仮に使って、もう一方の値をデータの conf に付けて送る（どちらの端末でも本人が選べる）。
+     削除と編集がぶつかった場合は編集を残す（削除を取り消す）。前後の内容は、この端末の記録（_t:'synclog'）に残す
    - 削除は論理削除（del）のみ伝える。サーバーから行を消すことはしない
    - 領収書の画像・PDF は Storage（非公開バケット receipts、パス `${uid}/${領収書ID}`）へ1枚ずつ送る。
      別の端末では、画像が必要になった時点で取得し、この端末の IndexedDB に保存する
@@ -18,6 +19,7 @@
 
 /* ---- 判定ロジック（純粋関数。node の単体テストから直接呼べる） ---- */
 const SyncLogic = (() => {
+  const M = typeof Merge !== 'undefined' ? Merge : require('./merge.js');
   const LOCAL_ONLY_PREFIX = 'syncconflict_';
   /* 送信してよいデータか（競合コピーはこの端末だけのもの） */
   function syncable(kind, doc) {
@@ -84,40 +86,39 @@ const SyncLogic = (() => {
     out.updated = (local.updated || '') > (remote.updated || '') ? local.updated : remote.updated;
     return { doc: out, lost, kept: win === local ? 'local' : 'remote' };
   }
+  /* 内容が同じか（履歴・日時・画像の保管場所を除く） */
+  function sameBody(a, b) { const f = d => { const o = strip(d); for (const k of ['cloud', 'hist', 'updated', 'created']) delete o[k]; return stable(o); }; return f(a) === f(b); }
   /* サーバーの行 row を、この端末のデータ local に反映するときの判定
      dirty: この端末に未送信の変更がある / device: この端末のID（同時刻のときの決定的な順位付け用）
+     base: この端末が直す前の、同期済みの内容（分からなければ null。推測では合わせず、違う組をすべて本人が選ぶ）
      戻り値 action:
        'skip'  … 既に反映済み
        'take'  … サーバーの内容を採用（doc を保存）
-       'keep'  … この端末の内容を残し、サーバーへ送り直す（doc = 基準 rev を更新したこの端末の内容）
+       'keep'  … 合わせた内容（またはこの端末の内容）を残し、サーバーへ送り直す（doc の基準 rev は更新済み）
        'adopt' … 内容は同じ。基準 rev だけ更新して送信待ちから外す
-     conflict: 採用されなかった側の内容（競合コピーとして保存する）。無ければ null */
-  function resolve({ local, row, dirty, uid, device, first }) {
-    const remote = rowDoc(row);
-    if (!local) return { action: 'take', doc: withSync(remote, row.rev, uid), conflict: null };
-    const base = baseRev(local, uid);
-    if (base != null && base >= row.rev) return { action: 'skip', conflict: null };
-    if (!dirty) return { action: 'take', doc: withSync(keepCloud(remote, local), row.rev, uid), conflict: null };
+     flagged: 本人が選ぶ組のid / rows: 両方の端末の内容と、合わせた結果（記録用）。無ければ null */
+  function resolve({ local, row, dirty, uid, device, first, base, now }) {
+    const remote = rowDoc(row), none = { flagged: [], rows: null };
+    if (!local) return Object.assign({ action: 'take', doc: withSync(remote, row.rev, uid) }, none);
+    const rev = baseRev(local, uid);
+    if (rev != null && rev >= row.rev) return Object.assign({ action: 'skip' }, none);
+    if (!dirty) return Object.assign({ action: 'take', doc: withSync(keepCloud(remote, local), row.rev, uid) }, none);
     if (same(local, remote)) {
       // 画像の保管場所だけこの端末が新しく知っている場合は、送り直して伝える
-      if (local.cloud && local.cloud.path && !(remote.cloud && remote.cloud.path)) return { action: 'keep', doc: withSync(local, row.rev, uid), conflict: null };
-      return { action: 'adopt', doc: withSync(keepCloud(remote, local), row.rev, uid), conflict: null };
+      if (local.cloud && local.cloud.path && !(remote.cloud && remote.cloud.path)) return Object.assign({ action: 'keep', doc: withSync(local, row.rev, uid) }, none);
+      return Object.assign({ action: 'adopt', doc: withSync(keepCloud(remote, local), row.rev, uid) }, none);
     }
-    if (row.kind === 'misc' && row.id === 'settings') {
-      const m = mergeSettings(strip(local), remote, first === undefined ? base == null : first);
-      return { action: same(m.doc, remote) ? 'adopt' : 'keep', doc: withSync(m.doc, row.rev, uid), conflict: m.lost ? { kept: m.kept, local: strip(local), remote } : null };
-    }
-    const ld = !!local.del, rd = !!remote.del;
-    let winner;
-    if (ld !== rd) winner = ld ? 'remote' : 'local';          // 削除と編集がぶつかったら編集を残す
-    else {
-      const lu = local.updated || '', ru = remote.updated || '';
-      if (lu !== ru) winner = lu > ru ? 'local' : 'remote';
-      else winner = String(device || '') > String(row.device_id || '') ? 'local' : 'remote';
-    }
-    const bothDeleted = ld && rd; // 両方で削除しただけなら競合として残す必要はない
-    if (winner === 'local') return { action: 'keep', doc: withSync(keepCloud(local, remote), row.rev, uid), conflict: bothDeleted ? null : { kept: 'local', local: strip(local), remote } };
-    return { action: 'take', doc: withSync(keepCloud(remote, local), row.rev, uid), conflict: bothDeleted ? null : { kept: 'remote', local: strip(local), remote } };
+    const lu = local.updated || '', ru = remote.updated || '', at = now || new Date().toISOString();
+    let newerLocal = lu !== ru ? lu > ru : String(device || '') > String(row.device_id || '');
+    // 初めての端末は、サーバーの設定を優先する（ほとんど空の設定が新しい日時を持っていることがあるため）
+    if (row.kind === 'misc' && row.id === 'settings' && !base && (first === undefined ? rev == null : first)) newerLocal = false;
+    const mine = strip(local), m = M.merge3({ kind: row.kind, base: base ? strip(base) : null, local: mine, remote, newerLocal, now: at });
+    const out = { flagged: m.flagged, rows: m.rows.length ? m.rows : null };
+    if (sameBody(m.doc, remote)) return Object.assign({ action: 'take', doc: withSync(keepCloud(Object.assign({}, remote, m.doc.hist ? { hist: m.doc.hist } : {}), local), row.rev, uid) }, out);
+    // 合わせた内容は、どちらの端末の版よりも後の日時にする（受け取る側が古い内容と見なさないように）
+    const last = lu > ru ? lu : ru, t = Date.parse(last);
+    const updated = sameBody(m.doc, mine) && lu > ru ? lu : at > last || !Number.isFinite(t) ? at : new Date(t + 1).toISOString();
+    return Object.assign({ action: 'keep', doc: withSync(keepCloud(keepCloud(Object.assign(m.doc, { updated }), local), remote), row.rev, uid) }, out);
   }
   /* 送信する1件分 */
   function pushItem(kind, doc, uid, device) {
@@ -153,7 +154,7 @@ const SyncLogic = (() => {
       return /service_role/.test(JSON.parse(txt).role || '');
     } catch (e) { return false; }
   }
-  return { mergeSettings, syncable, strip, same, stable, baseRev, carry, rowDoc, withSync, resolve, pushItem, queueKey, backoff, secretKey, LOCAL_ONLY_PREFIX };
+  return { mergeSettings, syncable, strip, same, sameBody, stable, baseRev, carry, rowDoc, withSync, resolve, pushItem, queueKey, backoff, secretKey, LOCAL_ONLY_PREFIX };
 })();
 
 const CloudSync = (() => {
@@ -331,10 +332,15 @@ const CloudSync = (() => {
     if (code === 'forbidden_origin') throw new SyncError('config', MSG.config, res.status);
     const e = new SyncError('client', MSG.client + (detail ? '（' + detail + '）' : ''), res.status); e.detail = detail; throw e;
   }
+  let linkHint = null; // サーバーの目印：本人が PRIVATE STUDIO とつないでいるときだけ付く（それ以外は写しを作らない・送らない）
   /* 同期先ごとの違い（受信・送信・画像）をここに集める。端末側の判定・保存は共通 */
   const backend = {
     async pull(cursor) {
-      if (isCf()) return ((await json(await cfApi('/v1/sync/pull?after=' + cursor + '&limit=' + PAGE_CF, { method: 'GET' }))) || {}).rows;
+      if (isCf()) {
+        const j = (await json(await cfApi('/v1/sync/pull?after=' + cursor + '&limit=' + PAGE_CF, { method: 'GET' }))) || {};
+        linkHint = j.link || null;
+        return j.rows;
+      }
       return json(await api('/rest/v1/records?select=kind,id,data,deleted,rev,device_id,client_updated&rev=gt.' + cursor + '&order=rev.asc&limit=' + PAGE, { method: 'GET', headers: { accept: 'application/json' } }));
     },
     async push(batch) {
@@ -419,7 +425,7 @@ const CloudSync = (() => {
   function tell(m) { if (tabs) try { tabs.postMessage(m); } catch (e) { /* ignore */ } }
   if (tabs) tabs.onmessage = ev => {
     const m = ev.data || {};
-    if (m.add && m.add.id) { const c = outbox.get(m.add.id); if (!c || c.seq < m.add.seq) outbox.set(m.add.id, m.add); if (m.add.seq > seqN) seqN = m.add.seq; }
+    if (m.add && m.add.id) { const c = outbox.get(m.add.id); if (!c || c.seq <= m.add.seq) outbox.set(m.add.id, m.add); if (m.add.seq > seqN) seqN = m.add.seq; }
     else if (m.done) { const c = outbox.get(m.done); if (c && c.seq <= m.seq) outbox.delete(m.done); }
     changed();
   };
@@ -435,13 +441,35 @@ const CloudSync = (() => {
   }
 
   /* ---- 送信待ちリスト（IndexedDB 'syncQueue'。キー = 種類:ID） ---- */
-  function enqueue(kind, rid, purge) {
+  function enqueue(kind, rid, purge, base) {
     const key = L.queueKey(kind, rid);
     const e = { id: key, kind, rid, seq: ++seqN, purge: !!purge };
-    outbox.set(key, e);
+    if (base) e.base = base;   // { r: rev, d: 直す前の同期済みの内容 }。両方の端末で直されたときに比べる（K-46）
+    saveEntry(e);
+    scheduleSoon();
+  }
+  function saveEntry(e) {
+    outbox.set(e.id, e);
     tell({ add: e });
     if (typeof DB !== 'undefined') DB.put('syncQueue', e).catch(err => console.warn('[Cloud] 送信待ちの記録に失敗（メモリ上には残っています）', err));
-    scheduleSoon();
+  }
+  /* 送信待ちの間に、サーバーの新しい版を受け取った・送り終えた → 比べる元の内容を、その版に置き換える */
+  function rebase(key, r, d) { const e = outbox.get(key); if (e && !e.purge) saveEntry(Object.assign({}, e, { base: { r, d: L.strip(d) } })); }
+  /* 少し前の同期済みの内容（この画面を開いている間だけ）。編集画面を開いている間に別の端末の直しが届いた場合、
+     保存される内容は届く前の版を元にしているので、その版と比べる */
+  const recent = new Map();
+  function remember(key, b) {
+    if (!b || b.r == null || !b.d) return;
+    const l = (recent.get(key) || []).filter(x => x.r !== b.r); l.push(b); recent.delete(key); recent.set(key, l.slice(-4));
+    if (recent.size > 300) recent.delete(recent.keys().next().value);
+  }
+  /* 今回の保存が元にしている、同期済みの内容。分からなければ null（推測しない） */
+  function baseFor(kind, doc, prev) {
+    const uid = doc._sync && doc._sync.u, want = L.baseRev(doc, uid); if (want == null) return null;
+    const key = L.queueKey(kind, doc.id), e = outbox.get(key);
+    if (e && e.base && e.base.r === want) return e.base;
+    if (!e && prev && L.baseRev(prev, uid) === want) return { r: want, d: L.strip(prev) };
+    return (recent.get(key) || []).find(x => x.r === want) || null;
   }
   function dequeue(entry) {
     const cur = outbox.get(entry.id);
@@ -461,7 +489,7 @@ const CloudSync = (() => {
       }
     } catch (e) { console.warn('[Cloud] 送信待ちの読み込みに失敗', e); }
   }
-  function onLocalWrite(kind, doc, deleted) {
+  function onLocalWrite(kind, doc, deleted, prev) {
     // 同期の設定を消している間でも、以前に同期したデータの変更は送信待ちに記録する（通信はしない）。
     // 記録しないと、もう一度設定したときに「変更なし」と見なされ、サーバーの内容で上書きされる（2026-12-22）
     if (!doc || !doc.id || !(tracking() || doc._sync)) return;
@@ -474,7 +502,7 @@ const CloudSync = (() => {
       return;
     }
     if (!L.syncable(kind, doc)) return;
-    enqueue(kind, doc.id, false);
+    enqueue(kind, doc.id, false, baseFor(kind, doc, prev));
   }
   /* 初回ログイン時など: このアカウントでまだ送っていないデータをすべて送信待ちにする（端末のデータは消さない） */
   function enqueueUnsynced(uid) {
@@ -490,10 +518,21 @@ const CloudSync = (() => {
   function unPurge(kind, id) { const k = L.queueKey(kind, id); if (purged().delete(k)) ls.set(K_PURGED, [...purged()]); }
 
   /* ---- 受信した内容の反映 ---- */
-  function saveConflict(kind, id, c) {
-    const at = new Date().toISOString();
-    const cid = L.LOCAL_ONLY_PREFIX + kind + '_' + id + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-    return Store.applyRemote('misc', { id: cid, _t: 'conflict', kind, rid: id, kept: c.kept, local: c.local, remote: c.remote, at, created: at, updated: at });
+  /* 合わせる前後・選ぶ前後の内容の記録（この端末だけ。バックアップには入る）。how: 'auto' 自動で合わせた / 'ask' 本人の選択待ちにした / 'pick' 本人が選んだ / 'back' 記録から戻した */
+  const LOG_MAX = 1000;
+  function saveLog(kind, id, how, rows, title) {
+    const at = new Date().toISOString(), lid = L.LOCAL_ONLY_PREFIX + 'log_' + kind + '_' + id + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    const w = Store.applyRemote('misc', { id: lid, _t: 'synclog', kind, rid: id, how, title: title || '', rows, at, created: at, updated: at });
+    const l = logs(); for (const x of l.slice(LOG_MAX)) Store.hardDelete('misc', x.id);
+    return w;
+  }
+  const logs = () => [...Store.st.misc.values()].filter(d => d._t === 'synclog' && String(d.id).startsWith(L.LOCAL_ONLY_PREFIX)).sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+  /* 合わせたことで、この端末から見て変わった申告に関わる項目を、修正履歴にも残す（すでに同じ値への変更が残っていれば足さない） */
+  function histOfMerge(local, doc) {
+    const c = Fin.histDiff(local, doc); if (!c) return doc;
+    const hist = Array.isArray(doc.hist) ? doc.hist : [];
+    for (const k of Object.keys(c)) { const last = [...hist].reverse().find(e => e.c && e.c[k]); if (last && String(last.c[k][1]) === String(c[k][1])) delete c[k]; }
+    return Object.keys(c).length ? Object.assign({}, doc, { hist: hist.concat([{ at: new Date().toISOString(), c }]).slice(-20) }) : doc;
   }
   /* 1行を反映（同期的に判定・反映し、保存完了の Promise を返す） */
   function applyRow(row, uid, fromPush) {
@@ -504,13 +543,17 @@ const CloudSync = (() => {
     const key = L.queueKey(kind, id), entry = outbox.get(key);
     if (!local && entry && entry.purge) return null; // この端末で完全削除したもの
     if (!local && isPurged(kind, id)) { if (row.deleted) return null; unPurge(kind, id); }
+    const rev = local ? L.baseRev(local, uid) : null, b = entry && entry.base && rev != null && entry.base.r === rev ? entry.base : null;
     // 送信時の食い違い（fromPush）はサーバーの方が必ず新しいので、手元の基準 rev では判定しない
-    const r = L.resolve({ local: fromPush && local ? L.strip(local) : local, row: Object.assign({}, row, { rev: +row.rev }), dirty: !!entry, uid, device: deviceId(), first: !local || L.baseRev(local, uid) == null });
+    const r = L.resolve({ local: fromPush && local ? L.strip(local) : local, row: Object.assign({}, row, { rev: +row.rev }), dirty: !!entry, uid, device: deviceId(), first: !local || rev == null, base: b && b.d });
     if (r.action === 'skip') return null;
+    if (local && rev != null) remember(key, b || (!entry ? { r: rev, d: L.strip(local) } : null));
+    if (kind === 'tx' && r.rows && typeof Fin !== 'undefined') r.doc = histOfMerge(local, r.doc);
     const ps = [];
-    if (r.conflict) ps.push(saveConflict(kind, id, r.conflict));
+    if (r.rows) ps.push(saveLog(kind, id, r.flagged.length ? 'ask' : 'auto', r.rows, titleOf(kind, r.doc)));
     ps.push(Store.applyRemote(kind, r.doc));
     if ((r.action === 'take' || r.action === 'adopt') && entry) dequeue(entry);
+    if (r.action === 'keep') rebase(key, +row.rev, L.rowDoc(row));
     return Promise.all(ps);
   }
   async function pull(uid) {
@@ -652,6 +695,7 @@ const CloudSync = (() => {
           if (cur) { const d = L.withSync(cur, +r.rev, uid); d._sync.f = batch[i].base_rev == null ? null : +batch[i].base_rev; ps.push(Store.applyRemote(e.kind, d)); }
           if (e.purge) { const pb = Object.assign({}, state().purgedBase); delete pb[e.id]; setState({ purgedBase: pb }); }
           dequeue(e);
+          rebase(e.id, +r.rev, batch[i].data); // 送信中にもう一度直していた → 送った内容が、次に比べる元になる
         } else if (r.conflict && r.row) {
           progress = true;
           if (e.purge) { // 完全削除の印を送る前に、別の端末で変更されていた → 何もしない（相手の変更を優先）
@@ -680,6 +724,22 @@ const CloudSync = (() => {
     const pb = Object.assign({}, state().purgedBase); pb[L.queueKey(kind, doc.id)] = b; setState({ purgedBase: pb });
   }
 
+  /* PRIVATE STUDIO に渡す写しを置く（js/links.js・worker/src/link.js）。すべて受信し、未送信が無いときだけ。失敗しても同期・この端末のデータには影響しない */
+  async function placeCopy(uid) {
+    const on = isCf() && linkHint ? linkHint : null;
+    if (typeof Links === 'undefined') return;
+    if (isCf()) Links.setStudio(!!on);
+    if (!on) return;
+    try {
+      for (let i = 0; i < 2; i++) {
+        await pull(uid); // 自分が送った分の rev まで進める（サーバーは、最新まで受け取った端末の写しだけを受け付ける）
+        if (outbox.size || !linkHint || !Links.copyDue(linkHint, +state().cursor)) return;
+        try { await cfApi('/v1/link/studio/copy', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Links.copy(+state().cursor)) }, 60000); return; }
+        catch (e) { if (e.status !== 409) throw e; }
+      }
+    } catch (e) { console.warn('[Cloud] PRIVATE STUDIO に渡す写しを置けませんでした（次の同期でやり直します）', e && e.message); }
+  }
+
   /* ---- 同期の実行 ---- */
   function syncNow() {
     // 実行中に頼まれた場合は、今の回が終わってからもう一度実行する（今の回が失敗していても、頼んだ時点以降の内容で必ずやり直す）
@@ -692,7 +752,8 @@ const CloudSync = (() => {
         if (state().uid !== uid) setState({ uid, cursor: 0 });
         requeueImages();
         await pull(uid);
-        await push(uid);
+        try { await push(uid); } catch (e) { if (!outbox.size) await placeCopy(uid); throw e; } // 画像だけ送れなかったときも、費用は渡す
+        await placeCopy(uid);
         failures = 0; nextAt = 0;
         setState({ lastSyncAt: new Date().toISOString(), lastError: null, lastErrorCode: null });
         prefetchImages(30).catch(() => {});
@@ -721,22 +782,54 @@ const CloudSync = (() => {
       conflicts: typeof Store !== 'undefined' ? conflicts().length : 0, busy, online: online(),
     };
   }
-  function conflicts() { return [...Store.st.misc.values()].filter(d => d._t === 'conflict' && String(d.id).startsWith(L.LOCAL_ONLY_PREFIX)).sort((a, b) => (b.at || '').localeCompare(a.at || '')); }
-  /* 競合コピーの内容（採用されなかった側）をこの端末の最新として採用する。通常の編集として保存→送信される */
-  function adoptConflict(cid) {
-    const c = Store.st.misc.get(cid); if (!c || c._t !== 'conflict') return false;
-    const other = c.kept === 'local' ? c.remote : c.local;
-    const cur = Store.st[c.kind].get(c.rid);
-    // 設定は項目ごとに重ねる（控えに無い項目まで消さない）
-    const doc = Object.assign({}, c.kind === 'misc' && c.rid === 'settings' ? L.strip(cur) : {}, L.strip(other), { id: c.rid });
-    if (cur && cur._sync) doc._sync = cur._sync;
-    if (cur && cur.cloud && !doc.cloud) doc.cloud = cur.cloud;
-    if (!doc.del) delete doc.del;
-    Store.put(c.kind, doc);
-    Store.hardDelete('misc', cid);
+  const titleOf = (kind, d) => (typeof Conflicts !== 'undefined' && d ? Conflicts.title(kind, d) : '');
+  /* 本人の選択を待っているもの [{ id, src, kind, rid, at, groups:[{id,label,keys,alts}] }]
+     src 'conf': データに付いて両方の端末に届いているもの / 'copy': v2.17.0 までの版がこの端末だけに残した控え（いまの内容と違うものだけ） */
+  function conflicts() {
+    const out = [];
+    for (const kind of ['tx', 'rc', 'misc']) for (const d of Store.st[kind].values()) {
+      if (d.conf && !d.del) { const groups = Merge.open(kind, d); if (groups.length) out.push({ id: 'conf_' + kind + '_' + d.id, src: 'conf', kind, rid: d.id, at: d.conf.at, groups }); }
+      else if (kind === 'misc' && d._t === 'conflict' && String(d.id).startsWith(L.LOCAL_ONLY_PREFIX)) {
+        const other = d.kept === 'local' ? d.remote : d.local, cur = Store.st[d.kind] && Store.st[d.kind].get(d.rid); if (!other || !cur) continue;
+        const groups = Merge.diff(d.kind, cur, other).filter(g => !g.minor).map(g => ({ id: g.id, label: g.label, keys: g.keys, alts: [{ v: Merge.pick(g, other), at: d.at }] }));
+        if (groups.length) out.push({ id: d.id, src: 'copy', kind: d.kind, rid: d.rid, at: d.at, groups });
+      }
+    }
+    return out.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  }
+  /* 本人が選んだ内容で保存する。picks: { 組のid: 'cur' | 番号 }。通常の編集として保存→送信される。
+     前後の内容を記録し、端末への保存が終わってから控えを消す（途中で閉じても、どちらの内容も失わない） */
+  async function resolveConflict(cid, picks) {
+    const c = conflicts().find(x => x.id === cid); if (!c) return false;
+    const cur = Store.st[c.kind].get(c.rid), groups = c.groups.filter(g => picks[g.id] != null); if (!groups.length) return false;
+    let next = cur;
+    if (c.src === 'conf') next = Merge.choose(c.kind, cur, picks);
+    else for (const g of groups) if (picks[g.id] !== 'cur') next = Merge.setGroup(c.kind, next, g, g.alts[picks[g.id]].v);
+    const rows = groups.map(g => ({ g: g.id, label: g.label, before: Merge.pick(g, cur), alts: g.alts.map(a => a.v), result: Merge.pick(g, next) }));
+    await saveLog(c.kind, c.rid, 'pick', rows, titleOf(c.kind, cur));
+    if (next !== cur) { Store.put(c.kind, next); await Store.written(c.rid); }
+    if (c.kind === 'rc' && picks.link != null) await relink(c.rid, groups.find(g => g.id === 'link').alts.concat({ v: cur }));
+    if (c.src === 'copy') Store.hardDelete('misc', cid);
     return true;
   }
-  function discardConflict(cid) { const c = Store.st.misc.get(cid); if (!c || c._t !== 'conflict') return false; Store.hardDelete('misc', cid); return true; }
+  /* 領収書の結び付け先を選んだら、選ばなかった取引から領収書を外し、選んだ取引には付ける（取引と領収書の食い違いを残さない） */
+  async function relink(rcId, all) {
+    const ids = v => [v.txId, ...(v.txIds || [])].filter(Boolean), keep = new Set(ids(Store.st.rc.get(rcId)));
+    for (const id of new Set(all.flatMap(a => ids(a.v)).concat([...keep]))) {
+      const t = Store.st.tx.get(id); if (!t) continue;
+      const has = (t.receiptIds || []).includes(rcId);
+      if (has === keep.has(id)) continue;
+      Store.put('tx', Object.assign({}, t, { receiptIds: has ? t.receiptIds.filter(x => x !== rcId) : (t.receiptIds || []).concat(rcId) })); await Store.written(id);
+    }
+  }
+  /* 記録の内容に戻す。parts: [{ g: 組, v: 値 }]。戻す前の内容も記録する */
+  async function restoreFrom(kind, rid, parts) {
+    const cur = Store.st[kind].get(rid); if (!cur || !parts.length) return false;
+    let next = cur; for (const p of parts) next = Merge.setGroup(kind, next, p.g, p.v);
+    await saveLog(kind, rid, 'back', parts.map(p => ({ g: p.g.id, label: p.g.label, before: Merge.pick(p.g, cur), result: Merge.pick(p.g, next) })), titleOf(kind, cur));
+    Store.put(kind, next); await Store.written(rid);
+    return true;
+  }
 
   function start() {
     if (started || typeof Store === 'undefined') return;
@@ -749,12 +842,12 @@ const CloudSync = (() => {
   }
   // 端末での保存をすべて記録する（同期未設定の間は何もしない）
   if (typeof Store !== 'undefined' && Store.onWrite) {
-    Store.onWrite((kind, doc, deleted) => { try { onLocalWrite(kind, doc, deleted); } catch (e) { console.error('[Cloud]', e); } });
+    Store.onWrite((kind, doc, deleted, prev) => { try { onLocalWrite(kind, doc, deleted, prev); } catch (e) { console.error('[Cloud]', e); } });
   }
 
   return {
     configure, clearConfig, signInSendCode, signInVerify, signInCf, signOut, syncNow, status, start, onChange,
-    fetchImage, missingImages, conflicts, adoptConflict, discardConflict, deviceId, carry: L.carry,
+    fetchImage, missingImages, conflicts, resolveConflict, restoreFrom, logs, deviceId, carry: L.carry,
     _outbox: outbox, _logic: L,
   };
 })();

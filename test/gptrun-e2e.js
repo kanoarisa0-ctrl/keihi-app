@@ -420,10 +420,12 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
     const imp = async text => { await page.evaluate(t => navigator.clipboard.writeText(t), text); await page.click('#gpt-paste-run'); };
     const readIs = n => page.waitForFunction(n => document.querySelector('#gpt-prog [data-k=read] b').textContent === String(n), n);
     const b1 = await curBatch(page);
+    // 画像の写しの作成が止まるまで待てるようにする（先読みの完了を固定の時間で待つと、GitHub の遅い環境では足りないことがあった）
+    await page.evaluate(() => { const w = window.__blob = { run: 0, done: 0, at: performance.now() }; const f = HTMLCanvasElement.prototype.toBlob; HTMLCanvasElement.prototype.toBlob = function (cb, ...a) { w.run++; return f.call(this, b => { w.run--; w.done++; w.at = performance.now(); cb(b); }, ...a); }; });
     await page.click('#gpt-share');
     // 送った直後に次の回（2枚）を作って画像を用意する。次の回は回答待ちに数えない
     await page.waitForFunction(() => AI.runState(AI.getRun()).open.length === 2, null, { timeout: 20000 });
-    await page.waitForTimeout(1500);
+    await page.waitForFunction(() => { const w = window.__blob; return !w.run && w.done >= 2 && performance.now() - w.at > 1500; }, null, { timeout: 60000 }); // 回答を取り込む前に、次の回の2枚ができている
     assert.deepStrictEqual(await prog(page), { total: 6, queued: 4, waiting: 2, read: 0, registered: 0, remaining: 6 });
     assert.strictEqual(await page.evaluate(() => AI.waitingBatches().length), 1, '先に用意した回が回答待ちに数えられた');
     // ChatGPT から戻る（アプリは開いたまま）: 画面が開いていれば何もしない
