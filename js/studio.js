@@ -206,8 +206,8 @@ const StudioExport = (() => {
       const p = await run(Object.assign({}, period), mode).catch(e => { console.error(e); toast('書き出せませんでした', 'err'); return null; });
       if (!p) { draw(); return; }
       sh.close();
-      Sheet.open({ title: '書き出しました', body: h('div', { class: 'stack', id: 'st-done' },
-        h('p', { text: countText(p) + 'を書き出しました。' }),
+      Sheet.open({ title: 'ファイルを作りました', body: h('div', { class: 'stack', id: 'st-done' },
+        h('p', { text: countText(p) + 'のファイルを作りました。PRIVATE STUDIO にはまだ入っていません。' }),
         h('p', { class: 'note', text: 'PRIVATE STUDIO の「活動の記録 › MY FINANCE・MY FENCING から読み込む」で、このファイルを選んでください。いつも一番新しいファイルを使ってください。' }),
         sumLine(p), noteLines(p), totalList(p)) });
     } });
