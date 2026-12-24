@@ -27,7 +27,7 @@ function startApp() {
 }
 async function startWorker(state) {
   const vars = path.join(os.tmpdir(), 'cfw-e2e-' + process.pid + '.vars');
-  fs.writeFileSync(vars, `SETUP_CODE="${CODE}"\nALLOW_CODE_LOGIN="true"\n`, { mode: 0o600 });
+  fs.writeFileSync(vars, `SETUP_CODE="${CODE}"\nALLOW_CODE_LOGIN="true"\nSTUDIO_EXPORT="on"\nLINK_SECRET="${CODE}-link-secret-0123456789"\nFENCING_URL="http://127.0.0.1:${WPORT}/v1/health"\n`, { mode: 0o600 });
   const bin = path.join(__dirname, '..', 'worker', 'node_modules', '.bin', 'wrangler');
   const env = Object.assign({}, process.env, { WRANGLER_SEND_METRICS: 'false', NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' });
   const p = spawn(bin, ['dev', '--port', String(WPORT), '--ip', '127.0.0.1', '--env-file', vars, '--persist-to', state,
@@ -159,6 +159,19 @@ async function startWorker(state) {
     assert.deepStrictEqual(await pick(b), await pick(a));
     const s = await status(a);
     assert.ok(s.usage && s.usage.fileBytes > 3 * 1024 * 1024, '使用量: ' + JSON.stringify(s.usage));
+  });
+
+  await step('W7. ほかのアプリとのつながり（K-45）：本物の実行環境でも、鍵の合った読み取りだけに費用を渡す。鍵の暗号化も動く', async () => {
+    const base = 'http://127.0.0.1:' + WPORT, key = 'workerd-studio-key-' + '0'.repeat(32), hash = require('crypto').createHash('sha256').update(key).digest('hex');
+    const get = k => fetch(base + '/studio-export/v1', { headers: { authorization: 'Bearer ' + k } }).then(async r => ({ status: r.status, j: await r.json() }));
+    assert.strictEqual((await get(key)).status, 401);
+    await ev(a, h => AI.call('/v1/link/studio/register', { hash: h }), hash);
+    await ev(a, () => { Store.put('misc', { id: 'w-t', _t: 'trip', name: '架空合宿', kind: '合宿', start: '2027-01-20' }); Store.put('tx', { id: 'w-c', kind: 'exp', date: '2027-01-20', cur: 'JPY', rate: 1, amount: 1200, jpy: 1200, cat: '宿泊費', payee: '架空商店', tripId: 'w-t' }); return CloudSync.syncNow(); }); await idle(a);
+    const r = await get(key); assert.strictEqual(r.status, 200, JSON.stringify(r.j)); assert.strictEqual(r.j.counts.costs_total_yen, 1200); assert.ok(!JSON.stringify(r.j).includes('架空商店'));
+    assert.strictEqual((await get(key + 'x')).status, 401);
+    const f = await ev(a, async () => { const k = await AI.call('/v1/link/fencing/key', {}); return { k, r: await AI.call('/v1/link/fencing/read', {}) }; });
+    assert.match(f.k.hash, /^[0-9a-f]{64}$/); assert.strictEqual(f.r.error, 'key', JSON.stringify(f.r)); // 読み取り先はこのサーバー自身で、必ず 403 を返す。鍵の復号に失敗すれば 'secret'、通信できなければ 'network' になる
+    assert.strictEqual((await ev(a, () => AI.call('/v1/link/studio/off', {}))).on, false); assert.strictEqual((await get(key)).status, 401);
   });
 
   await A.ctx.close(); await B.ctx.close();

@@ -35,6 +35,7 @@ const APP_ASSETS = [
   './js/shots.js',
   './js/studio.js',
   './js/fencing.js',
+  './js/links.js',
   './js/gptq.js',
   './js/clip.js',
   './js/todo.js',

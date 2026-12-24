@@ -9,6 +9,7 @@ import { Guard } from '../src/guard.js';
 import { b64u } from '../src/webauthn.js';
 import { syncNs, sqliteStorage } from './sqlite-do.js';
 import { SyncCore } from '../src/sync.js';
+import { LinkCore, sha256 } from '../src/link.js';
 
 const ORIGIN = 'https://kanoarisa0-ctrl.github.io', RP_ID = 'kanoarisa0-ctrl.github.io', SETUP = 'setup-code-long-random-1234567890';
 let upstreamCalls = [], upstreamReply = null, upstreamDelay = 0;
@@ -411,6 +412,223 @@ await t('同期: 無料枠を守る1日の回数の上限（超えたら止ま�
   const l = await registerAndLogin(env2);
   await post(env2, '/v1/auth/logout-all', {}, l.token);
   assert.strictEqual((await getj(env2, '/v1/sync/pull?after=0', l.token)).status, 401);
+});
+
+/* ---- ほかのアプリとのつながり（src/link.js、K-45）。データ・鍵はすべて架空 ---- */
+const LSEC = 'link-secret-for-test-0123456789abcdef', FURL = 'https://my-fencing.example/finance-export/v1';
+const linkEnv = over => syncEnv(Object.assign({ STUDIO_EXPORT: 'on', LINK_SECRET: LSEC, FENCING_URL: FURL }, over || {}));
+const studioKey = n => 'studio-test-key-' + String(n).padStart(32, '0');
+const ext = async (env, path, o) => { o = o || {}; const r = await handle(new Request('https://proxy.example/studio-export/v1' + (path || ''), { method: o.method || 'GET', body: o.body && JSON.stringify(o.body), headers: Object.assign(o.key ? { authorization: 'Bearer ' + o.key } : {}, o.headers || {}) }), env); return { status: r.status, h: r.headers, j: await r.json().catch(() => null) }; };
+const postj = async (env, path, body, token) => { const r = await post(env, path, body, token); return { status: r.status, j: await r.json().catch(() => null) }; };
+const cost = (id, event_id, amount_yen, o) => Object.assign({ id, event_id, spent_on: '2027-02-03', category: '交通費', amount_yen }, o || {});
+const trip = (id, title) => ({ id, kind: 'camp', title: title || '架空合宿', starts_on: '2027-01-20', ends_on: '2027-01-22', place: '架空市B' });
+const noAt = ({ updated_at: _, ...r }) => r;
+const revOf = env => env.SYNC.db.prepare("SELECT v FROM meta WHERE k = 'rev'").get()?.v ?? 0;
+const putCopy = (env, token, o) => postj(env, '/v1/link/studio/copy', Object.assign({ rev: revOf(env), ver: '9.9.9', events: [], costs: [], hold: [], live: [], merged: [], gone: [], skipped: {}, after: '' }, o), token);
+/* 時計を進める（鍵の期限・入れ替え・本人確認のやり直し） */
+const at = async (ms, f) => { const real = Date.now; Date.now = () => real() + ms; try { return await f(); } finally { Date.now = real; } };
+async function linked(over) { const env = linkEnv(over), { token } = await registerAndLogin(env); assert.strictEqual((await postj(env, '/v1/link/studio/register', { hash: await sha256(studioKey(1)) }, token)).status, 200); return { env, token }; }
+
+await t('つながり: 設定が無ければ受け口もアプリ用の入口も閉じていて、同期の応答も変わらない（写しは作られない）', async () => {
+  const env = syncEnv(), { token } = await registerAndLogin(env);
+  assert.strictEqual((await ext(env, '', { key: studioKey(1) })).status, 404);
+  assert.strictEqual((await getj(env, '/v1/link/status', token)).status, 404);
+  assert.strictEqual((await postj(env, '/v1/link/studio/register', { hash: 'a'.repeat(64) }, token)).status, 404);
+  assert.deepStrictEqual(Object.keys((await getj(env, '/v1/sync/pull?after=0', token)).j), ['rows']);
+  assert.ok(!env.SYNC.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'link_%'").all().length, '表が作られた');
+  // MY FENCING 側は、暗号化用の秘密が短い・住所が https でないときも閉じたまま
+  for (const o of [{ LINK_SECRET: 'short' }, { FENCING_URL: 'http://my-fencing.example/x' }, { FENCING_URL: '' }]) { const e = linkEnv(Object.assign({ STUDIO_EXPORT: '' }, o)), l = await registerAndLogin(e); assert.strictEqual((await postj(e, '/v1/link/fencing/key', {}, l.token)).status, 404); }
+  // 受け口は開いているが、照合用の値の登録がまだ → 誰も読めず、写しも受け付けない
+  const e2 = linkEnv(), l2 = await registerAndLogin(e2);
+  assert.strictEqual((await ext(e2, '', { key: studioKey(1) })).status, 401);
+  assert.strictEqual((await putCopy(e2, l2.token, {})).status, 409);
+  assert.ok(!('link' in (await getj(e2, '/v1/sync/pull?after=0', l2.token)).j));
+});
+await t('つながり: 照合用の値を登録できるのは、直前に本人確認をした本人だけ', async () => {
+  const env = linkEnv(), hash = await sha256(studioKey(1));
+  assert.strictEqual((await postj(env, '/v1/link/studio/register', { hash })).status, 401, 'ログインなしで登録できた');
+  assert.strictEqual((await postj(env, '/v1/link/studio/register', { hash }, 'x'.repeat(43))).status, 401);
+  const { token, a } = await registerAndLogin(env);
+  // PRIVATE STUDIO の鍵では、アプリ用の入口（登録・切る・同期）を使えない
+  await postj(env, '/v1/link/studio/register', { hash }, token);
+  for (const p of ['/v1/link/studio/register', '/v1/link/studio/off', '/v1/link/studio/copy']) assert.strictEqual((await postj(env, p, { hash: 'b'.repeat(64) }, studioKey(1))).status, 401);
+  assert.strictEqual((await getj(env, '/v1/sync/pull?after=0', studioKey(1))).status, 401);
+  // 10分を過ぎたログインでは、もう一度本人確認を求める。やり直せば登録できる
+  await at(11 * 60000, async () => {
+    const r = await postj(env, '/v1/link/studio/register', { hash: await sha256(studioKey(2)) }, token);
+    assert.strictEqual(r.status, 403); assert.strictEqual(r.j.error, 'reauth_required');
+    assert.strictEqual((await getj(env, '/v1/sync/pull?after=0', token)).status, 200, '同期まで止まった');
+    const o = await (await post(env, '/v1/auth/login/options', {})).json(), l = await (await post(env, '/v1/auth/login/verify', { credential: await a.get(o.challenge) })).json();
+    assert.strictEqual((await postj(env, '/v1/link/studio/register', { hash: await sha256(studioKey(2)) }, l.token)).status, 200);
+  });
+  for (const h of ['', 'abc', 'g'.repeat(64), studioKey(1)]) assert.strictEqual((await postj(env, '/v1/link/studio/register', { hash: h }, token)).status, 400);
+});
+await t('つながり: 鍵なし・別の鍵・書き込み・ブラウザからの呼び出しは断る。許可（CORS）も付けない', async () => {
+  const { env, token } = await linked();
+  await putCopy(env, token, { events: [trip('t1')], costs: [cost('c1', 't1', 5000)], live: ['t1'] });
+  const ok = await ext(env, '', { key: studioKey(1) }); assert.strictEqual(ok.status, 200, JSON.stringify(ok.j)); assert.strictEqual(ok.h.get('access-control-allow-origin'), null); assert.strictEqual(ok.h.get('cache-control'), 'no-store');
+  for (const key of [null, studioKey(9), 'short', token, await sha256(studioKey(1))]) { const r = await ext(env, '', { key }); assert.strictEqual(r.status, 401); assert.ok(!JSON.stringify(r.j).includes('5000')); }
+  assert.strictEqual((await ext(env, '', { key: studioKey(1), headers: { origin: ORIGIN } })).status, 403);
+  for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) assert.strictEqual((await ext(env, '', { key: studioKey(1), method, body: { costs: [] } })).status, 405);
+  for (const p of ['/costs', '/../sync/pull', '/receipt/x']) assert.ok([401, 403, 404].includes((await ext(env, p, { key: studioKey(1) })).status));
+});
+await t('つながり: 鍵の入れ替え。新しい鍵が初めて使われるか1日たつと前の鍵は使えない。切ると両方すぐ止まる。使い回しと期限切れも断る', async () => {
+  const { env, token } = await linked(), get = n => ext(env, '', { key: studioKey(n) }).then(r => (r.status === 200 ? 'ok' : r.j.error)), reg = async n => (await postj(env, '/v1/link/studio/register', { hash: await sha256(studioKey(n)) }, token)).status;
+  await putCopy(env, token, { events: [trip('t1')], costs: [cost('c1', 't1', 5000)], live: ['t1'] });
+  assert.strictEqual(await reg(2), 200);
+  assert.strictEqual(await get(1), 'ok', '入れ替えの間に読み取りが止まった');
+  assert.strictEqual((await getj(env, '/v1/link/status', token)).j.studio.switching, true);
+  assert.strictEqual(await get(2), 'ok'); assert.strictEqual(await get(1), 'key_invalid', '新しい鍵を使った後も前の鍵が使えた');
+  assert.strictEqual(await reg(1), 409, '前に使った鍵を登録できた');
+  assert.strictEqual(await reg(3), 200);
+  await at(25 * 3600000, async () => { assert.strictEqual(await get(2), 'key_invalid', '1日たっても前の鍵が使えた'); assert.strictEqual(await get(3), 'ok'); });
+  assert.strictEqual(await reg(4), 200);
+  assert.strictEqual((await postj(env, '/v1/link/studio/off', {}, token)).status, 200);
+  assert.strictEqual(await get(3), 'key_invalid'); assert.strictEqual(await get(4), 'key_invalid');
+  assert.strictEqual(await reg(5), 200); assert.strictEqual(await get(5), 'no_copy');
+  await at(366 * 86400000, async () => assert.strictEqual(await get(5), 'key_expired'));
+  assert.ok(!env.SYNC.db.prepare('SELECT v FROM link_kv').all().some(r => r.v.includes('studio-test-key')), '鍵そのものが保存された');
+});
+await t('つながり: 渡すのは決めた項目だけ。件数・合計・中身の番号。同じ内容なら番号も書き出し日時も同じ', async () => {
+  const { env, token } = await linked();
+  await postj(env, '/v1/sync/push', { items: [{ kind: 'tx', id: 'secret-tx', data: { id: 'secret-tx', payee: '架空商店', memo: 'ひみつのメモ', amount: 999 }, base_rev: null }] }, token);
+  assert.strictEqual((await putCopy(env, token, { rev: 0, costs: [] })).status, 409, '同期が済んでいない端末の写しを受け付けた');
+  const body = { events: [Object.assign(trip('t1'), { memo: 'ひみつのメモ' })], costs: [cost('c2', 'f1', 0), cost('c1', 't1', 5000, { payee: '架空商店', card: '1234' })], live: ['t1'], skipped: { rate_missing: 2, x: '架空商店' }, income: 1 };
+  assert.strictEqual((await putCopy(env, token, body)).status, 200);
+  const a = (await ext(env, '', { key: studioKey(1) })).j;
+  assert.ok(!/架空商店|ひみつ|1234|secret-tx|income/.test(JSON.stringify(a)), JSON.stringify(a));
+  assert.deepStrictEqual(Object.keys(a).sort(), ['costs', 'counts', 'data_as_of', 'events', 'exported_at', 'format', 'not_exported', 'removed', 'snapshot_id', 'source']);
+  assert.deepStrictEqual(a.counts, { events: 1, trips: 0, costs: 2, costs_total_yen: 5000, removed: 0 });
+  assert.deepStrictEqual(noAt(a.costs[0]), cost('c1', 't1', 5000)); assert.ok([...a.costs, ...a.events].every(x => !isNaN(Date.parse(x.updated_at))), '変更日時の無い行がある'); assert.deepStrictEqual(a.not_exported, { count: 2, reasons: { rate_missing: 2 } });
+  await at(3600000, async () => {
+    await putCopy(env, token, Object.assign({}, body, { costs: [...body.costs].reverse() }));
+    const b = (await ext(env, '', { key: studioKey(1) })).j;
+    assert.strictEqual(b.snapshot_id, a.snapshot_id); assert.strictEqual(b.exported_at, a.exported_at, '読まれた時刻になっている'); assert.ok(b.data_as_of > a.data_as_of);
+  });
+  // 形の違う写しは、全体を断って前の内容を残す
+  for (const c of [cost('c1', 't1', -1), cost('c1', 't1', 1.5), cost('c1', '#free', 1), cost('c1', 't1', 1, { spent_on: '2027/2/3' })]) assert.strictEqual((await putCopy(env, token, { costs: [c] })).status, 400);
+  assert.strictEqual((await putCopy(env, token, { costs: [cost('c1', 't1', 1), cost('c1', 't1', 2)] })).status, 400);
+  assert.strictEqual((await ext(env, '', { key: studioKey(1) })).j.counts.costs_total_yen, 5000);
+});
+await t('つながり: 一度読まれた費用が無くなれば0円で渡し続ける。未確定に戻った費用は前の金額のまま。まとめた遠征は merged', async () => {
+  const { env, token } = await linked(), get = async () => (await ext(env, '', { key: studioKey(1) })).j, amt = j => Object.fromEntries(j.costs.map(c => [c.id, c.event_id + ':' + c.amount_yen]));
+  // 読まれる前に消えた費用（x）は、取り込み先が知らないので渡さない
+  await putCopy(env, token, { events: [trip('t1')], costs: [cost('x', 't1', 1)], live: ['t1'] });
+  await putCopy(env, token, { events: [trip('t1'), trip('t2')], costs: [cost('a', 't1', 100), cost('b', 't1', 200), cost('c', 't2', 300)], live: ['t1', 't2'], hold: [{ id: 'n' }, { id: 'led', last: { event_id: 't1', spent_on: '2026-12-01', category: '宿泊費', amount_yen: 70 } }] });
+  let j = await get(); assert.deepStrictEqual(amt(j), { a: 't1:100', b: 't1:200', c: 't2:300', led: 't1:70' }); const first = j.exported_at;
+  // a は削除・b は円換算が未確定に戻った・t2 は大会 f2 にまとめた（費用は同じ ID で大会へ）
+  const next = { events: [trip('t1')], costs: [cost('c', 'f2', 300)], live: ['t1'], merged: [{ id: 't2', into: 'f2' }], hold: [{ id: 'b' }, { id: 'led' }] };
+  await at(60000, () => putCopy(env, token, next)); j = await get();
+  assert.deepStrictEqual(amt(j), { a: 't1:0', b: 't1:200', c: 'f2:300', led: 't1:70' }); assert.ok(j.exported_at > first);
+  assert.deepStrictEqual(j.removed.map(({ at: _, ...r }) => r), [{ id: 't2', reason: 'merged', merged_into: 'f2' }]); assert.deepStrictEqual(j.events.map(e => e.id), ['t1']);
+  const snap = j.snapshot_id;
+  await at(120000, () => putCopy(env, token, next)); j = await get(); assert.strictEqual(j.snapshot_id, snap, '0円の行が消えた・取り消しの日時が変わった');
+  // 遠征 t1 を削除 → removed は deleted。費用は0円。戻せば元に戻る
+  await at(180000, () => putCopy(env, token, { costs: [cost('c', 'f2', 300)], merged: next.merged })); j = await get();
+  assert.deepStrictEqual(amt(j), { a: 't1:0', b: 't1:0', c: 'f2:300', led: 't1:0' }); assert.deepStrictEqual(j.removed.map(r => r.id + ':' + r.reason), ['t1:deleted', 't2:merged']);
+  await at(240000, () => putCopy(env, token, { events: [trip('t1')], costs: [cost('a', 't1', 100), cost('c', 'f3', 300)], live: ['t1'], merged: [{ id: 't2', into: 'f3' }] })); j = await get();
+  assert.strictEqual(amt(j).a, 't1:100'); assert.deepStrictEqual(j.removed.map(r => r.id + ':' + r.merged_into), ['t2:f3']);
+  // 費用がすべて外れただけの遠征は「取り消し」にしない
+  await at(300000, () => putCopy(env, token, { costs: [cost('c', 'f3', 300)], live: ['t1'], merged: [{ id: 't2', into: 'f3' }] })); j = await get();
+  assert.ok(j.events.some(e => e.id === 't1') && !j.removed.some(r => r.id === 't1'));
+  // つなぎ直しても、前に渡した費用の0円は忘れない
+  await postj(env, '/v1/link/studio/off', {}, token); await postj(env, '/v1/link/studio/register', { hash: await sha256(studioKey(2)) }, token);
+  await at(360000, () => putCopy(env, token, { live: ['t1'] }));
+  assert.strictEqual(amt((await ext(env, '', { key: studioKey(2) })).j).c, 'f3:0');
+});
+await t('つながり: 予備のファイルの方が新しければ、写しの書き出し日時はそれより後にならない・次の写しは必ず後になる', async () => {
+  const { env, token } = await linked(), t0 = Date.now();
+  await putCopy(env, token, { costs: [cost('a', 'f1', 100)] });
+  const old = (await ext(env, '', { key: studioKey(1) })).j.exported_at, file = new Date(t0 + 60000).toISOString();
+  await at(3600000, async () => assert.ok((await ext(env, '', { key: studioKey(1) })).j.exported_at === old && old < file));
+  await putCopy(env, token, { costs: [cost('a', 'f1', 200)], after: file }); assert.ok((await ext(env, '', { key: studioKey(1) })).j.exported_at > file);
+  await putCopy(env, token, { costs: [cost('a', 'f1', 300)], after: '2099-01-01T00:00:00Z' }); assert.ok((await ext(env, '', { key: studioKey(1) })).j.exported_at < new Date(Date.now() + 6 * 60000).toISOString(), '遠い未来の日時を付けた');
+});
+await t('つながり: 行ごとの変更日時。最後に保存した日時をそのまま使い、内容が変われば必ず進み、戻らない。時計のずれは5分まで', async () => {
+  const { storage } = sqliteStorage(), T0 = Date.parse('2027-01-01T00:00:00Z'), iso = m => new Date(T0 + m * 60000).toISOString(); let now = T0, rev = 0;
+  const core = new LinkCore(storage.sql, () => now), hash = await sha256(studioKey(1)); core.register(hash);
+  const go = async (m, o) => { now = T0 + m * 60000; rev++; await core.put(Object.assign({ rev, events: [], costs: [] }, o), rev); return Object.fromEntries(core.read(hash).costs.map(c => [c.id, c.amount_yen + '@' + (Date.parse(c.updated_at) - T0) / 60000])); }, c = (id, y, m) => cost(id, 'f1', y, m == null ? {} : { updated_at: iso(m) });
+  assert.deepStrictEqual(await go(10, { costs: [c('a', 1, 3), c('b', 1, 14), c('x', 1, 60), c('n', 1)] }), { a: '1@3', b: '1@14', x: '1@10', n: '1@10' }, '読まれた・届いた時刻になっている');
+  const snap = core.get('copy').snapshot_id, exp = core.get('copy').exported_at;
+  // メモだけの保存は日時だけ進み、番号と書き出し日時は同じ。日時の無い行は最初に見た時刻のまま
+  assert.deepStrictEqual(await go(20, { costs: [c('a', 1, 18), c('b', 1, 14), c('x', 1, 60), c('n', 1)] }), { a: '1@18', b: '1@14', x: '1@20', n: '1@10' });
+  assert.deepStrictEqual([core.get('copy').snapshot_id, core.get('copy').exported_at], [snap, exp]);
+  // 時計の遅れた端末で直した（日時が前より古い）→ 前より後にする。未確定に戻った b は金額も日時も前のまま。削除した a は削除の日時、完全に消した n は気づいた時刻
+  const o = { costs: [c('x', 2, 5)], hold: [{ id: 'b' }], ended: { a: iso(25) } };
+  assert.deepStrictEqual(await go(30, o), { a: '0@25', b: '1@14', x: '2@30', n: '0@30' });
+  assert.deepStrictEqual(await go(40, o), { a: '0@25', b: '1@14', x: '2@30', n: '0@30' }, '同じ内容なのに日時が変わった');
+});
+await t('つながり: 5,000行を超えたら途中で切らずに失敗にする。減れば元に戻る', async () => {
+  const { env, token } = await linked(), many = n => Array.from({ length: n }, (_, i) => cost('c' + i, 'f1', 1));
+  await putCopy(env, token, { costs: many(5000) }); assert.strictEqual((await ext(env, '', { key: studioKey(1) })).j.costs.length, 5000);
+  assert.strictEqual((await putCopy(env, token, { costs: many(5001) })).j.blocked, 'too_many');
+  const r = await ext(env, '', { key: studioKey(1) }); assert.strictEqual(r.status, 422); assert.strictEqual(r.j.error, 'too_many');
+  await putCopy(env, token, { costs: many(4990) }); assert.strictEqual((await ext(env, '', { key: studioKey(1) })).status, 200);
+});
+await t('つながり: 受け取りの記録は件数だけを残し、最後に読まれた日時・件数・合計が本人に見える。費用は変えられない', async () => {
+  const { env, token } = await linked(), st = async () => (await getj(env, '/v1/link/status', token)).j.studio;
+  await putCopy(env, token, { events: [trip('t1')], costs: [cost('a', 't1', 100), cost('b', 't1', 200)], live: ['t1'] });
+  assert.strictEqual((await st()).read, null);
+  const j = (await ext(env, '', { key: studioKey(1) })).j; let s = await st();
+  assert.deepStrictEqual(s.read.counts, j.counts); assert.strictEqual(s.receipt, null);
+  const rec = o => ext(env, '/receipt', { method: 'POST', key: studioKey(1), body: Object.assign({ snapshot_id: j.snapshot_id, status: 'ok', costs: { received: 2, added: 1, stale: 1, amount: 300 }, note: '架空商店' }, o || {}) });
+  assert.strictEqual((await rec()).status, 200); s = await st();
+  assert.strictEqual(s.receipt.costs.stale, 1); assert.ok(s.receivedAt); assert.ok(!/架空商店|amount"/.test(JSON.stringify(s.receipt)));
+  assert.strictEqual((await rec({ snapshot_id: 'unknown' })).status, 409); assert.strictEqual((await rec({ status: 'x' })).status, 400);
+  assert.strictEqual((await ext(env, '/receipt', { method: 'POST', body: {} })).status, 401);
+  await rec({ status: 'failed', error: 'counts' }); s = await st(); assert.strictEqual(s.receipt.status, 'failed'); assert.ok(s.receivedAt);
+  assert.strictEqual((await ext(env, '', { key: studioKey(1) })).j.snapshot_id, j.snapshot_id);
+});
+await t('つながり: 受け口の処理は、同期の取引・画像の表に一切触れない', async () => {
+  const { sqliteStorage: mk } = await import('./sqlite-do.js'), { storage } = mk(), log = [];
+  const core = new LinkCore({ exec: (q, ...b) => { log.push(q); return storage.sql.exec(q, ...b); } });
+  core.register(await sha256(studioKey(1))); const hash = await sha256(studioKey(1));
+  await core.put({ rev: 0, ver: '1', events: [], costs: [cost('a', 'f1', 1)] }, 0); core.read(hash); core.receipt(hash, { snapshot_id: core.get('copy').snapshot_id, status: 'ok' }); core.studioStatus(); core.off(); core.fencingStatus(true);
+  for (const q of log) assert.ok(/\blink_(kv|doc)\b/.test(q) && !/\b(records|blobs|blob_meta|blob_acct|meta)\b/.test(q), q);
+});
+await t('つながり: 写しの計算の間に読まれても、読まれた費用を0円にし忘れない', async () => {
+  const { storage } = sqliteStorage(), core = new LinkCore(storage.sql), hash = await sha256(studioKey(1));
+  core.register(hash); await core.put({ rev: 1, events: [], costs: [cost('a', 'f1', 1)] }, 1);
+  const p = core.put({ rev: 2, events: [], costs: [] }, 2); core.read(hash); await p;
+  assert.deepStrictEqual(core.read(hash).costs.map(noAt), [cost('a', 'f1', 0)]);
+});
+const fjson = (o, status) => new Response(JSON.stringify(o), { status: status || 200 });
+const flist = o => { const j = Object.assign({ format: 'private-studio-common/1', source: 'my_fencing', exported_at: '2027-02-09T21:15:00+09:00', snapshot_id: 's1', data_as_of: '2027-02-09T21:14:00+09:00', events: [{ id: 'f1', kind: 'competition', title: '架空杯', starts_on: '2027-02-05', ends_on: '2027-02-07', place: '架空市A, 架空国', scope: 'international', entry: 'individual' }], removed: [] }, o || {}); return Object.assign({ counts: { events: j.events.length, removed: j.removed.length } }, j); };
+/* MY FENCING の代役。登録された照合用の値と、届いた鍵の文字列の SHA-256 を比べる */
+function fakeFencing() {
+  const F = { hashes: [], reply: () => fjson(flist()), calls: [] };
+  F.deps = { wait: async () => {}, linkFetch: async (url, o) => { F.calls.push({ url, o }); const k = o.headers.authorization.replace(/^Bearer /, ''); F.key = k; if (!F.hashes.includes(await sha256(k))) return fjson({ error: F.err || 'key_invalid' }, 401); return F.reply(); } };
+  F.post = async (env, path, token) => { const r = await handle(new Request('https://proxy.example' + path, { method: 'POST', body: '{}', headers: { origin: ORIGIN, 'content-type': 'application/json', authorization: 'Bearer ' + token } }), env, F.deps); return { status: r.status, j: await r.json() }; };
+  return F;
+}
+await t('つながり: MY FENCING の鍵はサーバーが作り、暗号化して保存。どの応答にも出ない。大会の一覧だけを読む', async () => {
+  const env = linkEnv(), { token } = await registerAndLogin(env), F = fakeFencing();
+  assert.strictEqual((await F.post(env, '/v1/link/fencing/read', token)).status, 409);
+  const k = (await F.post(env, '/v1/link/fencing/key', token)).j; assert.match(k.hash, /^[0-9a-f]{64}$/); assert.strictEqual(k.on, false);
+  let r = await F.post(env, '/v1/link/fencing/read', token); assert.strictEqual(r.j.error, 'key'); assert.strictEqual(F.calls.length, 1, '鍵の誤りでやり直した');
+  F.hashes = [k.hash]; F.reply = () => fjson(flist({ events: [Object.assign(flist().events[0], { result: '12位', memo: 'ひみつ' })] }));
+  r = await F.post(env, '/v1/link/fencing/read', token); assert.strictEqual(r.j.on, true); assert.strictEqual(r.j.error, null); assert.strictEqual(r.j.list.events[0].title, '架空杯');
+  assert.ok(!/12位|ひみつ/.test(JSON.stringify(r.j))); assert.strictEqual(F.calls[1].url, FURL); assert.strictEqual(F.calls[1].o.redirect, 'manual');
+  const all = JSON.stringify([k, r.j, (await getj(env, '/v1/link/status', token)).j, (await getj(env, '/v1/link/fencing', token)).j, env.SYNC.db.prepare('SELECT * FROM link_kv').all(), env.SYNC.db.prepare('SELECT * FROM link_doc').all()]);
+  assert.ok(F.key.length >= 43 && !all.includes(F.key), '鍵が応答か保存に出た');
+  // 本人確認が古ければ鍵は作れない
+  await at(11 * 60000, async () => assert.strictEqual((await F.post(env, '/v1/link/fencing/key', token)).status, 403));
+  // 鍵の入れ替え：新しい値を貼るまでは前の鍵で読め、貼った後は新しい鍵だけになる
+  const k2 = (await F.post(env, '/v1/link/fencing/key', token)).j; assert.notStrictEqual(k2.hash, k.hash);
+  r = await F.post(env, '/v1/link/fencing/read', token); assert.strictEqual(r.j.error, null); assert.strictEqual(r.j.waiting, true);
+  F.hashes = [k2.hash]; r = await F.post(env, '/v1/link/fencing/read', token); assert.strictEqual(r.j.waiting, false);
+  F.err = 'key_expired'; F.hashes = []; assert.strictEqual((await F.post(env, '/v1/link/fencing/read', token)).j.error, 'key_expired');
+  assert.strictEqual((await F.post(env, '/v1/link/fencing/off', token)).j.hash, null); assert.strictEqual((await F.post(env, '/v1/link/fencing/read', token)).status, 409);
+});
+await t('つながり: MY FENCING が止まっている・件数が合わない・途中で切れたときは、前の一覧を残して理由を出す', async () => {
+  const env = linkEnv(), { token } = await registerAndLogin(env), F = fakeFencing(), read = () => F.post(env, '/v1/link/fencing/read', token);
+  F.hashes = [(await F.post(env, '/v1/link/fencing/key', token)).j.hash]; await read();
+  const bads = [[() => fjson({}, 503), 'network', 3], [() => { throw new Error('down'); }, 'network', 3], [() => fjson(Object.assign(flist(), { counts: { events: 2, removed: 0 } })), 'counts', 1], [() => new Response(JSON.stringify(flist()).slice(0, 80)), 'format', 1],
+    [() => fjson(flist({ source: 'my_finance' })), 'format', 1], [() => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } }), 'closed', 1], [() => fjson({}, 404), 'closed', 1]];
+  for (const [f, code, n] of bads) { F.calls = []; F.reply = f; const r = await read(); assert.strictEqual(r.status, 200); assert.strictEqual(r.j.error, code); assert.strictEqual(F.calls.length, n, code); assert.strictEqual(r.j.list.events.length, 1, '前の一覧が消えた'); assert.ok(r.j.readAt); }
+  // 中身が同じなら、書き出し日時も前のまま（2台で同じ遠征を作っても競合しない）
+  F.reply = () => fjson(flist({ exported_at: '2027-03-01T00:00:00+09:00' })); assert.strictEqual((await read()).j.list.exported_at, '2027-02-09T21:15:00+09:00');
+  F.reply = () => fjson(flist({ snapshot_id: 's2', events: [], removed: [{ id: 'f1', reason: 'cancelled', at: '2027-02-01T09:00:00+09:00' }] })); const r = await read(); assert.strictEqual(r.j.error, null); assert.strictEqual(r.j.list.removed[0].id, 'f1');
 });
 
 server.close();

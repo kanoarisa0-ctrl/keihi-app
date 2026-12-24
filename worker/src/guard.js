@@ -212,7 +212,9 @@ export class GuardCore {
       }
       case 'syncAuth': {
         // 同期の要求ごとの本人確認。利用者ID（ログインした本人のID）を返す。保存（書き込み）は回数の記録だけ
-        await this.session(a.token);
+        const v = await this.session(a.token);
+        // 外部に渡す設定の変更（link.js）は、30日有効のログインだけでは足りず、直前の本人確認を求める
+        if (a.freshMs && this.now() - v.created > a.freshMs) throw new Fail(403, 'reauth_required', 'もう一度 Face ID / Touch ID で本人確認をしてください');
         this.rateLimit('syncRate', SYNC_RATE_PER_MIN);
         const day = jst(this.now()).day;
         if (s.syncDay.day !== day) s.syncDay = { day, n: 0 };

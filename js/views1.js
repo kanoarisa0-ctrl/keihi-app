@@ -419,7 +419,7 @@ function openTripForm(trip, onSaved) {
   const foot = [h('button', { type: 'button', class: 'btn primary big', id: 'tr-save', text: '保存', onclick: () => {
     if (!name.value.trim()) { toast('名称を入力してください', 'err'); return; }
     const o = Object.assign({}, t, { name: name.value.trim(), kind: kind.value, country: country.value.trim(), city: city.value.trim(), cur: curPick.value || undefined, start: s.value, end: e.value, memo: memo.value.trim() });
-    if (unlink) { delete o.fencingId; delete o.fencingSeen; }
+    if (unlink) { delete o.fencingId; delete o.fencingSeen; o.fencingAt = nowIso(); }
     const saved = Store.put('misc', o);
     sh.close(); toast('保存しました', 'ok');
     if (onSaved) onSaved(saved);

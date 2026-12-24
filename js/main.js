@@ -100,6 +100,7 @@ function boot() {
       // 同期は端末のデータを表示した後に裏で開始する（未設定なら何もしない。失敗しても画面・保存には影響しない）
       if (typeof CloudSync !== 'undefined') {
         CloudSync.onChange(() => { if (!shellReady) return; drawBanner(); if ((currentView === 'config' || currentView === 'home') && refreshFn && !Sheet.stack.length) scheduleRefresh(); });
+        if (typeof Links !== 'undefined') Links.start(() => { if (shellReady && currentView === 'home' && refreshFn && !Sheet.stack.length) scheduleRefresh(); });
         try { CloudSync.start(); } catch (e) { console.warn('[Cloud] 開始できませんでした（この端末のデータには影響しません）', e); }
       }
     }

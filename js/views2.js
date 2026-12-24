@@ -552,6 +552,7 @@ App.views.config = root => {
       h('p', { class: 'note', text: 'https://ocr.space/ocrapi で無料のAPIキーを取得できます（登録のみ、クレジットカード不要、月25,000回まで無料）。' })));
     const ps = Store.persistState && Store.persistState.persisted;
     out.append(cloudSyncSection(refresh));
+    if (typeof Links !== 'undefined') out.append(Links.mount());
     out.append(section('データの保護', null,
       h('p', { class: 'note', id: 'persist-state', text: ps === true ? 'この端末のデータは、ブラウザに自動削除されないよう保護されています。' : ps === false ? 'ブラウザがデータの保護（自動削除の防止）を許可していません。ホーム画面に追加したアプリから使い、定期的に暗号化バックアップを作成してください。' : 'データの保護状態を確認できませんでした。定期的に暗号化バックアップを作成してください。' })));
     out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' }),

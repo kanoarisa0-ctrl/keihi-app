@@ -331,10 +331,15 @@ const CloudSync = (() => {
     if (code === 'forbidden_origin') throw new SyncError('config', MSG.config, res.status);
     const e = new SyncError('client', MSG.client + (detail ? '（' + detail + '）' : ''), res.status); e.detail = detail; throw e;
   }
+  let linkHint = null; // サーバーの目印：本人が PRIVATE STUDIO とつないでいるときだけ付く（それ以外は写しを作らない・送らない）
   /* 同期先ごとの違い（受信・送信・画像）をここに集める。端末側の判定・保存は共通 */
   const backend = {
     async pull(cursor) {
-      if (isCf()) return ((await json(await cfApi('/v1/sync/pull?after=' + cursor + '&limit=' + PAGE_CF, { method: 'GET' }))) || {}).rows;
+      if (isCf()) {
+        const j = (await json(await cfApi('/v1/sync/pull?after=' + cursor + '&limit=' + PAGE_CF, { method: 'GET' }))) || {};
+        linkHint = j.link || null;
+        return j.rows;
+      }
       return json(await api('/rest/v1/records?select=kind,id,data,deleted,rev,device_id,client_updated&rev=gt.' + cursor + '&order=rev.asc&limit=' + PAGE, { method: 'GET', headers: { accept: 'application/json' } }));
     },
     async push(batch) {
@@ -680,6 +685,22 @@ const CloudSync = (() => {
     const pb = Object.assign({}, state().purgedBase); pb[L.queueKey(kind, doc.id)] = b; setState({ purgedBase: pb });
   }
 
+  /* PRIVATE STUDIO に渡す写しを置く（js/links.js・worker/src/link.js）。すべて受信し、未送信が無いときだけ。失敗しても同期・この端末のデータには影響しない */
+  async function placeCopy(uid) {
+    const on = isCf() && linkHint ? linkHint : null;
+    if (typeof Links === 'undefined') return;
+    if (isCf()) Links.setStudio(!!on);
+    if (!on) return;
+    try {
+      for (let i = 0; i < 2; i++) {
+        await pull(uid); // 自分が送った分の rev まで進める（サーバーは、最新まで受け取った端末の写しだけを受け付ける）
+        if (outbox.size || !linkHint || !Links.copyDue(linkHint, +state().cursor)) return;
+        try { await cfApi('/v1/link/studio/copy', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Links.copy(+state().cursor)) }, 60000); return; }
+        catch (e) { if (e.status !== 409) throw e; }
+      }
+    } catch (e) { console.warn('[Cloud] PRIVATE STUDIO に渡す写しを置けませんでした（次の同期でやり直します）', e && e.message); }
+  }
+
   /* ---- 同期の実行 ---- */
   function syncNow() {
     // 実行中に頼まれた場合は、今の回が終わってからもう一度実行する（今の回が失敗していても、頼んだ時点以降の内容で必ずやり直す）
@@ -692,7 +713,8 @@ const CloudSync = (() => {
         if (state().uid !== uid) setState({ uid, cursor: 0 });
         requeueImages();
         await pull(uid);
-        await push(uid);
+        try { await push(uid); } catch (e) { if (!outbox.size) await placeCopy(uid); throw e; } // 画像だけ送れなかったときも、費用は渡す
+        await placeCopy(uid);
         failures = 0; nextAt = 0;
         setState({ lastSyncAt: new Date().toISOString(), lastError: null, lastErrorCode: null });
         prefetchImages(30).catch(() => {});

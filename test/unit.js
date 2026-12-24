@@ -1419,12 +1419,12 @@ t('STUDIO 書き出し: 項目の対応・総費用（会社負担・立替・�
     sExp('t1', 'a', '2026-10-01', 100000, { burden: 'company' }), sExp('t2', 'a', '2026-11-10', 5000.4, { settle: { status: 'unsettled' } }),
     sExp('t3', 'a', '2026-11-11', 70000, { payStatus: 'unpaid', cat: '' }), sExp('t4', 'b', '2026-05-01', 3000), sExp('t5', '', '2026-05-02', 999), { id: 'i1', kind: 'inc', tripId: 'a', date: '2026-11-10', jpy: 50000 }]);
   const p = S.out();
-  assert.deepStrictEqual(p.file.events[0], { id: 'a', kind: 'competition', title: '大会a', starts_on: '2026-11-10', ends_on: '2026-11-18', place: 'テスト市, テスト国' });
+  assert.deepStrictEqual(p.file.events[0], { id: 'a', kind: 'competition', title: '大会a', starts_on: '2026-11-10', ends_on: '2026-11-18', place: 'テスト市, テスト国', updated_at: p.file.events[0].updated_at });
   assert.strictEqual(p.file.events[1].kind, 'camp'); assert.ok(!('ends_on' in p.file.events[1])); assert.strictEqual(p.file.events.length, 2, '費用の無い遠征は出さない');
   assert.deepStrictEqual(p.file.costs.map(c => c.id), ['t1', 't2', 't3', 't4']); assert.strictEqual(p.file.costs[2].category, 'その他');
   assert.ok(!/秘密|burden|payee|settle/.test(JSON.stringify(p.file))); assert.ok(p.totals.every(x => x.ok)); S.ok('a');
-  assert.deepStrictEqual(p.file.costs[0], { id: 't1', event_id: 'a', spent_on: '2026-10-01', category: '航空券', amount_yen: 100000 });
-  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5'), { id: 't5', event_id: '#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999 });
+  assert.deepStrictEqual(p.file.costs[0], { id: 't1', event_id: 'a', spent_on: '2026-10-01', category: '航空券', amount_yen: 100000, updated_at: p.file.costs[0].updated_at });
+  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5'), { id: 't5', event_id: '#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999, updated_at: '2026-12-22T00:00:01.000Z' });
 });
 t('STUDIO 書き出し: 複数回・金額修正・一部返金・全額返金（年またぎ）・前年の航空券', () => {
   const x = sExp('t1', 'a', '2025-12-20', 80000), S = studioSim([sTrip('a', '2026-01-10'), sTrip('o', '2025-06-01')], [x, sExp('t2', 'o', '2025-06-01', 40000)]);
@@ -1609,6 +1609,34 @@ t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無
   const many = Array.from({ length: 5000 }, (_, i) => sExp('m' + i, 'a', '2026-02-01', 1));
   p = Studio.plan({ txs: many, trips: S.trips, ledger: [], period: SY, mode: 'trip' }); assert.strictEqual(p.tooMany, true);
   const docs = Studio.ledgerDocs(p, 'b', i => 'b_' + i); assert.strictEqual(docs.length, 13); assert.strictEqual(Studio.readLedger(docs).last.size, 5000);
+});
+
+/* ---- PRIVATE STUDIO が直接読む写しの材料（js/studio.js copyOf、K-45）。データはすべて架空 ---- */
+t('PRIVATE STUDIO の写し: 結び付いた費用だけ・全期間。金額を決められない費用は0円にせず、前に渡した内容を付けて知らせる', () => {
+  const trips = [sTrip('a', '2020-01-10'), sTrip('b', '2027-01-10', { fencingId: 'f1' }), sTrip('n', ''), sTrip('d', '2026-05-01', { del: '2026-06-01' })], miss = { cur: 'EUR', jpy: 0, rate: 0, rateMissing: true };
+  const txs = [sExp('t1', 'a', '2020-01-10', 100), sExp('t2', 'b', '2027-01-10', 200), sExp('t3', '', '2026-01-01', 300), sExp('t4', 'a', '2026-01-01', 400, miss), sExp('t5', 'n', '2026-01-01', 500), sExp('t6', 'a', '2026-01-01', 600, miss), sExp('t7', 'd', '2026-05-01', 700), sExp('t8', '', '2026-05-01', 800)];
+  const ledger = [{ id: 'l', b: 'x', n: 1, at: '2026-12-01T00:00:00.000Z', rows: [['t4', 'a', '2026-01-01', '宿泊費', 390], ['t5', 'n', '2026-01-01', '宿泊費', 500], ['t7', 'd', '2026-05-01', '宿泊費', 700], ['gone', 'b', '2026-05-01', '宿泊費', 50], ['t8', '', '2026-05-01', '宿泊費', 800]] }];
+  const c = Studio.copyOf({ txs, trips, ledger, now: '2026-12-24T00:00:00.000Z' }), amt = Object.fromEntries(c.costs.map(x => [x.id, x.event_id + ':' + x.amount_yen]));
+  assert.deepStrictEqual(amt, { t1: 'a:100', t2: 'f1:200', t7: 'd:0', gone: 'b:0' });
+  assert.deepStrictEqual(c.hold.map(h => [h.id, h.last ? h.last.amount_yen : null]).sort(), [['t4', 390], ['t5', 500], ['t6', null]]);
+  assert.deepStrictEqual([c.events.map(e => e.id), c.live, c.merged, c.gone.sort()], [['a'], ['a', 'n'], [{ id: 'b', into: 'f1' }], ['b', 'd']]);
+  assert.deepStrictEqual(c.skipped, { rate_missing: 2, bad_value: 0, trip_no_start: 1 }); assert.strictEqual(c.after, '2026-12-01T00:00:00.000Z');
+  assert.ok(c.costs.every(x => Object.keys(x).sort().join() === 'amount_yen,category,event_id,id,spent_on,updated_at'));
+});
+t('STUDIO 書き出し: 行ごとの変更日時（最後に保存・削除・遠征から外した・遠征の削除・大会への結び付け）。写しとファイルで同じ', () => {
+  const d = n => '2026-12-' + String(n).padStart(2, '0') + 'T00:00:00.000Z', up = (o, n) => Object.assign(o, { updated: d(n) });
+  const trips = [up(sTrip('a', '2026-01-10'), 9), up(sTrip('b', '2026-02-10', { fencingId: 'f1', fencingAt: d(8) }), 12), up(sTrip('x', '2026-03-10', { del: d(11) }), 11)];
+  const txs = [up(sExp('t1', 'a', '2026-01-10', 100), 3), up(sExp('t2', 'b', '2026-02-10', 200), 4), up(sExp('t3', 'x', '2026-03-10', 300), 5), up(sExp('t4', 'a', '2026-01-10', 400, { del: d(7) }), 7), up(sExp('t5', '', '2026-01-10', 500), 6)];
+  delete txs[0].updated; txs[0].created = d(2); // 変更日時の無い古い記録は作成日時
+  const rows = ['t3', 't4', 't5', 'gone'].map(id => [id, 'a', '2026-01-10', '宿泊費', 1]), src = { txs, trips, ledger: [{ id: 'l', b: 'x', n: 1, at: d(1), rows }], now: d(20) };
+  const file = Studio.plan(Object.assign({ period: { type: 'all' }, mode: 'trip' }, src)).file, at = l => Object.fromEntries(l.map(x => [x.id, x.updated_at && +x.updated_at.slice(8, 10)]));
+  assert.deepStrictEqual(at(file.costs), { t1: 2, t2: 8, t3: 11, t4: 7, t5: 6, gone: 20 }); assert.deepStrictEqual(at(file.events), { a: 9 });
+  const c = Studio.copyOf(src); assert.deepStrictEqual(at(c.costs), { t1: 2, t2: 8, t3: 11, t4: 7, t5: 6, gone: '' });
+  assert.deepStrictEqual(Object.entries(c.ended).map(([k, v]) => [k, +v.slice(8, 10)]).sort(), [['t3', 11], ['t4', 7], ['t5', 6]]);
+});
+t('MY FENCING の取り込み: 中止・削除の一覧は大会ごとにまとめ、個人戦か団体戦が残っていれば数えない', () => {
+  assert.deepStrictEqual(Fencing.parse(fFile([fEv('a', '大会A', '2026-08-01')], { removed: [{ id: 'a#team', reason: 'deleted' }, { id: 'b' }, { id: 'b#team' }, null, {}] })).removed, ['b']);
+  assert.deepStrictEqual(Fencing.parse(fFile([])).removed, []);
 });
 
 console.log('\n' + n + ' unit tests passed');

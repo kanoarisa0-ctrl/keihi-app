@@ -91,9 +91,14 @@ const HomeTodo = (() => {
     add({ id: 'unpaid', icon: 'inc', label: '未入金', count: c.unpaid, tone: c.late ? 'warn' : 'info', href: '#tx?f=unpaid',
       hint: yen(c.unpaidAmt) + (c.unpaidMiss ? '・円換算未確定 ' + c.unpaidMiss + '件' : '') + (c.late ? '（入金予定日を過ぎたもの ' + c.late + '件・' + yen(c.lateAmt) + '）' : '') });
     // 8a. PRIVATE STUDIO へ書き出した後に変わった費用（一度も書き出していなければ出さない）
-    if (typeof StudioExport !== 'undefined') {
+    if (typeof StudioExport !== 'undefined' && !(typeof Links !== 'undefined' && Links.studioOn())) {
       try { add({ id: 'studio', icon: 'down', label: '書き出し後に変わった費用', count: StudioExport.pending().length, tone: 'info', onclick: () => StudioExport.open(), hint: 'PRIVATE STUDIO 用にもう一度書き出すと、新しい金額になります' }); }
       catch (e) { console.warn('[HomeTodo] studio', e); }
+    }
+    // 8b. MY FENCING とつないであるとき：まだ見ていない新しい大会・変わった大会
+    if (typeof Links !== 'undefined') {
+      try { add({ id: 'fencing', icon: 'plane', label: 'MY FENCING の新しい大会', count: Links.unseen().length, tone: 'info', onclick: () => FencingImport.start(), hint: '名前や日程を打たずに、遠征を作れます' }); }
+      catch (e) { console.warn('[HomeTodo] fencing', e); }
     }
     // 9. 未同期
     const sy = syncInfo();

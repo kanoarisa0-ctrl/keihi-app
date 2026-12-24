@@ -195,7 +195,7 @@
 | `_t` | 何 | ID | 主な項目（確認済み） | 作成場所 |
 |---|---|---|---|---|
 | `settings` | 設定（1件だけ） | 固定 `'settings'` | §6 | `Store.saveSettings` |
-| `trip` | 遠征・大会 | `uid('p')`（取り込み時は末尾に連番） | `name, kind('大会'/'合宿'/'その他'), country, city, cur（任意）, start, end, memo, importId?, billDone?`（2026-12-21〜 最終精算を完了にした日。本人が遠征の画面で付け外しする）, `fencingId?`（2026-12-24〜 K-44。MY FENCING の大会 ID。`#team` は付けない）, `fencingSeen?`（最後に確認した MY FENCING 側の `{name,start,end,city,country}`。次に読んだとき、変わった項目だけを見せるため）。MY FENCING から作った遠征の ID は `pf_<大会ID>`（2台で別々に取り込んでも1件になる） | `js/views1.js` `openTripForm`、`js/io.js`、`js/fencing.js` |
+| `trip` | 遠征・大会 | `uid('p')`（取り込み時は末尾に連番） | `name, kind('大会'/'合宿'/'その他'), country, city, cur（任意）, start, end, memo, importId?, billDone?`（2026-12-21〜 最終精算を完了にした日。本人が遠征の画面で付け外しする）, `fencingAt?`（K-45。大会と結び付けた・外した日時。費用の行の変更日時に使う）, `fencingId?`（2026-12-24〜 K-44。MY FENCING の大会 ID。`#team` は付けない）, `fencingSeen?`（最後に確認した MY FENCING 側の `{name,start,end,city,country}`。次に読んだとき、変わった項目だけを見せるため）。MY FENCING から作った遠征の ID は `pf_<大会ID>`（2台で別々に取り込んでも1件になる） | `js/views1.js` `openTripForm`、`js/io.js`、`js/fencing.js` |
 | `proj` | プロジェクト | `uid('p')`（取り込み時は `j<n>` 付き） | `name, type（設定 projTypes）, scope（設定 scopes、既定 '個人'）, memo, importId?` | `js/views1.js` `openProjForm`、`js/io.js` |
 | `sup` | 応援チケットの支援者 | `uid('s')` | `name, contact（連絡先・個人情報）, date（申込日）, amount, tickets（発行枚数）, expiry, payStatus, paidDate, memo` | `js/views2.js` `openSupForm`、CSV取り込み |
 | `use` | チケット使用 | `uid('u')` | `supId, date, count, memo` | `js/views2.js` `openSupDetail` |
@@ -259,6 +259,7 @@
 | `kh_shots` | まとめ取り込みの途中経過（2026-12-17）`{id:'M…', created, rcIds, res:{rcId: 読み取り結果（AiPrompt.parseShots の1画像）}, batches:[{id, rcIds, labels, created, imported?}], done:[登録・私的利用にした決済 'rcId#番号'], stmtDone}`。「終える」で削除。画像・取引は消さない | shots.js | ✕ |
 | `kh_ocr_online` | OCR.space の ON/OFF（`'1'`/`'0'`） | ocr.js | ✕ |
 | `kh_ocrspace_key` | OCR.space の APIキー | ocr.js | ✕ |
+| `kh_links`・`kh_fencing_list` | ほかのアプリとのつながり（K-45、未公開）：`{studio, fencing, readAt, seen}`（つながっているかの目印と、見た大会）・最後に読んだ大会の一覧。消えても読み直せる。鍵は入れない | links.js | ✕ |
 | `kh_cloud_cfg` | 同期先 `{url, anonKey}`（Supabase）または `{type:'cf', url}`（Cloudflare、2026-12-14。本人確認は `kh_ai_cfg.session` を共用） | cloud.js | ✕ |
 | `kh_cloud_session` | 同期のログイン情報 `{access_token, refresh_token, expires_at, user:{id,email}, expired?}` | cloud.js | ✕ |
 | `kh_cloud_state` | 同期状態 `{cursor（受信済みrev）, uid, email, pendingEmail, lastSyncAt, lastError, lastErrorCode, lastErrorAt, purgedBase:{種類:ID → rev}, imgRetry（容量の上限で送れなかった画像を次の同期で送り直す印、2026-12-10）, cfUidOk（Cloudflare で利用者IDを確認済み）, usage（Cloudflare の使用量 `{rcount,rbytes,fcount,fbytes,limit}`）}` | cloud.js | ✕ |

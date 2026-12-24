@@ -28,15 +28,23 @@ const StudioCore = (() => {
   const inRange = (d, r) => (!r.from || d >= r.from) && (!r.to || d <= r.to);
 
   /* 控えの行: [費用のID, 遠征のID（空＝結び付いていない）, 利用日, カテゴリー, 金額, 1=対象から外れたので0円で出した, MY FENCING の大会 ID（結び付いた遠征だけ）] */
+  /* 行の変更日時（updated_at）＝その費用・遠征をアプリで最後に保存した日時。メモだけの変更でも進める：
+     同期は1件まるごと新しい方を残すので、渡す項目だけの日時にすると、取り込み先に残る内容がこのアプリと食い違うことがある。
+     結び付け先の大会だけが変わったときは、結び付けた・外した日時（遠征の fencingAt） */
+  const lastOf = (...v) => { const a = v.filter(s => typeof s === 'string' && !isNaN(Date.parse(s))).map(s => new Date(s).toISOString()).sort(); return a.length ? a[a.length - 1] : ''; };
+  const savedAt = o => (o && (lastOf(o.updated) || lastOf(o.created))) || '';
+  const costAt = (t, trip) => lastOf(savedAt(t), trip && trip.fencingAt);
+  /* 対象から外れた日時：ごみ箱に入れた・遠征から外した・遠征を削除した。完全に消した費用は分からない（空） */
+  const endedAt = (t, trip) => (t ? lastOf(savedAt(t), t.del, trip && trip.del) : '');
   const same = (a, b) => !!a && a[1] === b[1] && a[2] === b[2] && a[3] === b[3] && a[4] === b[4] && !!a[5] === !!b[5] && (a[6] || '') === (b[6] || '');
   function readLedger(docs) {
-    const last = new Map(), trips = new Map(), count = new Map();
+    const last = new Map(), trips = new Map(), count = new Map(), when = new Map();
     const list = (docs || []).filter(d => d && Array.isArray(d.rows)).sort((a, b) => (a.n || 0) - (b.n || 0) || String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
     for (const d of list) for (const r of d.rows) {
-      last.set(r[0], r); count.set(r[0], (count.get(r[0]) || 0) + 1);
+      last.set(r[0], r); when.set(r[0], d.at); count.set(r[0], (count.get(r[0]) || 0) + 1);
       if (r[1]) { if (!trips.has(r[1])) trips.set(r[1], new Set()); trips.get(r[1]).add(d.b); }
     }
-    return { last, trips, count, n: list.reduce((m, d) => Math.max(m, d.n || 0), 0), at: list.reduce((m, d) => (String(d.at) > m ? String(d.at) : m), '') };
+    return { last, trips, count, when, n: list.reduce((m, d) => Math.max(m, d.n || 0), 0), at: list.reduce((m, d) => (String(d.at) > m ? String(d.at) : m), '') };
   }
 
   /* 書き出す内容を決める（何も保存しない）。
@@ -92,8 +100,10 @@ const StudioCore = (() => {
     for (const [key, l] of led.last) if (!live.has(key)) zero(l);
     const delta = rows.filter(x => !same(led.last.get(x[0]), x));
     if (deltaOnly) return { delta, led, live };
+    const allTx = new Map((txs || []).filter(Boolean).map(t => [t.id, t])), allTrip = new Map((trips || []).filter(Boolean).map(t => [t.id, t]));
     for (const row of rows) {
-      out.push({ id: row[0], event_id: row[6] || row[1] || FREE, spent_on: row[2], category: row[3], amount_yen: row[4] });
+      const t = allTx.get(row[0]), trip = t && allTrip.get(t.tripId), up = row[5] ? endedAt(t, trip) : costAt(t, trip);
+      out.push(Object.assign({ id: row[0], event_id: row[6] || row[1] || FREE, spent_on: row[2], category: row[3], amount_yen: row[4] }, up ? { updated_at: up } : {}));
     }
     const events = [];
     for (const p of per.values()) {
@@ -106,6 +116,7 @@ const StudioCore = (() => {
       if (isDate(t.end) && t.end >= t.start) e.ends_on = t.end;
       const place = [t.city, t.country].map(s => String(s || '').trim()).filter(Boolean).join(', ');
       if (place) e.place = place.slice(0, 120);
+      if (savedAt(t)) e.updated_at = savedAt(t);
       events.push(e);
     }
     const totals = [...per.values()].map(p => {
@@ -121,6 +132,7 @@ const StudioCore = (() => {
     const nowMs = Date.parse(now || new Date().toISOString()), lastMs = Date.parse(led.at) || 0;
     notes.clock = lastMs - nowMs > SKEW;
     const at = new Date(notes.clock ? nowMs : Math.max(nowMs, lastMs + 1)).toISOString();
+    for (const c of [...out, ...events]) if (!c.updated_at) c.updated_at = at; // 完全に消した費用など、日時が残っていない行
     return { file: { format: FORMAT, source: 'my_finance', exported_at: at, events, costs: out }, seq: led.n + 1, totals, notes, delta, nRows: events.length + out.length, tooMany: events.length + out.length > MAX_ROWS };
   }
   /* 前回の書き出しの後に変わった費用の行（一度も書き出していなければ空）。
@@ -131,6 +143,22 @@ const StudioCore = (() => {
     const newer = o => !!o && String(o.updated || '') > led.at;
     return delta.filter(r => { const x = live.get(r[0]); return led.last.has(r[0]) || led.trips.has(r[1]) || (!!x && (newer(x.t) || newer(x.trip))); });
   }
+  /* PRIVATE STUDIO が直接読むための写しの材料（2026-12-24、K-45）。本人がつないだときだけ使う（js/links.js）。
+     ファイルとの違い: いつも全期間。遠征に結び付いていない費用は渡さない。確認画面が無いので、金額を決められない費用は 0円にせず hold に入れ、
+     サーバーが前に渡した金額のまま渡し続ける。前に渡した費用が無くなったときの 0円も、サーバーが覚えていて足す（worker/src/link.js） */
+  function copyOf({ txs, trips, ledger, now }) {
+    const p = plan({ txs, trips, ledger, period: { type: 'all' }, mode: 'trip', now }), led = readLedger(ledger);
+    const liveTrips = (trips || []).filter(t => t && !t.del), noStart = new Set(p.notes.noStart.map(t => t.id)), linked = new Set(liveTrips.map(t => t.id));
+    const waiting = (txs || []).filter(t => t && !t.del && t.kind === 'exp' && noStart.has(t.tripId)), held = [...p.notes.missing, ...p.notes.bad].filter(t => linked.has(t.tripId)).concat(waiting), ids = new Set(held.map(t => t.id));
+    const all = new Map((txs || []).filter(Boolean).map(t => [t.id, t])), allTrip = new Map((trips || []).filter(Boolean).map(t => [t.id, t]));
+    const ended = {}; for (const t of all.values()) if (t.kind === 'exp' && (t.del || !linked.has(t.tripId))) { const v = endedAt(t, allTrip.get(t.tripId)); if (v) ended[t.id] = v; }
+    const live = liveTrips.filter(t => !t.fencingId).map(t => t.id), now2 = new Set(live);
+    return {
+      events: p.file.events, costs: p.file.costs.filter(c => c.event_id !== FREE && !ids.has(c.id)).map(c => (all.has(c.id) ? c : Object.assign({}, c, { updated_at: '' }))), ended, live, merged: liveTrips.filter(t => t.fencingId).map(t => ({ id: t.id, into: t.fencingId })), gone: [...led.trips.keys()].filter(id => !now2.has(id)),
+      hold: held.map(t => { const l = led.last.get(t.id); return l && l[1] ? { id: t.id, last: { event_id: l[6] || l[1], spent_on: l[2], category: l[3], amount_yen: l[4], updated_at: led.when.get(t.id) } } : { id: t.id }; }),
+      skipped: { rate_missing: p.notes.missing.length, bad_value: p.notes.bad.length, trip_no_start: waiting.length }, after: led.at,
+    };
+  }
   /* 控えに足す記録（分割して保存）。n は書き出しの順番（端末の時計が狂っていても、どれが最新か分かるように） */
   function ledgerDocs(p, batchId, newId) {
     const { delta, seq } = p, at = p.file.exported_at;
@@ -138,11 +166,11 @@ const StudioCore = (() => {
     for (let i = 0; i < delta.length; i += CHUNK) docs.push({ id: newId(docs.length), _t: 'stexp', b: batchId, n: seq, at, rows: delta.slice(i, i + CHUNK) });
     return docs;
   }
-  return { FORMAT, MAX_ROWS, seasonOf, seasonLabel, range, readLedger, plan, pending, ledgerDocs };
+  return { FORMAT, MAX_ROWS, seasonOf, seasonLabel, range, readLedger, plan, pending, copyOf, ledgerDocs };
 })();
 
 const StudioExport = (() => {
-  const data = () => ({ txs: Store.txs(), trips: Store.all('trip'), ledger: Store.all('stexp') });
+  const data = () => ({ txs: [...Store.st.tx.values()], trips: FencingImport.allTrips(), ledger: Store.all('stexp') });
   const pending = () => StudioCore.pending(data());
   function make(period, mode) {
     const d = data(), p = StudioCore.plan(Object.assign({ period, mode, now: nowIso() }, d)), ids = new Set(p.file.costs.map(c => c.id));
@@ -239,8 +267,9 @@ const StudioExport = (() => {
       h('p', { class: 'note', text: '会社負担・立替・未払いの請求を含む総費用から、返金を引いた金額です。支払先・メモ・カード・領収書・収入は含みません。ファイルはこの端末に保存するだけで、送信しません。' })) });
     drawPeriod();
   }
+  const auto = () => typeof Links !== 'undefined' && Links.studioOn();
   const card = () => section('PRIVATE STUDIO との連携', null, h('div', { class: 'btn-row' }, btn('PRIVATE STUDIO 用に書き出す', { icon: 'down', id: 'ex-studio', onclick: open })),
-    h('p', { class: 'note', text: '大会・遠征ごとの費用を、PRIVATE STUDIO で読み込めるファイルにします。' }));
+    h('p', { class: 'note', text: '大会・遠征ごとの費用を、PRIVATE STUDIO で読み込めるファイルにします。' + (auto() ? 'いまは自動で渡しているので、ふだんは不要です（予備）。' : '') }));
   return { open, run, make, pending, card };
 })();
 if (typeof module !== 'undefined') module.exports = StudioCore;

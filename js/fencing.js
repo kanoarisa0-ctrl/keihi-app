@@ -11,6 +11,8 @@ const FencingCore = (() => {
   const text = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
   const key = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
+  /* MY FENCING で中止・削除された大会の ID（団体戦だけの取り消しは、大会そのものが残っていれば数えない） */
+  const removedOf = (j, map) => [...new Set((Array.isArray(j.removed) ? j.removed : []).map(r => (r && typeof r.id === 'string' ? r.id.trim().replace(/#team$/, '') : '')).filter(id => id && !map.has(id)))];
   /* ファイルの文字列 → {items, bad}。読めないファイルは例外（本人に見せる文） */
   function parse(raw) {
     if (raw.length > MAX_BYTES) throw new Error('ファイルが大きすぎます。MY FENCING で期間を短くして書き出してください');
@@ -28,7 +30,7 @@ const FencingCore = (() => {
       const p = text(e.place, 120).split(/[,、，]/).map(s => s.trim()).filter(Boolean), country = p.length > 1 ? p.pop() : e.scope === 'domestic' ? '日本' : '';
       map.set(id, { id, name, start: e.starts_on, end, city: p.join(', ') === country ? '' : p.join(', '), country });
     }
-    return { items: [...map.values()].sort((a, b) => a.start.localeCompare(b.start)), bad, at: Date.parse(j.exported_at) || 0 };
+    return { items: [...map.values()].sort((a, b) => a.start.localeCompare(b.start)), bad, at: Date.parse(j.exported_at) || 0, removed: removedOf(j, map) };
   }
 
   /* 重なりそうな遠征（まだ結び付いていないもの）。日程が近いか、名前が同じもの */
@@ -65,7 +67,7 @@ const FencingCore = (() => {
   const seenOf = it => Object.fromEntries(FIELDS.map(k => [k, it[k] || '']));
   /* 選んだ内容から、保存する遠征を作る（保存はしない）。trips は保存の直前の内容（画面を開いている間に同期で変わっていてもよいように）。
      stamp: 新しい遠征の作成日時（ファイルの書き出し日時）。同じファイルを2台で取り込んだとき、中身がまったく同じになり、同期で競合の記録が残らない */
-  function apply(rows, trips, newId, stamp) {
+  function apply(rows, trips, newId, stamp, now) {
     const by = new Map(trips.map(t => [t.id, t])), used = new Set(trips.filter(t => t.fencingId && !t.del).map(t => t.fencingId)), puts = [], n = { made: 0, linked: 0, updated: 0, restored: 0, unpicked: 0, stale: 0 };
     for (const { it, pick, status, trip } of rows) {
       if (pick === '') { if (status === 'similar') n.unpicked++; continue; }
@@ -86,7 +88,7 @@ const FencingCore = (() => {
       } else {
         const t = by.get(pick.replace(/^(link|restore):/, '')), back = pick.startsWith('restore:');
         if (!t || (back ? t.fencingId !== it.id : t.del || t.fencingId)) { n.stale++; continue; }
-        const o = Object.assign({}, t, link); delete o.del;
+        const o = Object.assign({}, t, link, { fencingAt: now || stamp }); delete o.del; // 費用の結び付け先が大会に変わった日時（js/studio.js）
         if (back) n.restored++;
         else { // 本人が入れた内容は変えず、空いている項目だけ補う
           if (!o.start) { o.start = it.start; o.end = o.end || it.end; }
@@ -105,16 +107,27 @@ const FencingCore = (() => {
 const FencingImport = (() => {
   const LABEL = { name: '名前', start: '開始日', end: '終了日', city: '都市', country: '国' };
   const allTrips = () => [...Store.st.misc.values()].filter(d => d._t === 'trip'); // ごみ箱の遠征も含める（同じ大会を黙って2つ作らない）
+  /* 「今のまま」を選んだだけ（本人の内容は変わらない）なら、更新日時を変えない。2台で同じように選んでも、同期で競合の控えを作らない */
+  const onlySeen = o => { const f = x => JSON.stringify(Object.entries(Object.assign({}, x, { fencingSeen: 0 })).sort()); return f(o) === f(Store.st.misc.get(o.id)); };
   const when = o => (o.start ? fmtDate(o.start) + (o.end && o.end !== o.start ? ' 〜 ' + fmtDate(o.end) : '') : '日程未設定');
   const place = o => [o.city, o.country].filter(Boolean).join(', ');
+  /* つないであるときは MY FENCING から直接読む（js/links.js）。読めないときは、いままでどおりファイルから */
   async function start() {
+    if (typeof Links === 'undefined' || !Links.fencingOn()) return fromFile();
+    const r = await Links.readFencing(true);
+    if (r.list) { try { open(FencingCore.parse(JSON.stringify(r.list))); Links.markSeen(); return; } catch (e) { r.message = e.message; } }
+    const s = Sheet.open({ title: 'MY FENCING から読み込めませんでした', body: h('div', { class: 'stack', id: 'fi-fail' }, h('p', { text: r.message }), h('p', { class: 'note', text: '登録済みの遠征は変わりません。急ぐときは、MY FENCING で書き出したファイルも使えます。' }),
+      h('div', { class: 'btn-row' }, btn('もう一度読む', { cls: 'primary', id: 'fi-retry', onclick: () => { s.close(); start(); } }), btn('ファイルから読み込む', { id: 'fi-file', onclick: () => { s.close(); fromFile(); } }))) });
+  }
+  async function fromFile() {
     const [f] = await pickFile('.json,application/json'); if (!f) return;
     try {
       if (f.size > FencingCore.MAX_BYTES) throw new Error('ファイルが大きすぎます。MY FENCING で期間を短くして書き出してください');
       open(FencingCore.parse(await f.text()));
     } catch (e) { toast(e.message || 'ファイルを読めませんでした', 'err'); }
   }
-  function open({ items, bad, at }) {
+  function open({ items, bad, at, removed }) {
+    const cut = allTrips().filter(t => !t.del && t.fencingId && (removed || []).includes(t.fencingId));
     const rows = FencingCore.review(items, allTrips(), today()), done = rows.filter(r => r.status === 'linked'), act = rows.filter(r => r.status !== 'linked');
     const count = k => rows.filter(r => r.pick.split(':')[0] === k).length;
     const go = btn('反映する', { cls: 'primary big', id: 'fi-go', onclick: () => {
@@ -124,8 +137,8 @@ const FencingImport = (() => {
       go.disabled = true; save();
     } });
     const save = async () => {
-      const { puts, n } = FencingCore.apply(rows, allTrips(), () => uid('p'), at && at < Date.now() ? new Date(at).toISOString() : nowIso());
-      try { for (const o of puts) { if (Store.st.misc.has(o.id)) Store.put('misc', o); else Store.putRaw('misc', o); await Store.written(o.id); } }
+      const { puts, n } = FencingCore.apply(rows, allTrips(), () => uid('p'), at && at < Date.now() ? new Date(at).toISOString() : nowIso(), nowIso());
+      try { for (const o of puts) { if (Store.st.misc.has(o.id) && !onlySeen(o)) Store.put('misc', o); else Store.putRaw('misc', o); await Store.written(o.id); } }
       catch (e) { toast('この端末に保存できませんでした。容量を確認してください', 'err'); go.disabled = false; return; }
       sh.close();
       const L = [n.made && '遠征を' + n.made + '件作りました', n.linked && n.linked + '件を結び付けました', n.updated && n.updated + '件を更新しました', n.restored && n.restored + '件をごみ箱から戻しました'].filter(Boolean);
@@ -149,11 +162,12 @@ const FencingImport = (() => {
     const sh = Sheet.open({ title: 'MY FENCING の大会から追加', footer: [go], body: h('div', { class: 'stack', id: 'fi-body' },
       h('p', { id: 'fi-count', text: '大会 ' + items.length + '件' + (done.length ? '（うち登録済み ' + done.length + '件）' : '') }),
       bad ? h('p', { class: 'note warn-note', id: 'fi-bad', text: '名前か開始日を確認できない ' + bad + '件は読み込みませんでした' }) : null,
+      cut.length ? h('p', { class: 'note warn-note', id: 'fi-removed', text: 'MY FENCING で中止または削除された大会: ' + cut.map(t => t.name).join('、') + '。遠征と費用は残しています。不要なら、遠征の画面で削除してください' }) : null,
       act.length ? null : h('p', { class: 'note', text: '新しく登録する大会はありません。' }),
       nowRows, old.length ? h('details', { id: 'fi-old' }, h('summary', { text: '終わってから2か月以上たった大会（' + old.length + '件）' }), h('div', { class: 'stack' }, old)) : null,
       h('p', { class: 'note', text: '遠征の名前・日程・開催地だけを使います。取引や領収書は変わりません。日程は、作った後に移動日に合わせて直せます。' })) });
     label();
   }
-  return { start, open };
+  return { start, open, allTrips };
 })();
 if (typeof module !== 'undefined') module.exports = FencingCore;

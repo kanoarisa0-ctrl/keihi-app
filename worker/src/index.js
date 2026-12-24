@@ -29,6 +29,7 @@ import AiPrompt from '../../js/ai-prompt.js';
 export { Guard } from './guard.js';
 export { SyncStore } from './sync.js';
 import { shardOf } from './sync.js';
+import { handleLink, handleExport, FRESH } from './link.js';
 
 const MAX_ITEMS = 5;
 const MAX_ITEM_B64 = 5 * 1024 * 1024 * 4 / 3;
@@ -292,6 +293,7 @@ async function route(request, env, cfg, deps) {
   if (m === 'GET' && p === '/v1/health') return json({ ok: true, sync: !!env.SYNC });
   if (cfg.authProblems.length) return json({ error: 'not_configured', message: '中継サーバーの設定が完了していません: ' + cfg.authProblems.join(' / ') }, 503);
   if (p.startsWith('/v1/sync/')) return handleSync(request, env, url);
+  if (p.startsWith('/v1/link/')) return handleLink(request, env, url, { deps, owner: fresh => guard(env, 'syncAuth', { token: bearer(request), freshMs: fresh ? FRESH : 0 }) });
   const body = m === 'POST' && p.startsWith('/v1/auth/') ? await request.json().catch(() => ({})) : null;
   if (m === 'POST' && p === '/v1/auth/register/options') return json(await guard(env, 'regOptions', { setupCode: body.setupCode }));
   if (m === 'POST' && p === '/v1/auth/register/verify') return json(await guard(env, 'regVerify', { setupCode: body.setupCode, credential: body.credential, name: body.name }));
@@ -313,6 +315,8 @@ async function route(request, env, cfg, deps) {
 }
 
 export async function handle(request, env, deps) {
+  // ほかのアプリのサーバーからの読み取り（鍵で確認。link.js）。ブラウザ向けの許可（CORS）は付けない
+  if (/^\/studio-export(\/|$)/.test(new URL(request.url).pathname)) return handleExport(request, env);
   const cors = corsHeaders(request, env);
   if (!cors) return json({ error: 'forbidden_origin', message: 'このアプリ以外からは利用できません' }, 403);
   const withCors = r => { for (const [k, v] of Object.entries(cors)) r.headers.set(k, v); return r; };
