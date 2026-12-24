@@ -5,7 +5,7 @@
        本番 v2.14.2 に戻しても読めて、画面がすべて開き、旧版で編集しても新しい項目が消えない（公開後に戻す場合の安全確認）
    M5. PRIVATE STUDIO 用の書き出し（K-41）を公開した後に本番 v2.15.0 へ戻しても、取引・遠征・書き出しの控えが残り、旧版で作った暗号化バックアップにも控えが入る。
        もう一度新しい版にすると、旧版の間に消した費用も 0円で書き出せる
-   M6・M7. 本番 v2.15.0／v2.17.0 からの更新・戻し・再更新で、保存した内容が1件も変わらない（同期の開始前）
+   M6〜M8. 本番 v2.15.0／v2.17.0／v2.18.0 からの更新・戻し・再更新で、保存した内容が1件も変わらない（同期の開始前）
    M2. 最初期（DB version 2）の形のデータベースからでも、データを消さずに現行の形へ移行できる
    実行: node test/migrate-e2e.js   （M1 は git が使えない環境では省略して表示する） */
 const { chromium } = require('playwright');
@@ -16,6 +16,7 @@ const ROOT_NEW = path.join(__dirname, '..');
 const OLD_COMMIT = '1fd060b'; // 本番 v2.2.0（2026-12-02 時点の main）
 const PROD_COMMIT = '7d9d2e6'; // 本番 v2.14.2（2026-12-16 公開）。公開後に戻す先
 const V2170_COMMIT = '4cb6e4f'; // 本番 v2.17.0（2026-12-23 公開）
+const V2180_COMMIT = 'd8e5e1b'; // v2.18.0（2026-12-28 公開予定）
 const V2150_COMMIT = '9441bcb'; // 本番 v2.15.0（2026-12-22 公開。書き出しの機能を含まない）
 const results = [];
 async function step(name, f) {
@@ -224,6 +225,11 @@ const server = http.createServer((req, res) => {
     v2170Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keihi-v2170-'));
     execSync(`git archive ${V2170_COMMIT} index.html manifest.json service-worker.js js vendor icons | tar -x -C "${v2170Dir}"`, { cwd: ROOT_NEW, stdio: 'pipe' });
   } catch (e) { v2170Dir = null; console.log('（git の履歴から v2.17.0 を取り出せないため M7 を省略します: ' + String(e.message).split('\n')[0] + '）'); }
+  let v2180Dir = null;
+  try {
+    v2180Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keihi-v2180-'));
+    execSync(`git archive ${V2180_COMMIT} index.html manifest.json service-worker.js js vendor icons | tar -x -C "${v2180Dir}"`, { cwd: ROOT_NEW, stdio: 'pipe' });
+  } catch (e) { v2180Dir = null; console.log('（git の履歴から v2.18.0 を取り出せないため M8 を省略します: ' + String(e.message).split('\n')[0] + '）'); }
   if (v2150Dir) await step('M5. PRIVATE STUDIO 用に書き出した後に本番 v2.15.0 へ戻しても、取引・遠征・控えが残り、旧版のバックアップにも入り、新しい版に戻すと旧版の間に消した費用も 0円で書き出せる', async () => {
     root = ROOT_NEW;
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true });
@@ -276,7 +282,7 @@ const server = http.createServer((req, res) => {
     await ctx2.close();
   });
 
-  for (const [name, oldDir, oldVer] of [['M6', v2150Dir, '2.15.0'], ['M7', v2170Dir, '2.17.0']]) if (oldDir) await step(`${name}. 公開の予行：本番 v${oldVer} の端末が新しい版に更新され、すべての記録・画像・設定・バックアップの記録が1件も変わらない。同期を始める前なら、v${oldVer} に戻しても、もう一度更新しても失われない`, async () => {
+  for (const [name, oldDir, oldVer] of [['M6', v2150Dir, '2.15.0'], ['M7', v2170Dir, '2.17.0'], ['M8', v2180Dir, '2.18.0']]) if (oldDir) await step(`${name}. 公開の予行：本番 v${oldVer} の端末が新しい版に更新され、すべての記録・画像・設定・バックアップの記録が1件も変わらない。同期を始める前なら、v${oldVer} に戻しても、もう一度更新しても失われない`, async () => {
     root = oldDir;
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));

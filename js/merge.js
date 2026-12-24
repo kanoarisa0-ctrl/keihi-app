@@ -33,7 +33,7 @@ const Merge = (() => {
       ['read', '読み取り結果', ['status', 'ocr', 'ocrErr', 'ai', 'aiPrev', 'aiErr', 'shot', 'shotRes'], true],
       ['keep', '保管のみ', ['keep']],
     ],
-    trip: [['name', '名前', ['name']], ['kind', '種類', ['kind']], ['place', '国・都市', ['country', 'city']], ['days', '日程', ['start', 'end']], ['cur', '通貨', ['cur']], ['billDone', '最終精算', ['billDone']], ['memo', 'メモ', ['memo']]],
+    trip: [['name', '名前', ['name']], ['kind', '種類', ['kind']], ['place', '国・都市', ['country', 'city']], ['days', '日程', ['start', 'end']], ['cur', '通貨', ['cur']], ['billDone', '最終精算', ['billDone']], ['fencing', 'MY FENCING の大会', ['fencingId']], ['memo', 'メモ', ['memo']]],
     proj: [['name', '名前', ['name']], ['type', '種類', ['type']], ['scope', '管理区分', ['scope']], ['memo', 'メモ', ['memo']]],
     sup: [['name', '名前', ['name']], ['contact', '連絡先', ['contact']], ['date', '申込日', ['date']], ['tickets', '金額・枚数・期限', ['amount', 'tickets', 'expiry']], ['pay', '入金', ['payStatus', 'paidDate']], ['memo', 'メモ', ['memo']]],
     use: [['use', '使った日・枚数', ['date', 'count', 'supId']], ['memo', 'メモ', ['memo']]],
@@ -44,7 +44,7 @@ const Merge = (() => {
   /* 項目が無いのと同じ意味の値。画面で開いて保存しただけで付く既定値を「直した」と数えない */
   const DEFAULTS = { tax: 'review', taxRatio: 100, burden: 'self', rateMissing: false, incType: 'cash', refundJpy: 0, scope: '個人' };
   /* PRIVATE STUDIO へ渡す内容（金額・日付・分類・結び付け先・削除）に関わる組。これが決まっていない費用は渡さない */
-  const EXPORTED = { tx: new Set(['money', 'refund', 'date', 'cat', 'trip', 'del']), trip: new Set(['name', 'kind', 'place', 'days', 'del']) };
+  const EXPORTED = { tx: new Set(['money', 'refund', 'date', 'cat', 'trip', 'del']), trip: new Set(['name', 'kind', 'place', 'days', 'fencing', 'del']) };
 
   const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
   function stable(v) {
@@ -197,6 +197,7 @@ const Merge = (() => {
       else if (b === undefined) delete out[k];
       else out[k] = b;
     }
+    if (g.id === 'fencing') out.fencingAt = new Date().toISOString();   // 費用の結び付け先が変わった日時（js/studio.js）
     return out;
   }
   /* picks: { 組のid: 'cur' か、選んだ値の番号 } → 選んだ後の内容。選んでいない組は conf に残す */
