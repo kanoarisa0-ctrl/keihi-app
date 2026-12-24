@@ -195,7 +195,7 @@
 | `_t` | 何 | ID | 主な項目（確認済み） | 作成場所 |
 |---|---|---|---|---|
 | `settings` | 設定（1件だけ） | 固定 `'settings'` | §6 | `Store.saveSettings` |
-| `trip` | 遠征・大会 | `uid('p')`（取り込み時は末尾に連番） | `name, kind('大会'/'合宿'/'その他'), country, city, cur（任意）, start, end, memo, importId?, billDone?`（2026-12-21〜 最終精算を完了にした日。本人が遠征の画面で付け外しする）, `fencingId?`（2026-12-24〜 K-43。MY FENCING の大会 ID。`#team` は付けない）, `fencingSeen?`（最後に確認した MY FENCING 側の `{name,start,end,city,country}`。次に読んだとき、変わった項目だけを見せるため）。MY FENCING から作った遠征の ID は `pf_<大会ID>`（2台で別々に取り込んでも1件になる） | `js/views1.js` `openTripForm`、`js/io.js`、`js/fencing.js` |
+| `trip` | 遠征・大会 | `uid('p')`（取り込み時は末尾に連番） | `name, kind('大会'/'合宿'/'その他'), country, city, cur（任意）, start, end, memo, importId?, billDone?`（2026-12-21〜 最終精算を完了にした日。本人が遠征の画面で付け外しする）, `fencingId?`（2026-12-24〜 K-44。MY FENCING の大会 ID。`#team` は付けない）, `fencingSeen?`（最後に確認した MY FENCING 側の `{name,start,end,city,country}`。次に読んだとき、変わった項目だけを見せるため）。MY FENCING から作った遠征の ID は `pf_<大会ID>`（2台で別々に取り込んでも1件になる） | `js/views1.js` `openTripForm`、`js/io.js`、`js/fencing.js` |
 | `proj` | プロジェクト | `uid('p')`（取り込み時は `j<n>` 付き） | `name, type（設定 projTypes）, scope（設定 scopes、既定 '個人'）, memo, importId?` | `js/views1.js` `openProjForm`、`js/io.js` |
 | `sup` | 応援チケットの支援者 | `uid('s')` | `name, contact（連絡先・個人情報）, date（申込日）, amount, tickets（発行枚数）, expiry, payStatus, paidDate, memo` | `js/views2.js` `openSupForm`、CSV取り込み |
 | `use` | チケット使用 | `uid('u')` | `supId, date, count, memo` | `js/views2.js` `openSupDetail` |

@@ -1,4 +1,4 @@
-/* fencing.js — MY FENCING が書き出した大会のファイル（private-studio-common/1、source: my_fencing）から、遠征・大会の候補を作る（2026-12-24、K-43）
+/* fencing.js — MY FENCING が書き出した大会のファイル（private-studio-common/1、source: my_fencing）から、遠征・大会の候補を作る（2026-12-24、K-44）
    - 同じ大会の名前・日付・開催地を、もう一度手で入力しなくてよいようにするため。ファイルを読むだけで、外部とは通信しない
    - 既存の遠征は自動で上書きしない。重なりそうなときは、結び付けるか・別に作るか・何もしないかを本人が選ぶ
    - 遠征の fencingId（MY FENCING の大会 ID）は、PRIVATE STUDIO への書き出しで費用の結び付け先に使う（js/studio.js）

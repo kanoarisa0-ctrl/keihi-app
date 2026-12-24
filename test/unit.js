@@ -1561,7 +1561,7 @@ t('STUDIO 書き出し: 書き出し後に変わった費用の件数（未使�
   assert.strictEqual(n(), 1); S.txs.shift(); assert.strictEqual(n(), 2, '削除も数える');
 });
 
-/* ---- MY FENCING の大会から遠征の候補を作る（js/fencing.js、K-43）。データはすべて架空 ---- */
+/* ---- MY FENCING の大会から遠征の候補を作る（js/fencing.js、K-44）。データはすべて架空 ---- */
 const Fencing = require('../js/fencing.js');
 const fEv = (id, title, s, e, o) => Object.assign({ id, kind: 'competition', title, starts_on: s, ends_on: e, place: 'テスト市, テスト国', scope: 'international' }, o || {});
 const fFile = (events, o) => JSON.stringify(Object.assign({ format: 'private-studio-common/1', source: 'my_fencing', exported_at: '2026-12-22T09:00:00+09:00', events }, o || {}));
