@@ -31,11 +31,15 @@ jobs:
           sudo mkdir -p /opt/pw-browsers
           sudo ln -sf "$(node -e "console.log(require('playwright').chromium.executablePath())")" /opt/pw-browsers/chromium
       - run: node --check js/*.js
-      - name: 中継サーバー（同期を含む）
-        run: cd worker && npm test
-      - name: アプリ（単体・E2E。Chromium と WebKit）
-        run: npm test
-      - name: 同期（本物の Cloudflare の実行環境 workerd をこの中で動かす。外部には接続しない）
-        env:
-          WRANGLER_SEND_METRICS: 'false'
-        run: npm run test:workerd
+      - name: S3 の繰り返し（一時的な確認用。統合しない）
+        run: |
+          node test/tmp-repro.js
+          git show d8e5e1b:test/studio-e2e.js > test/tmp-old.js
+          for v in tmp-old studio-e2e; do
+            ok=0; ng=0
+            for i in $(seq 30); do
+              STUDIO_BROWSER=webkit node test/$v.js > /tmp/o.log 2>&1 || true
+              if grep -q '^7/7 PASS' /tmp/o.log; then ok=$((ok+1)); else ng=$((ng+1)); grep -A4 FAIL /tmp/o.log || tail -5 /tmp/o.log; fi
+            done
+            echo "RESULT $v webkit all7=$ok ng=$ng"
+          done
