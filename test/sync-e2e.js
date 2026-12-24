@@ -108,7 +108,7 @@ let fake;
       assert.strictEqual((await tx(p, 'shared1')).payee, '共通 新しい版(A)', '古い版で新しい版が上書きされた');
     }
     const cf = await evalp(b, () => CloudSync.conflicts());
-    assert.ok(cf.some(c => c.rid === 'shared1' && c.local.payee === '共通 古い版(B)'), 'B の古い版が競合コピーとして残っていない');
+    assert.ok(cf.some(c => c.rid === 'shared1' && c.groups.some(g => g.alts.some(x => x.v.payee === '共通 古い版(B)'))), 'B の古い版が選べるように残っていない');
     assert.strictEqual(await evalp(a, () => Store.st.settings.company), 'B端末で入力した会社名', '設定が同期されていない');
     const rows = fake.S.rows.size;
     assert.ok(rows >= 4, 'サーバーに保存されていない: ' + rows);
@@ -201,13 +201,14 @@ let fake;
     const cfA = await evalp(a, () => CloudSync.conflicts().filter(c => c.rid === 'c1'));
     const cfB = await evalp(b, () => CloudSync.conflicts().filter(c => c.rid === 'c1'));
     const all = [...cfA, ...cfB];
-    assert.ok(all.some(c => (c.kept === 'local' ? c.remote : c.local).amount === 200), '古い方（200）が競合コピーとして残っていない');
-    // 競合コピーがある端末の設定画面で「このバージョンを採用」
+    assert.ok(cfA.length && cfB.length && all.every(c => c.groups[0].alts[0].v.amount === 200), '古い方（200）が、両方の端末で選べるように残っていない');
+    // 競合コピーがある端末の設定画面から、もう一方の内容を選ぶ（K-46）
     const p = cfB.length ? b : a, other = p === a ? b : a, cid = (cfB.length ? cfB : cfA)[0].id;
     await p.goto(BASE + '#config'); await p.waitForSelector('#cs-conflicts');
     assert.strictEqual((await status(p)).conflicts >= 1, true);
-    await p.click('[id="cs-adopt-' + cid + '"]');
-    await p.waitForFunction(id => !Store.st.misc.get(id), cid);
+    await p.click('[id="cs-pick-' + cid + '"]');
+    await p.click('#cf-money-0'); await p.click('#cf-save');
+    await p.waitForFunction(id => !CloudSync.conflicts().some(c => c.id === id), cid);
     assert.strictEqual((await tx(p, 'c1')).amount, 200);
     await sync(p); await idle(p); await sync(other); await idle(other);
     assert.strictEqual((await tx(other, 'c1')).amount, 200, '採用した版がもう一方の端末に届いていない');
@@ -225,7 +226,7 @@ let fake;
     assert.strictEqual((await tx(a, 'c2')).payee, 'iPhoneの新しい編集');
     assert.strictEqual((await tx(b, 'c2')).payee, 'iPhoneの新しい編集', '古いデータで新しいデータが上書きされた');
     const all = [...await evalp(a, () => CloudSync.conflicts()), ...await evalp(b, () => CloudSync.conflicts())];
-    assert.ok(all.some(c => c.rid === 'c2' && [c.local.payee, c.remote.payee].includes('Macの古い編集')), '古い編集も競合コピーとして残す');
+    assert.ok(all.some(c => c.rid === 'c2' && c.groups.some(g => g.alts.some(x => x.v.payee === 'Macの古い編集'))), '古い編集も選べるように残す');
   });
 
   await step('S8. オフライン中の変更は送信待ちに残り、再読み込みしても消えず、通信回復後に自動で送信される', async () => {
@@ -352,7 +353,12 @@ let fake;
     // A でごみ箱から完全に削除した del1 だけは B のごみ箱に残る（他の端末から消さない設計）
     assert.deepStrictEqual(onlyA, []);
     assert.ok(onlyB.every(x => x.startsWith('del1:')), '端末間でデータが一致しない: ' + onlyB);
-    assert.strictEqual((await a.textContent('#sync')).trim(), '同期済み');
+    // 選んでいない食い違いがある間は「同期済み」と出さない。両方の端末に同じ件数が出て、選び終えると両方とも「同期済み」（K-46）
+    const wait = (await status(a)).conflicts; assert.strictEqual((await status(b)).conflicts, wait, '食い違いの件数が端末で違う'); assert.ok(wait > 0);
+    assert.strictEqual((await a.textContent('#sync')).trim(), '要確認 ' + wait + '件');
+    await evalp(a, async () => { for (const c of CloudSync.conflicts()) await CloudSync.resolveConflict(c.id, Object.fromEntries(c.groups.map(g => [g.id, 'cur']))); });
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    for (const p of [a, b]) assert.strictEqual((await p.textContent('#sync')).trim(), '同期済み');
   });
 
   await A.ctx.close(); await B.ctx.close();
