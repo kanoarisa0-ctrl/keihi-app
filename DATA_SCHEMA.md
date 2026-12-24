@@ -312,7 +312,10 @@ erDiagram
 
 - 端末の保存（`Store.put`/`putRaw`/`hardDelete`）→ `Store.onWrite` → 送信待ち。受信は `Store.applyRemote`（`updated` を変えない・送信待ちに入れない）。
 - 送らないもの: ID が `syncconflict_` で始まるもの、`_t:'conflict'`、縮小画像。
-- 競合: `updated` が新しい方を残す（削除と編集なら編集を残す）。負けた側は conflict として保存。
+- **合わせ方（v2.18.0〜、K-46。`js/merge.js`）**：送信待ち `syncQueue` の行に、直す前の同期済みの内容 `base:{r: rev, d: 内容}` を持ち、base・この端末・サーバーの3つを項目の組ごとに比べる。片方だけが直した組は両方残す。同じ組の食い違いは、新しい方（削除と編集なら編集した方）を仮に使い、もう一方の値をデータの `conf` に付けて送る。金額と返金、金額と精算の状況、金額と請求の情報を別々の端末で直したときも食い違いとして扱う。base が無い・rev が合わないときは推測せず、違う組をすべて食い違いにする。領収書のID・設定の一覧は要素ごとに合わせる
+- `conf`（tx / rc / misc の任意の項目）：`{ at: 最初に気づいた日時, g: { 組のid: [{ v: {項目: 値}, at }] } }`。同期・バックアップの対象。本人が選ぶと組ごと消え、`updated` は選んだ日時になる。v2.17.0 までの版は使わないが、保存しても消さない
+- `synclog`（misc、ID は `syncconflict_log_…`、この端末だけ・新しい1000件）：`{ kind, rid, how:'auto'|'ask'|'pick'|'back', title, rows:[{ g, label, base?, local?, remote?, before?, alts?, result }], at }`。合わせた前後・選んだ前後・戻した前後の内容
+- 旧 `conflict`（v2.17.0 までの版がこの端末だけに残した控え）は、いまの内容と違う項目を同じ画面で選べる。新しくは作らない
 - 「完全に削除」はサーバー側の行を消さず、`{del, purged}` を重ねる（`merge:true`）。
 
 ### 9-2. サーバー（`docs/supabase/schema.sql`）
