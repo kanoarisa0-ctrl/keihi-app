@@ -191,6 +191,7 @@ keihi-app/
 │  ├─ billing.js 予納金・遠征費の精算（Billing、DOM 非依存。2026-12-21 K-40：未払いの請求 `payStatus`・`bill`・支払済みにする・返金予定と返金・遠征ごとの状況 `tripStatus`。実際の支出の集計は未払いを含めない＝`Calc.isUnpaidExp`、確定申告の年は `Calc.bookDateOf`）
 │  ├─ studio.js PRIVATE STUDIO 用の費用の書き出し（2026-12-22 K-41。StudioCore＝計算・StudioExport＝画面。書き出した費用の控え misc `_t:'stexp'` は追記だけ。費用の ID は常に取引の ID、結び付いていない費用は `event_id:'#free'`。仕様は docs/INTEGRATION_SPEC.md 6章）
 │  ├─ shots.js / shotcore.js  スクリーンショット・領収書のまとめ取り込み（2026-12-17、K-38。Shots＝画面・ShotCore＝同じ決済のまとめ・二重登録の判定・カード明細の行の整理。カード明細の照合は views3.js の既存の画面に渡す。回答のバッチは M…、進行は localStorage `kh_shots`）
+│  ├─ fencing.js MY FENCING の大会のファイルから遠征の候補を作る（2026-12-24、K-43・未公開。FencingCore＝計算・FencingImport＝画面。既存の遠征は上書きせず本人が選ぶ。遠征の `fencingId` は studio.js の書き出しで費用の結び付け先に使う）
 ├─ vendor/               同梱ライブラリ・OCR言語データ（`vendor/pdf-cmaps/`＝PDF.js の日本語 cMap。PDF を開くときは必ず cMapUrl を指定）
 ├─ icons/                アプリアイコン（PNG・SVG）
 ├─ docs/INTEGRATION_SPEC.md  個人HP等との将来連携の仕様
