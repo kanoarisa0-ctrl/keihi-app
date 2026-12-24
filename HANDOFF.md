@@ -25,7 +25,7 @@
 | 統合ブランチ | **`develop`**（公開前の変更を集める。PROGRESS.md 3章） |
 | 実データ | 本人の端末（Safari の IndexedDB）にだけある。GitHub・開発環境には無い |
 | テスト | `npm test`（Chromium と WebKit。GitHub Actions「Test」で PR ごとに全件）・`npm run test:worker`・`test:workerd`・`test:schema`・`test:layout`（TEST_GUIDE.md） |
-| 既知の未修正の不具合 | なし（制約は4章）。実機でまだ見ていない項目は DEVICE_CHECK.md（ふだんの利用の中で気づいたら報告） |
+| 既知の未修正の不具合 | **同期の競合（2026-12-24、優先して修正中。K-45）**：2台で同じデータ（取引・領収書・設定）を同期の前に変えると、片方の変更が使われず「競合」の控えに回り、右上は「同期済み」のまま。同期はまだ始めていないので、いまは影響なし。修正版までは「入力と変更は iPhone だけ、Mac は見るだけ」（USER_GUIDE 9-1）。ほかはなし（制約は4章）。実機でまだ見ていない項目は DEVICE_CHECK.md（ふだんの利用の中で気づいたら報告） |
 | プレビュー | 本番データに影響しない確認用：https://claude.ai/artifact/KoMHBbrGto8bF5E1DgNQCi （claude.ai 上の非公開ページ。個人 Claude アカウントの所有） |
 
 状態の区別：**実装**＝コードがある／**自動テスト済み**＝実ブラウザ（Chromium・一部 WebKit）で検証／**実機確認済み**＝iPhone・Mac で本人が確認。**実機確認済み**：v2.14.1 への更新（版数・ビルド。4章 22）。実機確認の一覧と結果は **DEVICE_CHECK.md**。
