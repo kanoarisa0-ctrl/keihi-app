@@ -80,7 +80,8 @@ const STATEMENT = {
 
   await step('K1. カードの登録は名前と下4桁だけ（番号全体は拒否）。支払い方法にも加わる', async () => {
     await page.goto(BASE + '#card');
-    await page.waitForSelector('#cc-add');
+    // 直前の保存による画面の描き直し（scheduleRefresh）が終わってから入力する。ボタンを押した後（入力欄からカーソルが外れた後）に描き直されると、入力途中の名前が消えるため（TODO.md「描き直し中のタップ」）
+    await page.evaluate(() => new Promise(res => { let el = null, n = 0; const t = setInterval(() => { const now = document.querySelector('#cc-add'); if (now !== el) { el = now; n = 0; } else if (el && ++n >= 12) { clearInterval(t); res(); } }, 50); }));
     await page.fill('#cc-name', '楽天テストカード');
     await page.$eval('#cc-last4', e => { e.removeAttribute('maxlength'); });
     await page.fill('#cc-last4', '4111111111114321');
