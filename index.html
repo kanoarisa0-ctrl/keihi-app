@@ -555,6 +555,12 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
   .home-todo-more{display:none}
 }
 /* ---- sync ---- */
+.cf-title{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;align-items:baseline;overflow-wrap:anywhere} .cf-title small{color:var(--ink2)}
+.cf-row{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-sm)}
+.cf-row h3{font-size:.9375rem} .cf-row.miss{border-color:var(--warn)}
+.cf-choices{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-2)}
+.cf-choices .choice-btn{text-align:left;min-width:0} .cf-choices .choice-btn b{overflow-wrap:anywhere}
+.cf-foot{display:flex;gap:10px;width:100%}
 .tx-row.static.cs-conflict:has(.tx-main:first-child){grid-template-columns:1fr}
 .cs-conflict .tx-payee,.cs-conflict .tx-sub{white-space:normal}
 .cs-conflict .row-acts{justify-content:flex-start}
@@ -585,6 +591,7 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
 
   <!-- 本アプリケーション -->
   <script src="./js/core.js"></script>
+  <script src="./js/merge.js"></script>
   <script src="./js/calc.js"></script>
   <script src="./js/billing.js"></script>
   <script src="./js/db.js"></script>
@@ -604,12 +611,14 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
   <script src="./js/backup.js"></script>
   <script src="./js/clip.js"></script>
   <script src="./js/gptq.js"></script>
+  <script src="./js/conflict.js"></script>
   <script src="./js/todo.js"></script>
   <script src="./js/cloud.js"></script>
   <script src="./js/preview.js"></script>
   <script src="./js/bulk.js"></script>
   <script src="./js/shots.js"></script>
   <script src="./js/studio.js"></script>
+  <script src="./js/fencing.js"></script>
   <script src="./js/main.js"></script>
 
   <!-- Service Worker登録・新しい版の確認と自動適用（js/updater.js。アプリ本体の起動には影響しない） -->

@@ -131,7 +131,7 @@ async function startWorker(state) {
     await ev(a, () => CloudSync.syncNow()); await idle(a);
     await ev(a, () => CloudSync.syncNow()); await idle(a);
     assert.strictEqual(await ev(a, () => Store.st.tx.get('w-a1').payee), 'Mac で編集（新しい）');
-    const conflicts = await ev(a, () => [...Store.st.misc.values()].filter(m => m._t === 'conflict').length);
+    const conflicts = await ev(a, () => CloudSync.conflicts().length);
     assert.ok(conflicts >= 1, '競合の控えが無い');
   });
 

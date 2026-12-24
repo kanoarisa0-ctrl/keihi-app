@@ -182,7 +182,7 @@ async function step(name, f) {
     await sync(a); await idle(a); await sync(b); await idle(b);
     assert.strictEqual((await tx(a, 'c1')).amount, 300); assert.strictEqual((await tx(b, 'c1')).amount, 300, '古いデータで上書きされた');
     const all = [...await evalp(a, () => CloudSync.conflicts()), ...await evalp(b, () => CloudSync.conflicts())];
-    assert.ok(all.some(c => c.rid === 'c1' && [c.local.amount, c.remote.amount].includes(200)), '古い方の編集が競合として残っていない');
+    assert.ok(all.some(c => c.rid === 'c1' && c.groups.some(g => g.alts.some(x => x.v.amount === 200))), '古い方の編集が競合として残っていない');
   });
 
   await step('C6. 削除は論理削除として伝わる（サーバーの内容は残る）', async () => {
@@ -381,7 +381,7 @@ async function step(name, f) {
     await evalp(a, async url => { const s = AI.cfg().session; CloudSync.configure({ type: 'cf', url }); AI.setCfg({ session: s }); await CloudSync.signInCf(); }, PROXY);
     await sync(a); await idle(a); await sync(b); await idle(b);
     assert.strictEqual((await tx(b, 'rs1')).payee, '停止中に変更', '停止中の変更が送られていない');
-    const c = await evalp(a, () => CloudSync.conflicts().filter(c => c.rid === 'rs2').map(c => [c.local.payee, c.remote.payee].sort().join('/')));
+    const c = await evalp(a, () => CloudSync.conflicts().filter(c => c.rid === 'rs2').map(c => [Store.st.tx.get('rs2').payee, c.groups[0].alts[0].v.payee].sort().join('/')));
     assert.deepStrictEqual(c, ['もう一方で変更/停止中に変更'], '食い違いの一方が黙って消えた');
   });
 
@@ -460,7 +460,12 @@ async function step(name, f) {
     await b.goto(BASE + '#config'); await b.waitForSelector('#cs-now');
     const txt = await b.textContent('#view');
     assert.ok(/Cloudflare/.test(txt) && /使用量/.test(txt), '同期先・使用量が表示されない');
-    assert.strictEqual((await a.textContent('#sync')).trim(), '同期済み');
+    // 選んでいない食い違いがある間は「同期済み」と出さない。両方の端末に同じ件数が出て、選び終えると両方とも「同期済み」（K-46）
+    const wait = (await status(a)).conflicts; assert.strictEqual((await status(b)).conflicts, wait, '食い違いの件数が端末で違う'); assert.ok(wait > 0);
+    assert.strictEqual((await a.textContent('#sync')).trim(), '要確認 ' + wait + '件');
+    await evalp(a, async () => { for (const c of CloudSync.conflicts()) await CloudSync.resolveConflict(c.id, Object.fromEntries(c.groups.map(g => [g.id, 'cur']))); });
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    for (const p of [a, b]) assert.strictEqual((await p.textContent('#sync')).trim(), '同期済み');
   });
 
   await A.ctx.close(); await B.ctx.close();

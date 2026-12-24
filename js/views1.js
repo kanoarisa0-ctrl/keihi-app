@@ -32,6 +32,7 @@ function txRow(t, opts) {
   const isExp = t.kind === 'exp', trip = misc(t.tripId), proj = misc(t.projId);
   const sub = [t.cat || '未分類', isExp && t.burden !== 'self' ? BURDEN_LABEL[t.burden] : '', trip ? trip.name : '', proj ? proj.name : ''].filter(Boolean).join(' · ');
   const pills = [];
+  if (t.conf && Merge.open('tx', t).length) pills.push(pill('要確認：両方の端末で直した内容', 'warn'));
   if (isExp && Calc.isAdv(t)) { const s = (t.settle && t.settle.status) || 'unfiled'; pills.push(pill(SETTLE_LABEL[s], s === 'settled' ? 'ok' : 'warn')); }
   if (!isExp && t.incType === 'inkind') pills.push(pill('現物'));
   if (!isExp && t.payStatus !== 'paid' && t.incType !== 'inkind') pills.push(pill('未入金', 'warn'));
@@ -411,18 +412,22 @@ App.views.settle = root => {
 /* ================= 遠征・大会 ================= */
 function openTripForm(trip, onSaved) {
   const t = trip || { id: uid('p'), _t: 'trip', kind: '大会' };
+  let unlink = false; // MY FENCING の大会との結び付きを外す（保存したときに反映）
   const name = inp('tr-name', 'text', t.name || '', { placeholder: '例: ワールドカップ ○○大会' }), kind = seg('tr-kind', [['大会', '大会'], ['合宿', '合宿'], ['その他', 'その他']], t.kind || '大会');
   const S = Store.st.settings, curPick = pickGrid('tr-cur', (S.currencies || ['JPY']).map(c => [c, c]), t.cur || '', { noneLabel: '国から自動' });
   const country = inp('tr-country', 'text', t.country || ''), city = inp('tr-city', 'text', t.city || ''), s = inp('tr-start', 'date', t.start || ''), e = inp('tr-end', 'date', t.end || '');
   const memo = h('textarea', { id: 'tr-memo', class: 'inp', rows: 2 }); memo.value = t.memo || '';
   const foot = [h('button', { type: 'button', class: 'btn primary big', id: 'tr-save', text: '保存', onclick: () => {
     if (!name.value.trim()) { toast('名称を入力してください', 'err'); return; }
-    const saved = Store.put('misc', Object.assign({}, t, { name: name.value.trim(), kind: kind.value, country: country.value.trim(), city: city.value.trim(), cur: curPick.value || undefined, start: s.value, end: e.value, memo: memo.value.trim() }));
+    const o = Object.assign({}, t, { name: name.value.trim(), kind: kind.value, country: country.value.trim(), city: city.value.trim(), cur: curPick.value || undefined, start: s.value, end: e.value, memo: memo.value.trim() });
+    if (unlink) { delete o.fencingId; delete o.fencingSeen; o.fencingAt = nowIso(); }
+    const saved = Store.put('misc', o);
     sh.close(); toast('保存しました', 'ok');
     if (onSaved) onSaved(saved);
   } })];
   if (trip) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('この遠征を削除しますか？', { detail: '紐付いた取引は削除されません。遠征はごみ箱に移り、ごみ箱から戻すと取引との紐付けも元どおりになります。', ok: '削除', danger: true })) { Store.trash('misc', t.id); Sheet.closeAll(); } } }));
-  const sh = Sheet.open({ title: trip ? '遠征・大会の編集' : '遠征・大会を追加', body: h('div', { class: 'form' }, field('大会・合宿名', name), field('種別', kind), h('div', { class: 'grid2' }, field('国', country), field('都市', city)), h('div', { class: 'field' }, h('span', { class: 'field-label', text: '使用通貨' }), curPick), h('div', { class: 'grid2' }, field('開始日', s), field('終了日', e)), field('メモ', memo)), footer: foot });
+  const linkRow = t.fencingId ? h('div', { class: 'field', id: 'tr-fencing' }, h('span', { class: 'field-label', text: 'MY FENCING の大会と結び付いています' }), btn('結び付きを外す', { id: 'tr-unlink', onclick: () => { unlink = !unlink; linkRow.querySelector('.btn span').textContent = unlink ? '保存すると外れます（取り消す）' : '結び付きを外す'; } })) : null;
+  const sh = Sheet.open({ title: trip ? '遠征・大会の編集' : '遠征・大会を追加', body: h('div', { class: 'form' }, field('大会・合宿名', name), field('種別', kind), h('div', { class: 'grid2' }, field('国', country), field('都市', city)), h('div', { class: 'field' }, h('span', { class: 'field-label', text: '使用通貨' }), curPick), h('div', { class: 'grid2' }, field('開始日', s), field('終了日', e)), field('メモ', memo), linkRow), footer: foot });
 }
 /* 予納金・遠征費の精算の状況（K-40）。請求書から登録した支出・未払いの支出がある遠征だけ表示する。
    遠征費総額は未払いを含む（実際の支出の集計とは別）。予納金と最終請求書の「遠征費総額」は二重に数えない（支払い1回＝支出1件） */
@@ -510,7 +515,7 @@ App.views.trips = root => {
         r.nMissing || r.nProvisional ? h('small', { class: 'warn-note', text: [r.nMissing ? '円換算未確定 ' + r.nMissing + '件（金額に含まない）' : '', r.nProvisional ? '暫定 ' + r.nProvisional + '件' : ''].filter(Boolean).join('・') }) : null);
     })));
   };
-  root.append(h('div', { class: 'toolbar' }, btn('遠征・大会を追加', { icon: 'plus', cls: 'primary', id: 'trip-add', onclick: () => openTripForm() })), out);
+  root.append(h('div', { class: 'toolbar' }, btn('遠征・大会を追加', { icon: 'plus', cls: 'primary', id: 'trip-add', onclick: () => openTripForm() }), btn('MY FENCING の大会から追加', { icon: 'down', id: 'trip-fencing', onclick: () => FencingImport.start() })), out);
   return refresh;
 };
 

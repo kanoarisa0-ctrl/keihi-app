@@ -583,7 +583,7 @@ t('同期: 受信した内容の判定（新しい方を残し、もう一方は
   const row = (data, rev, extra) => Object.assign({ kind: 'tx', id: 't1', data: Object.assign({ id: 't1' }, data), deleted: !!data.del, rev, device_id: 'dB' }, extra || {});
   // この端末に無い → 受け取る（同期の管理情報を付ける）
   let r = L.resolve({ local: null, row: row({ amount: 1, updated: '2026-01-01T00:00:00Z' }, 5), dirty: false, uid: U, device: 'dA' });
-  assert.strictEqual(r.action, 'take'); assert.deepStrictEqual(r.doc._sync, { r: 5, u: U }); assert.strictEqual(r.conflict, null);
+  assert.strictEqual(r.action, 'take'); assert.deepStrictEqual(r.doc._sync, { r: 5, u: U }); assert.strictEqual(r.rows, null);
   // 受け取り済み（自分が送ったもの）→ 何もしない
   const synced = { id: 't1', amount: 1, updated: '2026-01-01T00:00:00Z', _sync: { r: 5, u: U } };
   assert.strictEqual(L.resolve({ local: synced, row: row({ amount: 1 }, 5), dirty: false, uid: U }).action, 'skip');
@@ -595,22 +595,22 @@ t('同期: 受信した内容の判定（新しい方を残し、もう一方は
   // 両方で変更・内容が同じ → rev だけ更新
   const mine = { id: 't1', amount: 3, updated: '2026-01-03T00:00:00Z', _sync: { r: 5, u: U } };
   r = L.resolve({ local: mine, row: row({ amount: 3, updated: '2026-01-03T00:00:00Z' }, 8), dirty: true, uid: U });
-  assert.strictEqual(r.action, 'adopt'); assert.strictEqual(r.conflict, null);
-  // 両方で変更・この端末の方が新しい → この端末を残して送り直す。相手の版は競合コピー
+  assert.strictEqual(r.action, 'adopt'); assert.strictEqual(r.rows, null);
+  // 両方で変更・この端末の方が新しい → この端末を残して送り直す。相手の値は conf に付ける
   r = L.resolve({ local: mine, row: row({ amount: 4, updated: '2026-01-02T00:00:00Z' }, 8), dirty: true, uid: U, device: 'dA' });
   assert.strictEqual(r.action, 'keep'); assert.strictEqual(r.doc.amount, 3); assert.strictEqual(r.doc._sync.r, 8);
-  assert.strictEqual(r.conflict.kept, 'local'); assert.strictEqual(r.conflict.remote.amount, 4); assert.ok(!('_sync' in r.conflict.local));
-  // 両方で変更・相手の方が新しい → 相手を採用。この端末の版は競合コピー（消えない）
+  assert.deepStrictEqual(r.flagged, ['money']); assert.strictEqual(r.doc.conf.g.money[0].v.amount, 4); assert.ok(!('_sync' in L.pushItem('tx', r.doc, U, 'd').data));
+  // 両方で変更・相手の方が新しい → 相手の値を仮に使う。この端末の値は conf に付けて送り直す（消えない）
   r = L.resolve({ local: mine, row: row({ amount: 5, updated: '2026-01-04T00:00:00Z' }, 9), dirty: true, uid: U });
-  assert.strictEqual(r.action, 'take'); assert.strictEqual(r.doc.amount, 5); assert.strictEqual(r.conflict.kept, 'remote'); assert.strictEqual(r.conflict.local.amount, 3);
+  assert.strictEqual(r.action, 'keep'); assert.strictEqual(r.doc.amount, 5); assert.strictEqual(r.doc.conf.g.money[0].v.amount, 3); assert.ok(r.doc.updated > '2026-01-04T00:00:00Z');
   // 削除 vs 編集: 削除の方が新しくても編集を残す（両方向）
   r = L.resolve({ local: mine, row: row({ amount: 3, del: '2026-01-09T00:00:00Z', updated: '2026-01-09T00:00:00Z' }, 9), dirty: true, uid: U });
-  assert.strictEqual(r.action, 'keep'); assert.ok(!r.doc.del); assert.ok(r.conflict);
+  assert.strictEqual(r.action, 'keep'); assert.ok(!r.doc.del); assert.deepStrictEqual(r.flagged, ['del']);
   r = L.resolve({ local: Object.assign({}, mine, { del: '2026-01-09T00:00:00Z', updated: '2026-01-09T00:00:00Z' }), row: row({ amount: 7, updated: '2026-01-02T00:00:00Z' }, 9), dirty: true, uid: U });
-  assert.strictEqual(r.action, 'take'); assert.strictEqual(r.doc.amount, 7); assert.ok(!r.doc.del); assert.ok(r.conflict);
-  // 両方で削除しただけ → 競合として残さない
+  assert.strictEqual(r.doc.amount, 7); assert.ok(!r.doc.del); assert.deepStrictEqual(r.flagged.sort(), ['del', 'money']);
+  // 両方で削除した → 削除のまま（ごみ箱にある間は知らせない。違う値は、戻したときに選べるように残す）
   r = L.resolve({ local: Object.assign({}, mine, { del: 'x1', updated: '2026-01-05T00:00:00Z' }), row: row({ del: 'x2', updated: '2026-01-06T00:00:00Z' }, 9), dirty: true, uid: U });
-  assert.strictEqual(r.conflict, null); assert.ok(r.doc.del);
+  assert.ok(r.doc.del); assert.strictEqual(r.doc.conf.g.del, undefined);
   // 同時刻なら端末IDで決める（両方の端末で同じ結論になる）
   const tie = { id: 't1', amount: 1, updated: '2026-01-07T00:00:00Z', _sync: { r: 5, u: U } };
   const a = L.resolve({ local: tie, row: row({ amount: 2, updated: '2026-01-07T00:00:00Z' }, 9, { device_id: 'dB' }), dirty: true, uid: U, device: 'dA' });
@@ -1544,6 +1544,64 @@ t('PDF を開くときの設定: すべての getDocument に安全側の設定�
   }
   assert.ok(n >= 2);
 });
+t('STUDIO 書き出し: MY FENCING の大会に結び付けた遠征は、費用だけを大会の ID で出す・外すと元に戻る', () => {
+  const S = studioSim([sTrip('a', '2026-02-01')], [sExp('t1', 'a', '2026-02-01', 1000)]); S.out(); assert.strictEqual(S.sum('a'), 1000);
+  S.trips[0].fencingId = 'f1';
+  assert.strictEqual(Studio.pending({ txs: S.txs, trips: S.trips, ledger: S.led }).length, 1, '結び付きの変更も書き出しの対象');
+  const p = S.out({ type: 'year', y: 2030 }); assert.deepStrictEqual(p.file.events, []); assert.strictEqual(p.notes.linked, 1); assert.deepStrictEqual([S.sum('a'), S.sum('f1')], [0, 1000]); assert.strictEqual(S.out().delta.length, 0);
+  S.txs[0].del = '2026-03-01'; const z = S.out(); assert.deepStrictEqual([z.file.costs[0].event_id, z.file.costs[0].amount_yen], ['f1', 0]); assert.strictEqual(S.sum('f1'), 0);
+  delete S.txs[0].del; delete S.trips[0].fencingId; assert.strictEqual(S.out().file.events.length, 1); assert.deepStrictEqual([S.sum('a'), S.sum('f1')], [1000, 0]);
+});
+t('STUDIO 書き出し: 書き出し後に変わった費用の件数（未使用なら 0・昔の書き出していない遠征は数えない・未確定は数えない）', () => {
+  const x = sExp('t1', 'a', '2026-02-01', 1000), S = studioSim([sTrip('a', '2026-02-01'), sTrip('o', '2024-02-01'), sTrip('n', '2027-02-01')], [x, sExp('t2', 'o', '2024-02-01', 500, { updated: '2024-02-01T00:00:00.000Z' })]);
+  const n = () => Studio.pending({ txs: S.txs, trips: S.trips, ledger: S.led }).length;
+  assert.strictEqual(n(), 0); S.out(); assert.strictEqual(n(), 0);
+  x.jpy = 1200; assert.strictEqual(n(), 1); S.out(); assert.strictEqual(n(), 0);
+  S.txs.push(sExp('t3', 'n', '2026-12-23', 700, { updated: '2026-12-23T00:00:00.000Z' }), sExp('t4', 'a', '2026-12-23', 70, { cur: 'EUR', jpy: 0, rate: 0, rateMissing: true }), sExp('t5', '', '2026-12-23', 9, { updated: '2026-12-23T00:00:00.000Z' }));
+  assert.strictEqual(n(), 1); S.txs.shift(); assert.strictEqual(n(), 2, '削除も数える');
+});
+
+/* ---- MY FENCING の大会から遠征の候補を作る（js/fencing.js、K-44）。データはすべて架空 ---- */
+const Fencing = require('../js/fencing.js');
+const fEv = (id, title, s, e, o) => Object.assign({ id, kind: 'competition', title, starts_on: s, ends_on: e, place: 'テスト市, テスト国', scope: 'international' }, o || {});
+const fFile = (events, o) => JSON.stringify(Object.assign({ format: 'private-studio-common/1', source: 'my_fencing', exported_at: '2026-12-22T09:00:00+09:00', events }, o || {}));
+const fIds = () => { let i = 0; return () => 'pX' + i++; };
+t('MY FENCING の取り込み: 個人戦・団体戦は1つにまとめる・不正な行は飛ばす・違うファイルは断る', () => {
+  const r = Fencing.parse('\uFEFF' + fFile([fEv('b#team', '大会B', '2026-09-02', '2026-09-02', { place: '名古屋市', scope: 'domestic' }), fEv('a', '大会A', '2026-08-01', '2026-08-02'), fEv('a#team', '大会A', '2026-08-03'),
+    fEv('', '大会', '2026-08-01'), fEv('x', '', '2026-08-01'), fEv('y', '大会', '2026-02-30'), fEv('#free', '大会', '2026-08-01'), null, fEv('c', '大会C', '2026-10-02', '2026-10-01', { place: '日本' })]));
+  assert.deepStrictEqual(r.items, [{ id: 'a', name: '大会A', start: '2026-08-01', end: '2026-08-03', city: 'テスト市', country: 'テスト国' }, { id: 'b', name: '大会B', start: '2026-09-02', end: '2026-09-02', city: '名古屋市', country: '日本' }, { id: 'c', name: '大会C', start: '2026-10-02', end: '', city: '日本', country: '' }]);
+  assert.strictEqual(r.bad, 5);
+  assert.throws(() => Fencing.parse('x'), /読めませんでした/); assert.throws(() => Fencing.parse('null'), /ではありません/); assert.throws(() => Fencing.parse(fFile([], { source: 'my_finance' })), /MY FINANCE の費用/); assert.throws(() => Fencing.parse(fFile({})), /ではありません/);
+});
+t('MY FENCING の取り込み: 重なる遠征は本人が選ぶまで何もしない・結び付けても既存の内容は変えない', () => {
+  const trips = [sTrip('t1', '2026-08-01', { name: '春の遠征', end: '2026-08-09', memo: 'メモ' }), sTrip('t2', '', { name: '大会Ｃ', country: '', city: '' }), sTrip('t3', '2026-12-10', { name: '大会D' })], before = JSON.stringify(trips);
+  const { items } = Fencing.parse(fFile([fEv('a', '大会A', '2026-08-05', '2026-08-06'), fEv('c', '大会C', '2026-10-01', '2026-10-02'), fEv('d', '大会D', '2026-12-10', '2026-12-11'), fEv('n', '大会N', '2027-01-10'), fEv('o', '大会O', '2020-01-10')]));
+  const rows = Fencing.review(items, trips, '2026-12-22'), by = Object.fromEntries(rows.map(r => [r.it.id, r]));
+  assert.deepStrictEqual(['a', 'c', 'd', 'n', 'o'].map(i => [by[i].status, by[i].pick]), [['similar', ''], ['similar', ''], ['similar', 'link:t3'], ['new', 'new'], ['new', 'skip']]);
+  by.c.pick = 'link:t2'; let r = Fencing.apply(rows, trips, fIds(), '2026-12-22T00:00:00.000Z');
+  assert.deepStrictEqual(r.n, { made: 1, linked: 2, updated: 0, restored: 0, unpicked: 1, stale: 0 }); assert.strictEqual(JSON.stringify(trips), before);
+  assert.deepStrictEqual(r.puts.map(p => [p.id, p.name, p.start, p.end, p.fencingId]), [['t2', '大会Ｃ', '2026-10-01', '2026-10-02', 'c'], ['t3', '大会D', '2026-12-10', '', 'd'], ['pf_n', '大会N', '2027-01-10', '', 'n']]);
+  // もう一度読んでも、登録済みは何も変えない
+  const after = trips.map(t => r.puts.find(p => p.id === t.id) || t).concat(r.puts.filter(p => p.id === 'pf_n'));
+  assert.deepStrictEqual(Fencing.review(items, after, '2026-12-22').map(x => x.status), ['new', 'similar', 'linked', 'linked', 'linked']);
+  // 画面を開いている間に、ほかの端末で登録された
+  r = Fencing.apply(rows, after, fIds()); assert.strictEqual(r.puts.length, 0); assert.strictEqual(r.n.stale, 3);
+});
+t('MY FENCING の取り込み: 大会の変更は変わった項目だけ・本人が直した日程は残す・ごみ箱・ID の重なり', () => {
+  const T = { id: 'pf_a', _t: 'trip', name: '大会A', start: '2027-01-08', end: '2027-01-12', city: 'テスト市', country: 'テスト国', fencingId: 'a', fencingSeen: { name: '大会A', start: '2027-01-10', end: '2027-01-11', city: 'テスト市', country: 'テスト国' } };
+  const go = (ev, trips, pick) => { const rows = Fencing.review(Fencing.parse(fFile(ev)).items, trips, '2026-12-22'); if (pick) rows[0].pick = pick; return { row: rows[0], r: Fencing.apply(rows, trips, fIds(), 's') }; };
+  assert.strictEqual(go([fEv('a', '大会A', '2027-01-10', '2027-01-11')], [T]).row.status, 'linked');
+  const chg = [fEv('a', '大会A（改称）', '2027-01-10', '2027-01-11')];
+  let x = go(chg, [T]); assert.deepStrictEqual([x.row.status, x.row.pick, x.row.diff], ['changed', 'keep', ['name']]); assert.strictEqual(x.r.puts[0].name, '大会A');
+  assert.strictEqual(go(chg, [x.r.puts[0]]).row.status, 'linked', '「今のまま」を選んだ変更は、次から出さない');
+  x = go(chg, [T], 'apply'); assert.deepStrictEqual([x.r.puts[0].name, x.r.puts[0].start], ['大会A（改称）', '2027-01-08']);
+  const del = Object.assign({}, T, { del: '2026-12-01' });
+  x = go(chg, [del]); assert.deepStrictEqual([x.row.status, x.r.puts.length], ['trashed', 0]);
+  x = go(chg, [del], 'restore:pf_a'); assert.ok(!x.r.puts[0].del && x.r.n.restored === 1);
+  // 結び付きを外した遠征の ID とは重ねない（上書きしない）。同期で使えない文字の ID も避ける
+  const free = Object.assign({}, T); delete free.fencingId; x = go(chg, [free], 'new'); assert.strictEqual(x.r.puts[0].id, 'pX0');
+  assert.strictEqual(go([fEv('大会 1', '大会', '2027-03-01')], []).r.puts[0].id, 'pX0');
+});
 t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無い遠征・上限・控えの分割', () => {
   const x = sExp('t1', 'a', '2026-02-01', 9000, { cur: 'EUR', amount: 50, rate: 180 }), S = studioSim([sTrip('a', '2026-02-01'), sTrip('n', '')], [x, sExp('t2', 'n', '2026-02-01', 500)]);
   let p = S.out(); assert.strictEqual(S.sum('a'), 9000); assert.deepStrictEqual(p.notes.noStart.map(e => e.id), ['n']);
@@ -1552,5 +1610,117 @@ t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無
   p = Studio.plan({ txs: many, trips: S.trips, ledger: [], period: SY, mode: 'trip' }); assert.strictEqual(p.tooMany, true);
   const docs = Studio.ledgerDocs(p, 'b', i => 'b_' + i); assert.strictEqual(docs.length, 13); assert.strictEqual(Studio.readLedger(docs).last.size, 5000);
 });
-
+const Merge = require('../js/merge.js');
+const mg = (kind, base, local, remote, newerLocal) => Merge.merge3({ kind, base, local, remote, newerLocal: newerLocal !== false, now: '2026-12-25T00:00:00.000Z' });
+const TX0 = { id: 'x', kind: 'exp', date: '2026-11-20', payee: 'ホテル', amount: 100, cur: 'EUR', rate: 160, jpy: 16000, memo: '', cat: '宿泊費', receiptIds: [], created: 'a', updated: 'b' };
+const W = (o, p) => Object.assign({}, o, p);
+t('合わせ方：別々の項目の直しは、新しい・古いに関係なく両方残す（K-46）', () => {
+  for (const newer of [true, false]) for (const swap of [false, true]) {
+    const a = W(TX0, { amount: 300, rate: 161, jpy: 48300, billed: 48500, updated: 'c' }), b = W(TX0, { memo: 'メモ', cat: '食費', updated: 'd' });
+    const m = swap ? mg('tx', TX0, a, b, newer) : mg('tx', TX0, b, a, newer);
+    assert.deepStrictEqual([m.doc.amount, m.doc.rate, m.doc.jpy, m.doc.billed, m.doc.memo, m.doc.cat], [300, 161, 48300, 48500, 'メモ', '食費']);
+    assert.deepStrictEqual([m.flagged, m.doc.conf], [[], undefined]); assert.deepStrictEqual(m.rows.map(r => r.g), ['money', 'cat', 'memo']);
+  }
+  assert.strictEqual(TX0.amount, 100, '元のデータを書き換えない');
+});
+t('合わせ方：同じ組の食い違いは両方の値を残して本人が選ぶ。金額とレートを混ぜない（K-46）', () => {
+  const a = W(TX0, { amount: 300, jpy: 48000 }), b = W(TX0, { billed: 17000, memo: 'm' });
+  const m = mg('tx', TX0, a, b, true); assert.deepStrictEqual(m.flagged, ['money']); assert.strictEqual(m.doc.memo, 'm');
+  assert.deepStrictEqual([m.doc.amount, m.doc.jpy, m.doc.billed], [300, 48000, undefined], '別々の端末の金額と請求額を混ぜた');
+  const it = Merge.open('tx', m.doc); assert.deepStrictEqual([it.length, it[0].id, it[0].alts.length, it[0].alts[0].v.billed, it[0].alts[0].v.amount], [1, 'money', 1, 17000, 100]);
+  const o = Merge.choose('tx', m.doc, { money: 0 }); assert.deepStrictEqual([o.amount, o.billed, o.memo, o.conf], [100, 17000, 'm', undefined]);
+  const c = Merge.choose('tx', m.doc, { money: 'cur' }); assert.deepStrictEqual([c.amount, 'billed' in c, c.conf], [300, false, undefined]);
+  assert.deepStrictEqual(Merge.choose('tx', m.doc, {}).conf, m.doc.conf, '選んでいないのに消えた');
+  assert.ok(Merge.held('tx', m.doc)); assert.ok(!Merge.held('tx', mg('tx', TX0, W(TX0, { memo: '1' }), W(TX0, { memo: '2' })).doc), 'メモの食い違いで費用を止めない');
+});
+t('合わせ方：直す前の内容が分からないときは、推測で合わせない（K-46）', () => {
+  const m = mg('tx', null, W(TX0, { memo: 'm' }), W(TX0, { amount: 300 }));
+  assert.deepStrictEqual(m.flagged.sort(), ['memo', 'money']); assert.strictEqual(Merge.open('tx', m.doc).length, 2);
+});
+t('合わせ方：3つ目の直しが来ても、残した値を失わない。選び終えた値は戻らない（K-46）', () => {
+  const m1 = mg('tx', TX0, W(TX0, { amount: 300 }), W(TX0, { amount: 200 }), true).doc;            // 300（いま）と 200
+  // もう一方の端末が、知らせを受け取った後に 400 に直した
+  const m2 = mg('tx', m1, W(m1, { memo: 'x' }), W(m1, { amount: 400 }), true); assert.deepStrictEqual(m2.flagged, []); assert.strictEqual(m2.doc.amount, 400);
+  assert.deepStrictEqual(Merge.open('tx', m2.doc)[0].alts.map(a => a.v.amount), [200], '残していた 200 が消えた');
+  // 両方が違う値に直した → 3つとも選べる
+  const m3 = mg('tx', m1, W(m1, { amount: 500 }), W(m1, { amount: 400 }), true).doc; assert.deepStrictEqual([m3.amount, Merge.open('tx', m3)[0].alts.map(a => a.v.amount).sort()], [500, [200, 400]]);
+  // 片方で選び終えた・もう片方はメモだけ → 選んだ結果が残り、知らせは戻らない（どちらが新しくても）
+  for (const n of [true, false]) { const p = mg('tx', m1, Merge.choose('tx', m1, { money: 0 }), W(m1, { memo: 'y' }), n).doc; assert.deepStrictEqual([p.amount, p.memo, p.conf], [200, 'y', undefined]); }
+  // 両方の端末で違う方を選んだ → もう一度選ぶ
+  const p2 = mg('tx', m1, Merge.choose('tx', m1, { money: 0 }), Merge.choose('tx', m1, { money: 'cur' }), true).doc;
+  assert.strictEqual(p2.amount, 200); assert.strictEqual(Merge.open('tx', p2).length, 1, '違う方を選んだのに、黙って片方にした');
+  // 手で同じ値に直したら、知らせない
+  assert.deepStrictEqual(Merge.open('tx', W(m1, { amount: 200 })), []);
+});
+t('合わせ方：金額と精算・返金・請求を別々の端末で直したときは、自動で合わせない（K-46）', () => {
+  const B = W(TX0, { burden: 'adv_company', settle: { status: 'unfiled' } });
+  assert.deepStrictEqual(mg('tx', B, W(B, { amount: 300 }), W(B, { settle: { status: 'settled', amount: 16000 } })).flagged, ['money', 'burden']);
+  assert.deepStrictEqual(mg('tx', B, W(B, { amount: 300 }), W(B, { burden: 'self', settle: null })).flagged, [], '精算前の負担の変更は、そのまま合わせられる');
+  assert.deepStrictEqual(mg('tx', B, W(B, { amount: 300 }), W(B, { refunds: [{ jpy: 1 }], refundJpy: 1 })).flagged, ['money', 'refund']);
+});
+t('合わせ方：削除と編集は消さずに本人が選ぶ・両方削除はそのまま・削除だけなら削除（K-46）', () => {
+  const D = W(TX0, { del: '2026-12-01' });
+  for (const [l, r] of [[D, W(TX0, { memo: 'm' })], [W(TX0, { memo: 'm' }), D]]) for (const n of [true, false]) {
+    const m = mg('tx', TX0, l, r, n); assert.ok(!m.doc.del); assert.strictEqual(m.doc.memo, 'm'); assert.deepStrictEqual(m.flagged, ['del']);
+    assert.ok(Merge.choose('tx', m.doc, { del: 0 }).del); assert.ok(!('del' in Merge.choose('tx', m.doc, { del: 'cur' })));
+  }
+  assert.ok(mg('tx', TX0, D, W(TX0, { del: '2026-12-02' })).doc.del); assert.deepStrictEqual(mg('tx', TX0, D, W(TX0, { del: '2026-12-02' })).flagged, []);
+  assert.ok(mg('tx', TX0, D, W(TX0, { updated: 'z', tax: 'review' })).doc.del, '中身を直していないのに、削除を取り消した');
+});
+t('合わせ方：領収書は付けた分を両方残し、外した分は外す。履歴も両方残す（K-46）', () => {
+  const B = W(TX0, { receiptIds: ['r1', 'r2'], hist: [{ at: '1', c: {} }] });
+  const m = mg('tx', B, W(B, { receiptIds: ['r1', 'r3'], hist: [{ at: '1', c: {} }, { at: '3', c: { a: 1 } }] }), W(B, { receiptIds: ['r1', 'r2', 'r4'], hist: [{ at: '1', c: {} }, { at: '2', c: { b: 1 } }] }));
+  assert.deepStrictEqual(m.doc.receiptIds, ['r1', 'r3', 'r4']); assert.deepStrictEqual(m.flagged, []); assert.deepStrictEqual(m.doc.hist.map(h => h.at), ['1', '2', '3']);
+  const rc = { id: 'r', txId: null, status: 'new' }, k = mg('rc', rc, W(rc, { txId: 'a', status: 'review' }), W(rc, { keep: '2026' })); assert.deepStrictEqual([k.doc.txId, k.doc.keep, k.doc.status, k.flagged], ['a', '2026', 'review', []]);
+  assert.deepStrictEqual(mg('rc', rc, W(rc, { txId: 'a' }), W(rc, { txId: 'b' })).flagged, ['link']);
+});
+t('合わせ方：設定は項目・要素ごと。片方の分類の追加・削除・登録カードを失わない（K-46）', () => {
+  const S = { id: 'settings', _t: 'settings', expCats: [{ name: '食費', sport: true }, { name: '不要', sport: false }], cards: [{ id: 'c1', name: 'A' }], payeeLearned: { x: 1 }, lastBackup: { at: '1' }, company: '' };
+  const add = W(S, { expCats: [S.expCats[0], S.expCats[1], { name: '追加', sport: false }], cards: [{ id: 'c1', name: 'A' }, { id: 'c2', name: 'B' }] }), other = W(S, { expCats: [S.expCats[0]], payeeLearned: { x: 1, y: 2 }, lastBackup: { at: '2' }, lastSettleTpl: 't' });
+  for (const n of [true, false]) { const m = mg('misc', S, add, other, n); assert.deepStrictEqual([m.doc.expCats.map(c => c.name), m.doc.cards.length, m.doc.payeeLearned, m.doc.lastBackup.at, m.doc.lastSettleTpl, m.flagged], [['食費', '追加'], 2, { x: 1, y: 2 }, '2', 't', []]); }
+  const c = mg('misc', S, W(S, { cards: [{ id: 'c1', name: 'い' }], company: '甲' }), W(S, { cards: [{ id: 'c1', name: 'ろ' }, { id: 'c3', name: 'C' }], company: '乙' }), true);
+  assert.deepStrictEqual(c.flagged.sort(), ['cards', 'company']); assert.deepStrictEqual(c.doc.cards.map(x => x.name), ['い', 'C']);
+  assert.deepStrictEqual(Merge.choose('misc', c.doc, { cards: 0, company: 'cur' }).cards.map(x => x.name).sort(), ['C', 'ろ']);
+  assert.deepStrictEqual(mg('misc', S, W(S, { payeeLearned: { x: 5 }, rates: { EUR: 1 } }), W(S, { payeeLearned: { x: 6 }, rates: { EUR: 2 } })).flagged, [], '入力の補助の食い違いは聞かない');
+  // 一度も分類を直していない（保存されていない）設定に、両方で追加した
+  const E = { id: 'settings', _t: 'settings' }, D = core.DEFAULT_SETTINGS.expCats, z = mg('misc', E, W(E, { expCats: D.concat({ name: '甲', sport: false }) }), W(E, { expCats: D.slice(1).concat({ name: '乙', sport: false }) }));
+  assert.deepStrictEqual([z.flagged, z.doc.expCats.length, z.doc.expCats.some(c => c.name === D[0].name)], [[], D.length + 1, false]);
+});
+t('合わせ方：画面で開いて保存しただけの既定値は、直しと数えない。知らない項目は黙って消さず記録に残す（K-46）', () => {
+  const o = W(TX0, { tax: 'review', taxRatio: 100, burden: 'self', settle: null, tripId: null, billed: null, selfJpy: null });
+  assert.deepStrictEqual(mg('tx', TX0, o, W(TX0, { tax: 'target', burden: 'company', billed: 5 })).flagged, []);
+  const u = mg('tx', TX0, W(TX0, { newField: 1 }), W(TX0, { newField: 2 }), false); assert.deepStrictEqual([u.doc.newField, u.flagged, u.rows.map(r => [r.g, r.local.newField, r.remote.newField])], [2, [], [['k:newField', 1, 2]]]);
+  assert.strictEqual(mg('misc', { id: 't', _t: 'trip', name: 'A' }, { id: 't', _t: 'trip', name: 'A', fencingId: 'f' }, { id: 't', _t: 'trip', name: 'B' }).doc.fencingId, 'f');
+});
+t('合わせ方：どの順番・どちらの端末で合わせても、直しを1つも黙って捨てない（総当たり）（K-46）', () => {
+  const edits = [{}, { amount: 300, jpy: 48000 }, { amount: 200, jpy: 32000 }, { memo: 'm1' }, { memo: 'm2' }, { cat: '食費' }, { date: '2026-11-21' }, { del: 'd' }, { tripId: 'p1' }, { billed: 9 }, { receiptIds: ['r9'] }];
+  let n = 0;
+  for (const e1 of edits) for (const e2 of edits) for (const e3 of edits) for (const nl of [true, false]) {
+    const l = W(W(TX0, e1), e3), r = W(TX0, e2), m = mg('tx', TX0, l, r, nl), le = Object.assign({}, e1, e3);
+    const has = (k, v) => JSON.stringify(m.doc[k]) === JSON.stringify(v) || JSON.stringify(m.doc.conf || {}).includes(JSON.stringify(k) + ':' + JSON.stringify(v));
+    const onlyDel = Object.keys(le).length === 0 || Object.keys(e2).length === 0;
+    for (const [k, v] of [...Object.entries(le), ...Object.entries(e2)]) { if (k === 'del' && onlyDel) { assert.ok(m.doc.del); continue; } assert.ok(k === 'del' ? m.doc.del || (m.doc.conf && m.doc.conf.g.del) : has(k, v), JSON.stringify([e1, e3, e2, nl, k, m.doc])); }
+    n++;
+  }
+  assert.ok(n > 2000);
+});
+t('PRIVATE STUDIO：選択を待っている費用・遠征は書き出さない。前に渡した値を 0円にもしない（K-46）', () => {
+  const S = require('../js/studio.js'), trip = { id: 'p1', _t: 'trip', name: '架空杯', kind: '大会', start: '2026-11-01' };
+  const e = (id, o) => Object.assign({ id, kind: 'exp', date: '2026-11-02', cat: '食費', amount: 100, jpy: 100, cur: 'JPY', tripId: 'p1' }, o);
+  const led = [{ id: 'l', n: 1, b: 'b', at: '2026-11-10T00:00:00Z', rows: [['a', 'p1', '2026-11-02', '食費', 50], ['b', 'p1', '2026-11-02', '食費', 100], ['c', 'p1', '2026-11-02', '食費', 70], ['z', 'p1', '2026-11-02', '食費', 9]] }];
+  const run = held => S.plan({ txs: [e('a'), e('b'), e('c', { tripId: null })], trips: [trip], ledger: led, period: { type: 'all' }, mode: 'trip', now: '2026-12-01T00:00:00Z', held });
+  let p = run({ tx: ['a', 'c'], trip: [] }); assert.deepStrictEqual(p.file.costs.map(c => [c.id, c.amount_yen]), [['b', 100], ['z', 0]]); assert.strictEqual(p.notes.conflict.length, 1);
+  p = run({ tx: [], trip: ['p1'] }); assert.deepStrictEqual(p.file.costs.filter(c => c.amount_yen > 0), []); assert.ok(!p.file.costs.some(c => ['a', 'b', 'z'].includes(c.id)));
+  assert.deepStrictEqual(run().file.costs.length, 4);
+});
+t('MY FENCING の取り込み: 中止・削除の一覧は大会ごとにまとめ、個人戦か団体戦が残っていれば数えない', () => {
+  assert.deepStrictEqual(Fencing.parse(fFile([fEv('a', '大会A', '2026-08-01')], { removed: [{ id: 'a#team', reason: 'deleted' }, { id: 'b' }, { id: 'b#team' }, null, {}] })).removed, ['b']);
+  assert.deepStrictEqual(Fencing.parse(fFile([])).removed, []);
+});
+t('合わせ方：遠征の MY FENCING の大会への結び付けが食い違ったら、本人が選ぶ。選ぶと費用の行の日時も進む（K-46）', () => {
+  const T = { id: 'p', _t: 'trip', name: 'A', start: '2026-01-01' }, a = W(T, { fencingId: 'f1', fencingAt: '2026-12-01T00:00:00.000Z' }), b = W(T, { fencingId: 'f2', fencingAt: '2026-12-02T00:00:00.000Z' });
+  const m = mg('misc', T, a, b, true); assert.deepStrictEqual(m.flagged, ['fencing']); assert.ok(Merge.held('misc', m.doc));
+  const o = Merge.choose('misc', m.doc, { fencing: 0 }); assert.strictEqual(o.fencingId, 'f2'); assert.ok(o.fencingAt > b.fencingAt);
+  assert.deepStrictEqual(mg('misc', T, a, W(a, { fencingAt: '2026-12-05T00:00:00.000Z' })).flagged, [], '同じ大会に結び付けただけで、選ばせた');
+});
 console.log('\n' + n + ' unit tests passed');
