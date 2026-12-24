@@ -576,7 +576,13 @@ await t('つながり: 受け取りの記録は件数だけを残し、最後に
   assert.strictEqual(s.receipt.costs.stale, 1); assert.ok(s.receivedAt); assert.ok(!/架空商店|amount"/.test(JSON.stringify(s.receipt)));
   assert.strictEqual((await rec({ snapshot_id: 'unknown' })).status, 409); assert.strictEqual((await rec({ status: 'x' })).status, 400);
   assert.strictEqual((await ext(env, '/receipt', { method: 'POST', body: {} })).status, 401);
-  await rec({ status: 'failed', error: 'counts' }); s = await st(); assert.strictEqual(s.receipt.status, 'failed'); assert.ok(s.receivedAt);
+  // PRIVATE STUDIO が返す形（合計が違うとき。件数は付かない）。知らない理由も受け付ける。失敗が何回続いても、最後に取り込めた日時は残る
+  const ok = s.receivedAt, sent = o => ext(env, '/receipt', { method: 'POST', key: studioKey(1), body: Object.assign({ snapshot_id: j.snapshot_id, received_at: '2027-01-26T21:07:12.345Z', status: 'failed' }, o) });
+  for (const error of ['count_mismatch', 'bad_format', 'too_large', 'link_off', 'db_error', 'error', 'some_new_reason']) { assert.strictEqual((await sent({ error })).status, 200); s = await st(); assert.deepStrictEqual([s.receipt.status, s.receipt.error, s.receivedAt], ['failed', error, ok]); }
+  env.SYNC.owner.link.rate.n = 0; for (let i = 0; i < 29; i++) await sent({ error: 'count_mismatch' });
+  s = await st(); assert.strictEqual(s.receivedAt, ok); assert.notStrictEqual(s.receipt.at, '2027-01-26T21:07:12.345Z', '相手の時計を使った');
+  env.SYNC.owner.link.rate.n = 0; await sent({ error: '架空商店 300円' }); s = await st(); assert.strictEqual(s.receipt.error, undefined);
+  env.SYNC.owner.link.rate.n = 0;
   assert.strictEqual((await ext(env, '', { key: studioKey(1) })).j.snapshot_id, j.snapshot_id);
 });
 await t('つながり: 受け口の処理は、同期の取引・画像の表に一切触れない', async () => {

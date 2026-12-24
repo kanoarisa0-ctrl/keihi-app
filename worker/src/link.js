@@ -170,12 +170,13 @@ export class LinkCore {
     const r = cleanReceipt(body, this.iso()), s = (this.get('served') || []).find(x => x.id === r.snapshot_id);
     if (!s) throw new Fail(409, 'unknown_snapshot', '渡した記録のない番号です');
     this.set('receipts', (this.get('receipts') || []).concat([Object.assign(r, { counts: s.counts })]).slice(-30));
+    if (r.status !== 'failed') this.set('received_at', r.at); // 失敗が続いて上の記録から押し出されても、最後に取り込めた日時は残す
     return { ok: true };
   }
   studioStatus() {
     const t = this.now(), ks = this.keys(), k = ks[ks.length - 1], c = this.get('copy'), s = this.get('served') || [], rc = this.get('receipts') || [];
     return { on: this.active(), registeredAt: k ? k.at : null, expiresAt: k ? k.exp : null, switching: ks.length > 1 && ks[0].until > t, copy: c ? { at: c.at, counts: c.counts, blocked: c.blocked || null } : null,
-      read: s.length ? s[s.length - 1] : null, receipt: rc.length ? rc[rc.length - 1] : null, receivedAt: (rc.filter(r => r.status !== 'failed').pop() || {}).at || null };
+      read: s.length ? s[s.length - 1] : null, receipt: rc.length ? rc[rc.length - 1] : null, receivedAt: this.get('received_at') || null };
   }
 
   /* --- 受け取る側（MY FENCING）。鍵は暗号化した文字列だけを保存する --- */

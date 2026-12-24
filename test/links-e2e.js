@@ -107,6 +107,17 @@ async function step(name, f) {
     const t = await a.textContent('#lk-read'); assert.match(t, /大会・遠征 2件・費用 2件/); assert.match(t, /¥212,000/); assert.match(t, new RegExp(String(new Date().getHours()).padStart(2, '0') + ':')); assert.match(await a.textContent('#lk-receipt'), /取り込み済み/);
     assert.ok(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '横にはみ出した');
     await a.locator('#lk-root').screenshot({ path: path.join(OUT, 'links-studio' + (WEBKIT ? '-webkit' : '') + '.png') });
+    // 取り込めなかったとき：理由を日本語で出す。知らない理由は「取り込めませんでした」だけ。返事が無いまま2日たったら、日時とともに知らせる
+    const bad = async error => { assert.strictEqual((await studio(1, { received_at: '2027-01-26T21:07:12.345Z', status: 'failed', error, costs: undefined })).error, undefined); await links(a, '#lk-read'); return a.textContent('#lk-receipt'); };
+    assert.match(await bad('count_mismatch'), /取り込めませんでした。件数か合計が合いませんでした。前に取り込んだ費用は/);
+    for (const e of ['some_new_reason', 'constructor']) { const m = await bad(e); assert.match(m, /取り込めませんでした。前に取り込んだ費用は/); assert.ok(!m.includes(e)); }
+    assert.strictEqual(await a.locator('#lk-late').count(), 0);
+    const L = env.SYNC.owner.link, keep = [L.get('studio'), L.get('received_at')], old = Date.now() - 3 * 86400000, was = new Date(old);
+    L.set('received_at', was.toISOString()); L.set('studio', Object.assign({}, keep[0], { keys: keep[0].keys.map(k => Object.assign({}, k, { at: old })) })); await studio(1, null);
+    await links(a, '#lk-late'); assert.match(await a.textContent('#lk-late'), /2日以上、PRIVATE STUDIO に取り込まれていません/); assert.match(await a.textContent('#lk-receipt'), /結果は、まだ届いていません/);
+    assert.ok((await a.textContent('#lk-read')).includes('最後に取り込まれた日時' + await a.evaluate(t => csTime(t), was.toISOString()))); assert.ok(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '横にはみ出した');
+    await a.locator('#lk-root').screenshot({ path: path.join(OUT, 'links-late' + (WEBKIT ? '-webkit' : '') + '.png') });
+    L.set('studio', keep[0]); L.set('received_at', keep[1]); await studio(1); await links(a, '#lk-read'); assert.strictEqual(await a.locator('#lk-late').count(), 0);
     // 読むだけ：もう一度読んでも番号も合計も変わらず、同期しても写しを送り直さない
     const n = calls(/copy/); await settle(a, b, a); assert.strictEqual(calls(/copy/), n); assert.strictEqual((await studio(1)).snapshot_id, j.snapshot_id);
   });

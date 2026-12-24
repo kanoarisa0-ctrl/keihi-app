@@ -66,10 +66,14 @@ const Links = (() => {
   const when = v => (v ? csTime(new Date(v).toISOString()) : 'まだありません');
   const countText = c => '大会・遠征 ' + c.events + '件・費用 ' + c.costs + '件';
   const act = (f, refresh) => async e => { const b = e.currentTarget; b.disabled = true; try { await f(); } catch (x) { toast(x.message || '失敗しました', 'err'); } finally { b.disabled = false; refresh(); } };
+  /* PRIVATE STUDIO が返す理由（受け取りの記録の error）。ここに無い理由は「取り込めませんでした」とだけ出す */
+  const WHY = { count_mismatch: '件数か合計が合いませんでした', bad_format: '内容の形が正しくありませんでした', too_large: '費用が多すぎました（5,000行まで）', link_off: 'PRIVATE STUDIO 側で始めていないか、止めています', db_error: 'PRIVATE STUDIO 側の不具合です', error: 'PRIVATE STUDIO 側の不具合です' };
+  const LATE = 2 * DAY; // 毎朝1回読まれるので、2日届かなければ止まっている
+  const late = s => { const from = Math.max(Date.parse(s.receivedAt || '') || 0, s.registeredAt || 0); return !!from && Date.now() - from > LATE; }; // つないだ直後・鍵を入れ替えた直後は待つ
   function receiptText(s) {
     if (!s.read) return 'まだ読まれていません';
-    const r = s.receipt && s.receipt.snapshot_id === s.read.id ? s.receipt : null; if (!r) return '読まれました。取り込みの結果は、まだ届いていません';
-    if (r.status === 'failed') return 'PRIVATE STUDIO で取り込めませんでした' + (s.receivedAt ? '（最後に取り込めたのは ' + when(s.receivedAt) + '）' : '');
+    const r = s.receipt && s.receipt.snapshot_id === s.read.id && s.receipt.at >= s.read.at ? s.receipt : null; if (!r) return '読まれました。取り込みの結果は、まだ届いていません';
+    if (r.status === 'failed') return 'PRIVATE STUDIO で取り込めませんでした' + (Object.hasOwn(WHY, r.error || '') ? '。' + WHY[r.error] : '') + (s.receivedAt ? '。前に取り込んだ費用は、そのまま残っています' : '');
     const n = k => ['events', 'trips', 'costs'].reduce((a, x) => a + ((r[x] || {})[k] || 0), 0);
     if (n('stale') && !n('to_check') && !n('rejected')) return '取り込みました。予備のファイルの方が新しい ' + n('stale') + '件は、そのまま残しています';
     return r.status === 'ok' ? '取り込み済みです（' + when(r.at) + '）' : '取り込みました。PRIVATE STUDIO で確かめることが ' + n('to_check') + '件' + (n('rejected') ? '、取り込めない行が ' + n('rejected') + '件' : '') + 'あります';
@@ -91,8 +95,9 @@ const Links = (() => {
       return [...kids, h('p', { class: 'note', text: PASS }), field('照合用の値（PRIVATE STUDIO の設定画面に出ます）', box, '鍵ではないので、見られても費用は読めません'), h('div', { class: 'btn-row' }, reg('つなぐ'))];
     }
     const left = Math.ceil((s.expiresAt - Date.now()) / DAY);
-    kids.push(h('div', { class: 'tx-list', id: 'lk-read' }, [['最後に読まれた日時', s.read ? when(s.read.at) : 'まだありません'], ['件数', s.read ? countText(s.read.counts) : 'なし'], ['費用の合計', s.read ? yen(s.read.counts.costs_total_yen) : 'なし']].map(([k, v]) => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main', text: k }), h('b', { text: v })))),
+    kids.push(h('div', { class: 'tx-list', id: 'lk-read' }, [['最後に読まれた日時', s.read ? when(s.read.at) : 'まだありません'], ['最後に取り込まれた日時', when(s.receivedAt)], ['件数', s.read ? countText(s.read.counts) : 'なし'], ['費用の合計', s.read ? yen(s.read.counts.costs_total_yen) : 'なし']].map(([k, v]) => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main', text: k }), h('b', { text: v })))),
       h('p', { id: 'lk-receipt', class: 'note' + (s.receipt && s.receipt.status !== 'ok' ? ' warn-note' : ''), text: receiptText(s) }));
+    if (late(s)) kids.push(h('p', { class: 'note warn-note', id: 'lk-late', text: '2日以上、PRIVATE STUDIO に取り込まれていません。PRIVATE STUDIO の画面で理由を確かめてください。急ぐときは、ファイルでも渡せます。' }));
     if (s.copy && s.copy.blocked) kids.push(h('p', { class: 'note warn-note', id: 'lk-blocked', text: '費用が 5,000行を超えたため、渡すのを止めています。古い内容のまま渡すことはしません。' }));
     else kids.push(h('p', { class: 'note', id: 'lk-copy', text: s.copy ? '次に渡す内容: ' + countText(s.copy.counts) + '・合計 ' + yen(s.copy.counts.costs_total_yen) + '（' + when(s.copy.at) + ' に準備）' : '渡す内容は、次の同期で準備します' }));
     if (left <= 30) kids.push(h('p', { class: 'note warn-note', id: 'lk-left', text: '鍵の期限まであと ' + left + '日です。下の「鍵を新しくする」で入れ替えてください。' }));
