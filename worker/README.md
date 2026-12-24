@@ -146,7 +146,7 @@ npx wrangler deploy                                # 公開。https://keihi-ai-p
 > 本人向けの1ステップずつの順番は **docs/AI_SETUP_STEPS.md**（2026-12-17）
 7. 実際の領収書で試す前に、テストしたい枚数・内容を Claude に伝える（外部送信は本人の承認後のみ。精度と実費は設定画面と Console の Usage で確認）
 
-## ほかのアプリとのつながり（K-45、未公開。**本人の承認の後だけ**）
+## ほかのアプリとのつながり（K-47、未公開。**本人の承認の後だけ**）
 `src/link.js`。下の設定が無い間は、受け口もアプリの画面も閉じている。始める前に、iPhone と Mac の同期が動いていることが必要。
 1. PRIVATE STUDIO に費用を読ませる：`wrangler.toml` の `[vars]` に `STUDIO_EXPORT = "on"` → 公開 → アプリの「設定 → ほかのアプリとのつながり」に、PRIVATE STUDIO が表示する照合用の値を貼る
 2. MY FENCING の大会を読む：`FENCING_URL`（大会の一覧の住所、https）を `[vars]` に、`LINK_SECRET`（`openssl rand -base64 48`）を暗号化した変数（Secret）に入れる → 公開 → アプリで「つなぐ準備をする」→ 出た値を MY FENCING の設定に貼る →「つながるか確かめる」

@@ -18,6 +18,6 @@ export function sqliteStorage(file) {
 export function syncNs(env) {
   const objs = new Map(), dbs = new Map();
   const of = name => { if (!objs.has(name)) { const { storage, db } = sqliteStorage(); objs.set(name, new SyncStore({ storage }, env)); dbs.set(name, db); } return objs.get(name); };
-  of('owner');
-  return { db: dbs.get('owner'), dbs, idFromName: n => n, get: name => { const o = of(name); return { fetch: (url, init) => o.fetch(new Request(url, init)) }; } };
+  const owner = of('owner');
+  return { owner, db: dbs.get('owner'), dbs, idFromName: n => n, get: name => { const o = of(name); return { fetch: (url, init) => o.fetch(new Request(url, init)) }; } };
 }

@@ -119,6 +119,21 @@ async function main() {
     await load(file(E2)); assert.strictEqual(await page.getAttribute('.fi-row[data-id=f1]', 'data-status'), 'similar'); await pick('f1', 'link:pf_f1'); await go(); assert.strictEqual((await trips())[0][4], 'f1'); assert.strictEqual((await trips()).length, 2);
   });
 
+  await step('F7. 行ごとの変更日時（updated_at）があるファイルと無いファイルを、どちらの順で読んでも同じ大会として扱い、個人戦と団体戦から遠征を2つ作らない', async () => {
+    const c = (id, title, s, e, place, scope, o) => Object.assign({ id: 'TEST-mf-rt-' + id, kind: 'competition', title: '【架空テスト】' + title, starts_on: s, place, scope, season: '2098-99', updated_at: '2026-12-24T05:36:51.535Z' }, e ? { ends_on: e } : {}, o);
+    const after = [c('01', 'ペンギン杯（個人だけ）', '2098-08-01', '2098-08-02', '架空市A, 架空国', 'international', { entry: 'individual', result: '7位', rank: 7, field_size: 64 }), c('02#team', 'カピバラ団体選手権（団体だけ）', '2098-09-10', '', '架空市B, 架空国', 'domestic', { entry: 'team', result: '3位' }),
+      c('03', 'イルカオープン（個人と団体）', '2098-10-20', '2098-10-22', '架空市C, 架空国', 'international', { entry: 'individual', result: '12位', rank: 12, field_size: 80 }), c('03#team', 'イルカオープン（個人と団体）', '2098-10-20', '2098-10-22', '架空市C, 架空国', 'international', { entry: 'team', result: '5位' }),
+      c('04', 'ラッコグランプリ（予定・結果なし）', '2099-01-15', '2099-01-17', '架空市D, 架空国', 'international', { entry: 'individual' })], before = after.map(({ updated_at: _, ...e }) => e);
+    const mine = () => page.evaluate(() => Store.all('trip').filter(t => /^TEST-/.test(t.fencingId || '')).map(({ created: _, updated: __, _sync: ___, ...t }) => t).sort((a, b) => (a.id < b.id ? -1 : 1))), seen = [];
+    for (const [first, second] of [[before, after], [after, before]]) {
+      await load(file(first)); await go(); const one = await mine(); assert.deepStrictEqual(one.map(t => t.fencingId.slice(-2)), ['01', '02', '03', '04']); assert.ok(!/7位|updated_at|rank/.test(JSON.stringify(one)));
+      await load(file(second)); assert.deepStrictEqual(await page.$$eval('.fi-row[data-id^=TEST-]', l => l.filter(e => e.dataset.status !== 'linked').length), 0, 'もう一方のファイルで、別の大会・変更ありとして出た'); await page.evaluate(() => Sheet.closeAll());
+      assert.deepStrictEqual(await mine(), one); seen.push(one);
+      await page.evaluate(async () => { for (const t of Store.all('trip').filter(t => /^TEST-/.test(t.fencingId || ''))) Store.hardDelete('misc', t.id); await Store.flush(); });
+    }
+    assert.deepStrictEqual(seen[0], seen[1]);
+  });
+
   await step('F6. 暗号化バックアップで結び付きが引き継がれる', async () => {
     const before = await trips(), files = await page.evaluate(async () => {
       const out = [];

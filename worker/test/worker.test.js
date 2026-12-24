@@ -414,7 +414,7 @@ await t('同期: 無料枠を守る1日の回数の上限（超えたら止ま�
   assert.strictEqual((await getj(env2, '/v1/sync/pull?after=0', l.token)).status, 401);
 });
 
-/* ---- ほかのアプリとのつながり（src/link.js、K-45）。データ・鍵はすべて架空 ---- */
+/* ---- ほかのアプリとのつながり（src/link.js、K-47）。データ・鍵はすべて架空 ---- */
 const LSEC = 'link-secret-for-test-0123456789abcdef', FURL = 'https://my-fencing.example/finance-export/v1';
 const linkEnv = over => syncEnv(Object.assign({ STUDIO_EXPORT: 'on', LINK_SECRET: LSEC, FENCING_URL: FURL }, over || {}));
 const studioKey = n => 'studio-test-key-' + String(n).padStart(32, '0');
@@ -497,7 +497,7 @@ await t('つながり: 渡すのは決めた項目だけ。件数・合計・中
   assert.strictEqual((await putCopy(env, token, body)).status, 200);
   const a = (await ext(env, '', { key: studioKey(1) })).j;
   assert.ok(!/架空商店|ひみつ|1234|secret-tx|income/.test(JSON.stringify(a)), JSON.stringify(a));
-  assert.deepStrictEqual(Object.keys(a).sort(), ['costs', 'counts', 'data_as_of', 'events', 'exported_at', 'format', 'not_exported', 'removed', 'snapshot_id', 'source']);
+  assert.deepStrictEqual(Object.keys(a).sort(), ['costs', 'counts', 'data_as_of', 'events', 'exported_at', 'format', 'not_exported', 'on_hold', 'removed', 'snapshot_id', 'source']); assert.deepStrictEqual(a.on_hold, []);
   assert.deepStrictEqual(a.counts, { events: 1, trips: 0, costs: 2, costs_total_yen: 5000, removed: 0 });
   assert.deepStrictEqual(noAt(a.costs[0]), cost('c1', 't1', 5000)); assert.ok([...a.costs, ...a.events].every(x => !isNaN(Date.parse(x.updated_at))), '変更日時の無い行がある'); assert.deepStrictEqual(a.not_exported, { count: 2, reasons: { rate_missing: 2 } });
   await at(3600000, async () => {
@@ -585,6 +585,24 @@ await t('つながり: 受け口の処理は、同期の取引・画像の表に
   core.register(await sha256(studioKey(1))); const hash = await sha256(studioKey(1));
   await core.put({ rev: 0, ver: '1', events: [], costs: [cost('a', 'f1', 1)] }, 0); core.read(hash); core.receipt(hash, { snapshot_id: core.get('copy').snapshot_id, status: 'ok' }); core.studioStatus(); core.off(); core.fencingStatus(true);
   for (const q of log) assert.ok(/\blink_(kv|doc)\b/.test(q) && !/\b(records|blobs|blob_meta|blob_acct|meta)\b/.test(q), q);
+});
+await t('つながり: 選択を待っている費用・遠征は、前に渡した行と日時のまま on_hold に入れる。渡したことのないものは行を出さない。選んだ後は新しい値（K-46）', async () => {
+  const { env, token } = await linked(), get = async () => (await ext(env, '', { key: studioKey(1) })).j, amt = j => Object.fromEntries(j.costs.map(c => [c.id, c.event_id + ':' + c.amount_yen])), w = (kind, id) => ({ kind, id, since: '2026-12-20T00:00:00.000Z' });
+  const old = { updated_at: '2026-12-19T00:00:00.000Z' };
+  await putCopy(env, token, { events: [Object.assign(trip('t1'), old), Object.assign(trip('t2', '前の名前'), old)], costs: [cost('a', 't1', 100, old), cost('b', 't2', 200, old)], live: ['t1', 't2'] }); const j0 = await get(); assert.deepStrictEqual(j0.on_hold, []);
+  // a は金額が食い違い、t2 は名前が食い違い（b も保留）、n は渡したことがない
+  const held = { events: [trip('t1')], live: ['t1', 't2'], hold: [{ id: 'a' }, { id: 'b' }, { id: 'n' }], on_hold: [Object.assign(w('cost', 'a'), { payee: 'ひみつ', amount_yen: 9 }), w('cost', 'b'), w('cost', 'n'), w('event', 't2')] };
+  assert.strictEqual((await putCopy(env, token, held)).status, 200); let j = await get();
+  assert.deepStrictEqual(j.costs, j0.costs); assert.deepStrictEqual(j.events.find(e => e.id === 't2'), j0.events.find(e => e.id === 't2')); assert.deepStrictEqual(j.removed, []);
+  assert.deepStrictEqual(j.on_hold, [w('cost', 'a'), w('cost', 'b'), w('cost', 'n'), w('event', 't2')]); assert.notStrictEqual(j.snapshot_id, j0.snapshot_id); assert.strictEqual(j.not_exported.count, 0);
+  const snap = j.snapshot_id; await putCopy(env, token, held); assert.strictEqual((await get()).snapshot_id, snap);
+  // 保留の間に、費用の前の結び付け先（t1）だけが消えても、行の結び付け先を先に無くさない
+  await putCopy(env, token, { live: [], hold: [{ id: 'a' }], costs: [cost('b', 't2', 0)], on_hold: [w('cost', 'a')] }); j = await get();
+  assert.ok(j.costs.every(c => c.amount_yen === 0 || j.events.some(e => e.id === c.event_id))); assert.deepStrictEqual(j.removed.map(r => r.id), ['t2']);
+  // 選んだ後：選んだ値と、選んだ日時
+  await putCopy(env, token, { events: [trip('t1'), trip('t2', '選んだ名前')], live: ['t1', 't2'], costs: [cost('a', 't1', 150, { updated_at: '2026-12-21T00:00:00.000Z' }), cost('b', 't2', 200), cost('n', 't1', 5)] }); j = await get();
+  assert.deepStrictEqual(amt(j), { a: 't1:150', b: 't2:200', n: 't1:5' }); assert.deepStrictEqual([j.on_hold, j.removed], [[], []]); assert.strictEqual(j.events.find(e => e.id === 't2').title, '選んだ名前'); assert.ok(j.costs[0].updated_at > j0.costs[0].updated_at);
+  for (const x of [{ kind: 'x', id: 'a' }, { kind: 'cost', id: '' }, null]) assert.strictEqual((await putCopy(env, token, { on_hold: [x] })).status, 400);
 });
 await t('つながり: 写しの計算の間に読まれても、読まれた費用を0円にし忘れない', async () => {
   const { storage } = sqliteStorage(), core = new LinkCore(storage.sql), hash = await sha256(studioKey(1));

@@ -131,7 +131,7 @@ async function startWorker(state) {
     await ev(a, () => CloudSync.syncNow()); await idle(a);
     await ev(a, () => CloudSync.syncNow()); await idle(a);
     assert.strictEqual(await ev(a, () => Store.st.tx.get('w-a1').payee), 'Mac で編集（新しい）');
-    const conflicts = await ev(a, () => [...Store.st.misc.values()].filter(m => m._t === 'conflict').length);
+    const conflicts = await ev(a, () => CloudSync.conflicts().length);
     assert.ok(conflicts >= 1, '競合の控えが無い');
   });
 
@@ -161,7 +161,7 @@ async function startWorker(state) {
     assert.ok(s.usage && s.usage.fileBytes > 3 * 1024 * 1024, '使用量: ' + JSON.stringify(s.usage));
   });
 
-  await step('W7. ほかのアプリとのつながり（K-45）：本物の実行環境でも、鍵の合った読み取りだけに費用を渡す。鍵の暗号化も動く', async () => {
+  await step('W7. ほかのアプリとのつながり（K-47）：本物の実行環境でも、鍵の合った読み取りだけに費用を渡す。鍵の暗号化も動く', async () => {
     const base = 'http://127.0.0.1:' + WPORT, key = 'workerd-studio-key-' + '0'.repeat(32), hash = require('crypto').createHash('sha256').update(key).digest('hex');
     const get = k => fetch(base + '/studio-export/v1', { headers: { authorization: 'Bearer ' + k } }).then(async r => ({ status: r.status, j: await r.json() }));
     assert.strictEqual((await get(key)).status, 401);

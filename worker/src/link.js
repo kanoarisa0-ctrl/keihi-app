@@ -1,4 +1,4 @@
-/* link — ほかのアプリとのつながり（2026-12-24、K-45。設定が無い間は、すべて閉じている）
+/* link — ほかのアプリとのつながり（2026-12-24、K-47。設定が無い間は、すべて閉じている）
    1. 渡す側：PRIVATE STUDIO が、本人がアプリで「渡す」と決めた遠征と費用だけを読む（GET /studio-export/v1）
       - 返すのは、アプリが作って置いた「写し」だけ。同期の取引・領収書（records・blobs）は一切読まない。書き込めるのは受け取りの記録だけ
       - 鍵は PRIVATE STUDIO のサーバーが作って持つ。ここには照合用の値（鍵の文字列の SHA-256）だけを、本人確認の直後の本人が登録する
@@ -46,32 +46,40 @@ function cleanCost(c) {
   return Object.assign({ id: c.id, event_id: c.event_id, spent_on: c.spent_on, category: text(c.category, 40) || 'その他', amount_yen: c.amount_yen }, stampOf(c));
 }
 const uniq = (list, f) => { if (!Array.isArray(list)) throw bad('一覧'); const m = new Map(); for (const x of list) { const o = f(x); if (m.has(o.id)) throw bad('ID の重複'); m.set(o.id, o); } return m; };
+/* 両方の端末で違う内容に直され、本人の選択を待っているもの。何が保留中かだけを渡し、名前・金額は入れない。行は前に渡した内容のまま（1件も渡していなければ行は無い） */
+function cleanHold(x, now) {
+  if (!x || !['event', 'cost'].includes(x.kind) || !isId(x.id)) throw bad('保留');
+  const t = Date.parse(x.since); return { kind: x.kind, id: x.id, since: new Date(t <= now + SKEW ? t : now).toISOString() };
+}
 const REASONS = ['rate_missing', 'bad_value', 'trip_no_start'];
 /* アプリが送ってきた内容 a と、最後に読まれた写し base（無ければ null）から、次に渡す内容を作る。
    （行には updated_at＝アプリで最後に保存した日時が付く）
    a: {events, costs, ended: {ID: 対象から外れた日時}, hold: [今は金額を決められない費用 {id, last?}], live: [今ある遠征の ID], merged: [{id, into}＝MY FENCING の大会にまとめた遠征],
-      gone: [ファイルで渡した後に無くなった・まとめた遠征の ID], skipped} */
+      gone: [ファイルで渡した後に無くなった・まとめた遠征の ID], skipped,
+      on_hold: [{kind:'event'|'cost', id, since}＝本人の選択を待っているもの]} */
 export function merge(a, base, prev, nowIso) {
   const now = Date.parse(nowIso), before = k => new Map(((prev || base || {})[k] || []).map(x => [x.id, x])), oldCosts = before('costs'), oldEvents = before('events'), fixed = new Set(), ended = a.ended || {};
   const costs = uniq(a.costs, cleanCost), events = uniq(a.events, cleanEvent), hold = new Map((a.hold || []).map(h => [h && h.id, h])), live = new Set(a.live || []);
+  const waiting = uniq((a.on_hold || []).map(x => Object.assign({}, x)), x => cleanHold(x, now)), waits = (kind, id) => waiting.has(id) && waiting.get(id).kind === kind;
   const merged = new Map((a.merged || []).filter(m => m && isId(m.id) && isId(m.into)).map(m => [m.id, m.into]));
   for (const b of (base && base.costs) || []) if (!costs.has(b.id)) {
     if (hold.has(b.id)) { costs.set(b.id, b); fixed.add(b.id); } else costs.set(b.id, Object.assign(bare(b), { amount_yen: 0 }, stampOf({ updated_at: ended[b.id] })));
   }
   for (const [id, h] of hold) if (!costs.has(id) && h && h.last) costs.set(id, cleanCost(Object.assign({}, h.last, { id })));
+  const refs = new Set([...costs.values()].filter(c => fixed.has(c.id)).map(c => c.event_id)); // 前の内容のまま渡す費用の結び付け先を、先に無くさない
   const at = new Map(((prev && prev.removed) || []).map(r => [r.id, r])), removed = new Map(((base && base.removed) || []).map(r => [r.id, r]));
   const drop = id => {
     const into = merged.get(id), same = r => r && (into ? r.merged_into === into : !merged.has(id)), old = [removed.get(id), at.get(id)].find(same);
     removed.set(id, old || Object.assign({ id, reason: into ? 'merged' : 'deleted' }, into ? { merged_into: into } : {}, { at: nowIso }));
   };
-  for (const b of (base && base.events) || []) if (!events.has(b.id)) { if (live.has(b.id)) { events.set(b.id, b); fixed.add(b.id); } else drop(b.id); }
+  for (const b of (base && base.events) || []) if (!events.has(b.id)) { if (live.has(b.id) || waits('event', b.id) || refs.has(b.id)) { events.set(b.id, b); fixed.add(b.id); } else drop(b.id); }
   for (const id of a.gone || []) if (isId(id) && !events.has(id) && !live.has(id)) drop(id);
   for (const id of [...removed.keys()]) if (merged.has(id)) drop(id); // まとめた先を変えた
-  for (const id of [...removed.keys()]) if (events.has(id) || live.has(id)) removed.delete(id); // ごみ箱から戻した
+  for (const id of [...removed.keys()]) if (events.has(id) || live.has(id) || waits('event', id)) removed.delete(id); // ごみ箱から戻した
   const reasons = {}; let count = 0;
   for (const k of REASONS) { const n = Math.floor(Number(a.skipped && a.skipped[k]) || 0); if (n > 0) { reasons[k] = n; count += n; } }
   const out = (m, old) => [...m.values()].map(x => (fixed.has(x.id) && x.updated_at ? x : dated(x, old.get(x.id), now))).sort(byId);
-  return { events: out(events, oldEvents), costs: out(costs, oldCosts), removed: [...removed.values()].sort(byId), not_exported: { count, reasons } };
+  return { events: out(events, oldEvents), costs: out(costs, oldCosts), removed: [...removed.values()].sort(byId), on_hold: [...waiting.values()].sort(byId), not_exported: { count, reasons } };
 }
 export const countsOf = c => ({ events: c.events.length, trips: 0, costs: c.costs.length, costs_total_yen: c.costs.reduce((s, x) => s + x.amount_yen, 0), removed: c.removed.length });
 
@@ -135,7 +143,7 @@ export class LinkCore {
       const c = merge(a, this.doc('served'), this.doc('copy'), nowIso), counts = countsOf(c);
       const meta = { rev: a.rev, ver: text(a.ver, 20), at: nowIso, counts };
       if (counts.events + counts.costs + counts.removed > MAX_ROWS || enc(JSON.stringify(c)).length > MAX_BYTES - 2000) meta.blocked = 'too_many';
-      meta.snapshot_id = (await sha256(JSON.stringify([c.events.map(bare), c.costs.map(bare), c.removed, c.not_exported]))).slice(0, 32);
+      meta.snapshot_id = (await sha256(JSON.stringify([c.events.map(bare), c.costs.map(bare), c.removed, c.on_hold, c.not_exported]))).slice(0, 32);
       if (gen !== this.gen) continue; // 計算の間に読まれた・別の写しが届いた・つながりが切れた → 新しい状態で作り直す
       // 書き出し日時は「この中身の写しを作った時刻」。読まれた時刻にすると、後で作った予備のファイルより古い内容が新しいと判定されてしまう
       const same = cur && !cur.blocked && cur.snapshot_id === meta.snapshot_id;

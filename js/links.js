@@ -1,4 +1,4 @@
-/* links.js — ほかのアプリとのつながり（2026-12-24、K-45）。サーバー側は worker/src/link.js
+/* links.js — ほかのアプリとのつながり（2026-12-24、K-47）。サーバー側は worker/src/link.js
    - サーバーの受け口が開いていて、本人がこの画面でつないだときだけ動く。それまでは画面にも出さず、何も送らない
    - PRIVATE STUDIO：読まれるのは、大会・遠征と、結び付いた費用の日付・区分・金額だけ。この画面で、最後に読まれた日時・件数・合計を確かめられる
    - MY FENCING：大会の一覧をファイルなしで読む。遠征を作る・直すのは、いままでどおり本人が選んでから（js/fencing.js）
@@ -17,7 +17,7 @@ const Links = (() => {
   const verNum = v => String(v || '').split('.').reduce((a, x) => a * 1000 + (parseInt(x, 10) || 0), 0);
   /* 同じ内容なら送らない。作り方が変わった新しい版だけが、同じ内容でも作り直す（2台の版が違うときに、送り合いにならないように） */
   const copyDue = (hint, rev) => hint.rev !== rev || verNum(APP_VERSION) > verNum(hint.ver);
-  const copy = rev => Object.assign({ rev, ver: APP_VERSION }, StudioCore.copyOf({ txs: [...Store.st.tx.values()], trips: FencingImport.allTrips(), ledger: Store.all('stexp'), now: nowIso() }));
+  const copy = rev => Object.assign({ rev, ver: APP_VERSION }, StudioCore.copyOf(Object.assign({ now: nowIso() }, StudioExport.data())));
 
   /* --- MY FENCING --- */
   const FAIL = {

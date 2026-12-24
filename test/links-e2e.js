@@ -1,8 +1,9 @@
-/* ほかのアプリとのつながり（js/links.js・worker/src/link.js）の E2E（2026-12-24、K-45）。
+/* ほかのアプリとのつながり（js/links.js・worker/src/link.js）の E2E（2026-12-24、K-47）。
    本物の中継サーバーのコードと、実際の画面2つ（iPhone と Mac）を使う。PRIVATE STUDIO と MY FENCING のサーバーは、この中の代役。データと鍵はすべて架空で、外部には接続しない。
    K1. 受け口が閉じている間は、画面に出ず・写しも送らず・大会はいままでどおりファイルから
    K2. 照合用の値を貼ってつなぐと、PRIVATE STUDIO が費用だけを読め、最後に読まれた日時・件数・合計が出る
    K3. iPhone だけで直した内容が、Mac を開かずに届く。古い内容の Mac が写しを戻さない。削除は0円
+   K8. 両方の端末で同じ費用を違う金額に直したら、選ぶまで前の行のまま on_hold（K-46）
    K4. MY FENCING とつなぎ、名前・日付・場所を打たずに遠征を作る。既存の遠征は選んで結び付け、費用は大会へ1回だけ移る
    K5. 2台で同じ大会を取り込んでも1件・競合なし。中止された大会の遠征と費用は残す
    K6. MY FENCING・写しの失敗は、理由を出すだけで、同期とデータに影響しない。ファイルも使える
@@ -53,6 +54,7 @@ async function step(name, f) {
   const PROXY = 'http://localhost:' + proxy.address().port;
   /* PRIVATE STUDIO の代役：読んで、件数と合計を確かめ、受け取りの記録を返す */
   const studio = async (n, o) => {
+    env.SYNC.owner.link.rate.n = 0; // 試験は人より速く読むので、1分あたりの回数だけを戻す
     const h = { authorization: 'Bearer ' + studioKey(n) }, r = await handle(new Request('http://localhost/studio-export/v1', { headers: h }), env), j = await r.json();
     if (r.status !== 200) return { error: j.error };
     assert.strictEqual(j.counts.costs, j.costs.length); assert.strictEqual(j.counts.costs_total_yen, j.costs.reduce((s, c) => s + c.amount_yen, 0)); assert.strictEqual(j.counts.events, j.events.length); assert.strictEqual(j.counts.removed, j.removed.length);
@@ -73,7 +75,7 @@ async function step(name, f) {
   }
   const sync = page => page.evaluate(() => CloudSync.syncNow()), calls = re => S.log.filter(l => re.test(l)).length;
   const settle = async (...ps) => { for (const p of ps) { await sync(p); await p.waitForFunction(() => { const s = CloudSync.status(); return !s.busy && !s.pending; }); } };
-  const put = (page, t) => page.evaluate(t => Store.put('tx', Object.assign({ kind: 'exp', date: '2027-02-03', cur: 'JPY', rate: 1, cat: '交通費', payee: '架空商店', memo: 'ひみつのメモ' }, t)), t);
+  const put = (page, t) => page.evaluate(t => Store.put('tx', Object.assign({ kind: 'exp', date: '2027-02-03', cur: 'JPY', rate: 1, cat: '交通費', payee: '架空商店', memo: 'ひみつのメモ' }, Store.st.tx.get(t.id), t)), t);
   const go = async (page, hash) => { await page.evaluate(() => { Sheet.closeAll(); location.hash = '#home'; }); await page.waitForTimeout(100); await page.evaluate(h => { location.hash = h; }, hash); };
   /* 設定画面のつながりの欄を、いまの状態で開き直す */
   const links = async (page, sel) => { await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])'); await go(page, '#config'); await page.waitForSelector(sel, { timeout: 10000 }); };
@@ -127,6 +129,21 @@ async function step(name, f) {
     await put(b, { id: 'c1', tripId: 't1', amount: 30000, jpy: 30000 }); await settle(b, a);
     // 自動で渡している間は「書き出し後に変わった費用」を出さない
     assert.ok(await a.evaluate(() => Links.studioOn()) && await b.evaluate(() => Links.studioOn()));
+  });
+
+  await step('K8. 両方の端末で同じ費用を違う金額に直したら、本人が選ぶまで前に渡した行のまま on_hold。選ぶと、選んだ金額と日時で届く（K-46）', async () => {
+    await settle(a, b); const before = await studio(1), row = j => j.costs.find(c => c.id === 'c1'); assert.deepStrictEqual(before.on_hold, []);
+    await a.context().setOffline(true); await b.context().setOffline(true);
+    await put(a, { id: 'c1', amount: 31000, jpy: 31000 }); await put(b, { id: 'c1', amount: 32000, jpy: 32000 }); await put(b, { id: 'c2', memo: '別のメモ' }); await put(a, { id: 'c2', cat: '航空券・荷物' });
+    await a.context().setOffline(false); await b.context().setOffline(false);
+    await settle(a, b, a); let j = await studio(1);
+    assert.deepStrictEqual(j.on_hold.map(x => [x.kind, x.id]), [['cost', 'c1']], '渡さない項目・別々の項目の直しで止めた'); assert.strictEqual(j.amt.c2, before.amt.c2); assert.strictEqual(j.costs.find(c => c.id === 'c2').category, '航空券・荷物');
+    // 食い違いが分かる前に読まれた 30,000円の行のまま動かない
+    const kept = row(j); assert.strictEqual(kept.amount_yen, 30000); await settle(b, a); assert.deepStrictEqual(row(await studio(1)), kept);
+    const id = await b.evaluate(() => CloudSync.conflicts()[0].id); await b.evaluate(id => CloudSync.resolveConflict(id, { money: 0 }), id); await settle(b, a); j = await studio(1);
+    const want = await a.evaluate(() => [Store.st.tx.get('c1').jpy, new Date(Store.st.tx.get('c1').updated).toISOString(), CloudSync.conflicts().length]);
+    assert.deepStrictEqual(j.on_hold, []); assert.deepStrictEqual([row(j).amount_yen, row(j).updated_at, 0], want); assert.ok(row(j).updated_at > kept.updated_at && [31000, 32000].includes(want[0]));
+    await put(b, { id: 'c1', amount: 30000, jpy: 30000 }); await put(b, { id: 'c2', cat: '航空券' }); await settle(b, a);
   });
 
   await step('K4. MY FENCING とつなぎ、打たずに遠征を作る。既存の遠征に結び付けると、費用が大会へ1回だけ移る', async () => {
