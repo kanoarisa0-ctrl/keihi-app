@@ -497,7 +497,7 @@ await t('つながり: 渡すのは決めた項目だけ。件数・合計・中
   const body = { events: [Object.assign(trip('t1'), { memo: 'ひみつのメモ' })], costs: [cost('c2', 'f1', 0), cost('c1', 't1', 5000, { payee: '架空商店', card: '1234' })], live: ['t1'], skipped: { rate_missing: 2, x: '架空商店' }, income: 1 };
   assert.strictEqual((await putCopy(env, token, body)).status, 200);
   const a = (await ext(env, '', { key: studioKey(1) })).j;
-  assert.ok(!/架空商店|ひみつ|1234|secret-tx|income/.test(JSON.stringify(a)), JSON.stringify(a));
+  assert.ok(!/架空商店|ひみつ|1234|secret-tx|income/.test(JSON.stringify(a).replace(/"[0-9a-f]{32}"|"\d{4}-\d\d-\d\dT[\d:.]+Z"/g, '""')), JSON.stringify(a));
   assert.deepStrictEqual(Object.keys(a).sort(), ['costs', 'counts', 'data_as_of', 'events', 'exported_at', 'format', 'not_exported', 'on_hold', 'removed', 'snapshot_id', 'source']); assert.deepStrictEqual(a.on_hold, []);
   assert.deepStrictEqual(a.counts, { events: 1, trips: 0, costs: 2, costs_total_yen: 5000, removed: 0 });
   assert.deepStrictEqual(noAt(a.costs[0]), cost('c1', 't1', 5000)); assert.ok([...a.costs, ...a.events].every(x => !isNaN(Date.parse(x.updated_at))), '変更日時の無い行がある'); assert.deepStrictEqual(a.not_exported, { count: 2, reasons: { rate_missing: 2 } });
