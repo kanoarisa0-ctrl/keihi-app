@@ -3,7 +3,7 @@
 'use strict';
 
 /* ================= カード請求額 ================= */
-const CardUI = { draft: new Map(), imp: null, tab: null, tray: [] };
+const CardUI = { draft: new Map(), newCard: {}, imp: null, tab: null, tray: [] };
 const cardMethods = () => { const names = new Set(Fin.cards(Store.st.settings).map(c => c.name)); const m = (Store.st.settings.methods || []).filter(x => /カード|クレジット/i.test(x) || names.has(x)); return m.length ? m : ['クレジットカード']; };
 /* 取り込み途中の明細（行・選択）を端末に保存し、ChatGPT から戻ったときや再起動後も続きから照合できるようにする */
 const CARD_SESSION_KEY = 'kh_card_session', CARD_AI_KEY = 'kh_card_ai_req';
@@ -59,8 +59,10 @@ App.views.card = root => {
   function drawCards() {
     clear(cardsBox);
     const list = Fin.cards(Store.st.settings);
-    const name = inp('cc-name', 'text', '', { placeholder: '例: 楽天カード（遠征用）', maxlength: 30 });
-    const l4 = inp('cc-last4', 'text', '', { inputmode: 'numeric', placeholder: '例: 1234', maxlength: 4, autocomplete: 'off' });
+    const nc = CardUI.newCard, keep = (el, k) => { const f = () => { nc[k] = el.value; el.toggleAttribute('data-dirty', !!el.value); }; el.addEventListener('input', f); f(); }; // 保存前の入力は、描き直しても残す
+    const name = inp('cc-name', 'text', nc.name || '', { placeholder: '例: 楽天カード（遠征用）', maxlength: 30 });
+    const l4 = inp('cc-last4', 'text', nc.last4 || '', { inputmode: 'numeric', placeholder: '例: 1234', maxlength: 4, autocomplete: 'off' });
+    keep(name, 'name'); keep(l4, 'last4');
     const add = () => {
       const n = name.value.trim(), d = l4.value.trim();
       if (!n) { toast('カードの名前を入力してください', 'err'); return; }
@@ -68,6 +70,7 @@ App.views.card = root => {
       const cards = (Store.st.settings.cards || []).concat([{ id: uid('cd'), name: n, last4: d || '', at: nowIso() }]);
       const methods = Store.st.settings.methods || [];
       Store.saveSettings(Object.assign({ cards }, methods.includes(n) ? {} : { methods: methods.concat([n]) })); // 支払い方法の選択肢にも加える
+      CardUI.newCard = {};
       toast('カードを登録しました', 'ok'); drawCards(); drawImport();
     };
     cardsBox.append(section('カード（' + list.length + '枚）', null,
@@ -513,7 +516,8 @@ App.views.card = root => {
         const input = inp('cb-' + t.id, 'text', CardUI.draft.get(t.id) || '', { inputmode: 'numeric', enterkeyhint: 'next', class: 'inp card-in', placeholder: '確定額（円）', 'aria-label': (t.payee || '支払先未入力') + ' の確定請求額（円）' });
         const rateEl = h('span', { class: 'card-rate' });
         const showRate = () => { const b = num(input.value); rateEl.textContent = b > 0 && t.amount > 0 ? '1 ' + t.cur + ' = ' + (Math.round(b / t.amount * 10000) / 10000) + '円' : ''; };
-        input.addEventListener('input', () => { CardUI.draft.set(t.id, input.value); showRate(); updCount(); });
+        const mark = () => input.toggleAttribute('data-dirty', !!input.value); mark();
+        input.addEventListener('input', () => { CardUI.draft.set(t.id, input.value); mark(); showRate(); updCount(); });
         input.addEventListener('keydown', e => {
           if (e.key !== 'Enter' || e.isComposing) return;
           e.preventDefault();
@@ -1005,7 +1009,10 @@ const TplUI = { open: false, accOpen: false, cur: 0 };
 function settleTplSection() {
   let list = Fin.templates(Store.st.settings).map(t => JSON.parse(JSON.stringify(t))), cur = Math.min(TplUI.cur, Fin.templates(Store.st.settings).length - 1);
   const box = h('div', { class: 'stack tpl-ed', id: 'tpl-ed' });
-  const persist = msg => { Store.saveSettings({ settleTemplates: list }); toast(msg || 'テンプレートを保存しました', 'ok'); };
+  const copy = l => JSON.parse(JSON.stringify(l));
+  let orig = copy(list);
+  // 開いた後にもう一方の端末から届いたテンプレートの変更と合わせてから保存する
+  const persist = msg => { const id = list[cur] && list[cur].id; list = Drafts.mergeList(orig, list, Fin.templates(Store.st.settings), t => t.id); if (!list.length) list = copy(orig); cur = TplUI.cur = Math.max(0, list.findIndex(t => t.id === id)); orig = copy(list); Drafts.saved(box); Store.saveSettings({ settleTemplates: copy(list) }); toast(msg || 'テンプレートを保存しました', 'ok'); };
   const draw = () => {
     clear(box);
     const t = list[cur];
@@ -1016,25 +1023,25 @@ function settleTplSection() {
     const gb = sel('tpl-group', Fin.GROUP_BY, t.groupBy || 'none'); gb.addEventListener('change', () => { t.groupBy = gb.value; });
     const notes = h('textarea', { id: 'tpl-notes', class: 'inp', rows: 2 }); notes.value = t.notes || ''; notes.addEventListener('input', () => { t.notes = notes.value; });
     box.append(h('div', { class: 'grid2' }, field('名称', name), field('提出先', rec)), h('div', { class: 'grid2' }, field('明細のシート名', sheet), field('日付の書式', df)), field('並べ方・小計', gb),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'tpl-fx', checked: t.includeForeign !== false, onchange: e => { t.includeForeign = e.target.checked; } }), h('span', { text: '外貨の列（通貨・外貨金額・レート・カード請求額）を含める' })),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'tpl-fx', checked: t.includeForeign !== false, onchange: e => { t.includeForeign = e.target.checked; Drafts.touch(box); } }), h('span', { text: '外貨の列（通貨・外貨金額・レート・カード請求額）を含める' })),
       field('備考（サマリーに記載）', notes));
     const cols = h('div', { class: 'list-ed', id: 'tpl-cols' });
     t.columns.forEach((c, i) => {
       const lab = h('input', { class: 'inp', type: 'text', value: c.label || Fin.FIELD_LABEL[c.key], 'aria-label': '列名', oninput: e => { c.label = e.target.value; } });
-      const mv = d => { const j = i + d; if (j < 0 || j >= t.columns.length) return; [t.columns[i], t.columns[j]] = [t.columns[j], t.columns[i]]; draw(); };
+      const mv = d => { const j = i + d; if (j < 0 || j >= t.columns.length) return; [t.columns[i], t.columns[j]] = [t.columns[j], t.columns[i]]; draw(); Drafts.touch(box); };
       cols.append(h('div', { class: 'list-ed-row', 'data-key': c.key }, h('small', { class: 'muted tpl-key', text: Fin.FIELD_LABEL[c.key] }), lab,
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': '上へ', disabled: i === 0, onclick: () => mv(-1) }, icon('inc', 18)),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': '下へ', disabled: i === t.columns.length - 1, onclick: () => mv(1) }, icon('exp', 18)),
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': '列を削除', onclick: () => { t.columns.splice(i, 1); draw(); } }, icon('x', 18))));
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': '列を削除', onclick: () => { t.columns.splice(i, 1); draw(); Drafts.touch(box); } }, icon('x', 18))));
     });
     const rest = Fin.FIELDS.filter(f => !t.columns.some(c => c.key === f[0]));
     const addSel = sel('tpl-add-col', rest.length ? rest.map(f => [f[0], f[1]]) : [['', '（追加できる列はありません）']], rest.length ? rest[0][0] : '');
     box.append(h('div', { class: 'field' }, h('span', { class: 'field-label', text: '列（上から順に出力）' }), cols,
-      h('div', { class: 'btn-row' }, addSel, btn('列を追加', { cls: 'sm', icon: 'plus', id: 'tpl-add-col-btn', disabled: !rest.length, onclick: () => { if (!addSel.value) return; t.columns.push({ key: addSel.value, label: Fin.FIELD_LABEL[addSel.value] }); draw(); } }))));
+      h('div', { class: 'btn-row' }, addSel, btn('列を追加', { cls: 'sm', icon: 'plus', id: 'tpl-add-col-btn', disabled: !rest.length, onclick: () => { if (!addSel.value) return; t.columns.push({ key: addSel.value, label: Fin.FIELD_LABEL[addSel.value] }); draw(); Drafts.touch(box); } }))));
     box.append(h('div', { class: 'btn-row' },
       btn('保存', { cls: 'sm primary', id: 'tpl-save', onclick: () => { if (!t.name.trim()) { toast('名称を入力してください', 'err'); return; } if (!t.columns.length) { toast('列を1つ以上選んでください', 'err'); return; } persist(); draw(); } }),
       btn('複製', { cls: 'sm', id: 'tpl-dup', onclick: () => { const c = JSON.parse(JSON.stringify(t)); c.id = uid('tpl'); c.name = t.name + ' のコピー'; list.push(c); cur = TplUI.cur = list.length - 1; persist('複製しました'); draw(); } }),
-      btn('新規', { cls: 'sm', icon: 'plus', id: 'tpl-new', onclick: () => { const c = JSON.parse(JSON.stringify(Fin.BUILTIN_TEMPLATES[0])); c.id = uid('tpl'); c.name = '新しいテンプレート'; list.push(c); cur = TplUI.cur = list.length - 1; draw(); } }),
+      btn('新規', { cls: 'sm', icon: 'plus', id: 'tpl-new', onclick: () => { const c = JSON.parse(JSON.stringify(Fin.BUILTIN_TEMPLATES[0])); c.id = uid('tpl'); c.name = '新しいテンプレート'; list.push(c); cur = TplUI.cur = list.length - 1; draw(); Drafts.touch(box); } }),
       btn('削除', { cls: 'sm danger-text', id: 'tpl-del', disabled: list.length < 2, onclick: async () => { if (list.length < 2) return; if (!(await confirmDlg('テンプレート「' + t.name + '」を削除しますか？', { ok: '削除', danger: true }))) return; list.splice(cur, 1); cur = TplUI.cur = 0; persist('削除しました'); draw(); } })));
   };
   draw();
@@ -1044,20 +1051,25 @@ function settleTplSection() {
 
 /* ================= 設定: 勘定科目（会計ソフト向け仕訳CSV） ================= */
 function accountMapSection() {
-  const S = Store.st.settings, acc = Fin.accounts(S), saved = S.accountMap || {};
+  const S = Store.st.settings, acc = Fin.accounts(S);
   const expIn = S.expCats.map(c => [c.name, inp('', 'text', acc.exp[c.name] || '', { placeholder: acc.expDefault, 'aria-label': c.name + ' の勘定科目', class: 'inp acc-in', 'data-cat': c.name })]);
   const incIn = S.incCats.filter(c => c.cls !== 'salary').map(c => [c.name, inp('', 'text', acc.inc[c.name] || '', { placeholder: acc.incDefault, 'aria-label': c.name + ' の勘定科目', class: 'inp acc-in', 'data-cat': c.name })]);
   const one = (id, v, ph) => inp(id, 'text', v, { placeholder: ph });
   const expCredit = one('acc-exp-credit', acc.expCredit, '事業主借'), incDebit = one('acc-inc-debit', acc.incDebit, '事業主貸'), taxClass = one('acc-tax', acc.taxClass, '（空欄）');
+  const from = new Map([...expIn.map(x => x[1]), ...incIn.map(x => x[1]), expCredit, incDebit, taxClass].map(i => [i, i.value]));
   const row = ([n, i]) => h('div', { class: 'list-ed-row' }, h('span', { class: 'acc-name', text: n }), i);
   return h('details', { class: 'more', id: 'acc-section', open: TplUI.accOpen, ontoggle: e => { TplUI.accOpen = e.target.open; } }, h('summary', { text: '勘定科目の対応（会計ソフト向けの仕訳CSV）' }),
     h('p', { class: 'note', text: '確定申告画面の「仕訳CSV」で使う勘定科目です。初期値は一般的な例で、税務上の扱いをアプリが判断するものではありません。最終判断はご本人・税理士が行ってください。' }),
     h('div', { class: 'list-ed' }, h('b', { text: '支出カテゴリー → 借方の勘定科目' }), expIn.map(row), h('b', { text: '収入カテゴリー → 貸方の勘定科目' }), incIn.map(row)),
     h('div', { class: 'grid2' }, field('支出の貸方（支払元）', expCredit), field('収入の借方（入金先）', incDebit)), field('税区分（全行に出力・任意）', taxClass),
     btn('勘定科目を保存', { cls: 'sm primary', id: 'acc-save', onclick: () => {
-      const exp = Object.assign({}, saved.exp || {}), inc = Object.assign({}, saved.inc || {});
-      expIn.forEach(([n, i]) => { exp[n] = i.value.trim(); }); incIn.forEach(([n, i]) => { inc[n] = i.value.trim(); });
-      Store.saveSettings({ accountMap: Object.assign({}, saved, { exp, inc, expCredit: expCredit.value.trim(), incDebit: incDebit.value.trim(), taxClass: taxClass.value.trim() }) });
+      const now = Store.st.settings.accountMap || {}, exp = Object.assign({}, now.exp || {}), inc = Object.assign({}, now.inc || {}), top = {};
+      // 直した欄は画面の値、直していない欄は今の保存内容（もう一方の端末の変更を含む）を使う
+      const put = (o, k, i) => { if (i.value !== from.get(i) || o[k] === undefined) o[k] = i.value.trim(); from.set(i, i.value); };
+      expIn.forEach(([n, i]) => put(exp, n, i)); incIn.forEach(([n, i]) => put(inc, n, i));
+      ['expCredit', 'incDebit', 'taxClass'].forEach(k => { if (now[k] !== undefined) top[k] = now[k]; });
+      put(top, 'expCredit', expCredit); put(top, 'incDebit', incDebit); put(top, 'taxClass', taxClass);
+      Drafts.saved(taxClass); Store.saveSettings({ accountMap: Object.assign({}, now, { exp, inc }, top) });
       toast('勘定科目を保存しました', 'ok');
     } }));
 }

@@ -319,6 +319,42 @@ function stat(label, value, opts) {
     h('span', { class: 'stat-l', text: label }), h('span', { class: 'stat-v' + (opts.tone ? ' ' + opts.tone : '') + (/\d/.test(String(value)) ? '' : ' txt'), text: value }),
     opts.sub ? h('span', { class: 'stat-s', text: opts.sub }) : null);
 }
+/* 保存前の入力がある部分（設定の各欄）は、同期の受信などによる描き直しで作り直さず、画面にある要素をそのまま使う（K-48）。
+   入力すると data-dirty が付き、保存したら Drafts.saved で外す。data-dirty がある間は、新しい版への自動切り替えも待つ（updater.js） */
+const Drafts = {
+  touch: el => el.dispatchEvent(new CustomEvent('draft-edit', { bubbles: true })),
+  saved: el => el.dispatchEvent(new CustomEvent('draft-saved', { bubbles: true })),
+  parts() {
+    const kept = new Map();
+    return (key, make) => {
+      const old = kept.get(key);
+      if (old && old.hasAttribute('data-dirty')) return old;
+      const el = make(), edit = () => el.setAttribute('data-dirty', '1');
+      // チェックボックスは押した時点で保存される欄が多いので数えない（保存ボタンが要る欄は touch を呼ぶ）
+      el.addEventListener('input', e => { if (!/^(checkbox|radio)$/.test(e.target.type || '')) edit(); });
+      el.addEventListener('draft-edit', edit);
+      el.addEventListener('draft-saved', () => el.removeAttribute('data-dirty'));
+      kept.set(key, el);
+      return el;
+    };
+  },
+  /* 開いている間にもう一方の端末の変更が届いた一覧を、古い内容で上書きしないための合わせ方。
+     orig: 開いたときの内容 / mine: 画面で直した内容 / cur: 今の保存内容。mine の項目の key は開いたときの名前（無ければ新しい項目） */
+  mergeList(orig, mine, cur, keyOf, fields) {
+    const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b), byKey = l => new Map(l.map(x => [keyOf(x), x]));
+    const O = byKey(orig), C = byKey(cur), used = new Set(), out = [];
+    for (const m of mine) {
+      const k = keyOf(m), o = O.get(k), c = C.get(k);
+      const fs = fields || [...new Set([...Object.keys(m), ...Object.keys(c || {})])];
+      if (o && !c && fs.every(f => eq(m[f], o[f]))) continue; // もう一方の端末で消された項目（ここでは直していない）
+      const r = Object.assign({}, m);
+      if (o && c) for (const f of fs) if (eq(m[f], o[f])) { if (c[f] === undefined) delete r[f]; else r[f] = c[f]; }
+      used.add(k); out.push(r);
+    }
+    for (const c of cur) if (!O.has(keyOf(c)) && !used.has(keyOf(c))) out.push(Object.assign({}, c)); // もう一方の端末で足された項目
+    return out;
+  },
+};
 function section(title, right, ...kids) {
   return h('section', { class: 'sec' }, h('div', { class: 'sec-head' }, h('h2', { text: title }), right || null), ...kids);
 }
