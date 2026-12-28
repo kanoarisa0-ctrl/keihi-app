@@ -110,8 +110,8 @@ async function step(name, f) {
     await a.waitForSelector('#lk-copy:has-text("大会・遠征 2件・費用 2件・合計 ¥212,000")', { timeout: 10000 }); assert.match(await a.textContent('#lk-receipt'), /まだ読まれていません/);
     const j = await studio(1, null); assert.deepStrictEqual(j.amt, { c1: 't1:32000', c2: 't2:180000' }); assert.ok(!/架空商店|ひみつ|c3|999/.test(JSON.stringify(j)), JSON.stringify(j));
     await links(a, '#lk-read'); assert.match(await a.textContent('#lk-receipt'), /結果は、まだ届いていません/);
-    await studio(1); await links(a, '#lk-read');
-    const t = await a.textContent('#lk-read'); assert.match(t, /大会・遠征 2件・費用 2件/); assert.match(t, /¥212,000/); assert.match(t, new RegExp(String(new Date().getHours()).padStart(2, '0') + ':')); assert.match(await a.textContent('#lk-receipt'), /取り込み済み/);
+    const from = Date.now(); await studio(1); const upto = Date.now(); await links(a, '#lk-read');
+    const t = await a.textContent('#lk-read'); assert.match(t, /大会・遠征 2件・費用 2件/); assert.match(t, /¥212,000/); assert.ok((await a.evaluate(ts => ts.map(x => csTime(new Date(x).toISOString())), [from, upto])).some(x => t.includes('最後に読まれた日時' + x)), t); // 読んだ時刻と比べる（確かめる間に時や分が変わってもよい） assert.match(await a.textContent('#lk-receipt'), /取り込み済み/);
     assert.ok(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '横にはみ出した');
     await a.locator('#lk-root').screenshot({ path: path.join(OUT, 'links-studio' + (WEBKIT ? '-webkit' : '') + '.png') });
     // 取り込めなかったとき：理由を日本語で出す。知らない理由は「取り込めませんでした」だけ。返事が無いまま2日たったら、日時とともに知らせる
