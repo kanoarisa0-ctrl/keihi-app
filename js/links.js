@@ -86,7 +86,7 @@ const Links = (() => {
       if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('照合用の値は、0〜9 と a〜f の64文字です。PRIVATE STUDIO の画面からもう一度コピーしてください');
       if (!(await confirmDlg('PRIVATE STUDIO が費用を読めるようにしますか？', { detail: PASS + 'いつでも切れます。', ok: 'つなぐ' }))) return;
       await owner(() => AI.call('/v1/link/studio/register', { hash }), 'PRIVATE STUDIO とつなぐために、もう一度本人確認をしてください。');
-      setStudio(true); const r = await CloudSync.syncNow(); toast(r.lastErrorCode ? 'つなぎました。同期が終わると、読めるようになります' : 'つなぎました', 'ok');
+      box.value = ''; Drafts.saved(root); setStudio(true); const r = await CloudSync.syncNow(); toast(r.lastErrorCode ? 'つなぎました。同期が終わると、読めるようになります' : 'つなぎました', 'ok');
     }, refresh) });
     const kids = [h('h3', { class: 'sub', text: 'PRIVATE STUDIO' })], expired = !s.on && s.expiresAt && s.expiresAt <= Date.now();
     if (!CloudSync.status().signedIn) return [...kids, h('p', { class: 'note', id: 'lk-needsync', text: '先に「iPhone と Mac の同期」を始めると、つなげるようになります。' })];
@@ -135,8 +135,11 @@ const Links = (() => {
       let s; try { s = await AI.call('/v1/link/status'); } catch (e) { return; }
       if (!s.studio && !s.fencing) return;
       if (s.studio) setStudio(s.studio.on); if (s.fencing) keep(s.fencing);
-      clear(root); root.hidden = false;
+      const old = root.querySelector('#lk-hash'), typed = old ? old.value : ''; // 読み直しの間に入れた値を消さない
+      clear(root); root.hidden = false; Drafts.saved(root);
       root.append(section('ほかのアプリとのつながり', null, s.studio ? h('div', { class: 'stack', id: 'lk-studio' }, studioCard(s.studio, draw)) : null, s.fencing ? h('div', { class: 'stack', id: 'lk-fencing' }, fencingCard(s.fencing, draw)) : null));
+      const box = root.querySelector('#lk-hash'), more = root.querySelector('#lk-renew');
+      if (typed && box) { box.value = typed; Drafts.touch(root); if (more) more.open = true; }
     };
     draw();
     return root;

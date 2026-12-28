@@ -25,6 +25,7 @@ const Updater = (() => {
     if ((typeof Sheet !== 'undefined' && Sheet.stack.length) || document.querySelector('#sheets > *')) return 'sheet';
     const a = document.activeElement;
     if (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) return 'input';
+    if (document.querySelector('#view [data-dirty]')) return 'draft'; // 保存前の入力がある
     try { if (typeof CloudSync !== 'undefined' && CloudSync.status().busy) return 'sync'; } catch (e) { /* 判定できなければ待たない */ }
     if (!ignoreRecent && document.visibilityState === 'visible' && Date.now() - lastInput < cfg.idleMs) return 'recent';
     return null;

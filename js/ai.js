@@ -1503,11 +1503,11 @@ const AI = (() => {
             h('span', { text: 'オンライン時は撮影後すぐに読み取る（オフライン時の分は、通信回復後に確認してからまとめて読み取ります）' })),
           h('p', { class: 'note', id: 'ai-login-state', text: '本人確認: ' + loginState }),
           h('div', { class: 'btn-row' },
-            btn('保存', { cls: 'sm primary', id: 'ai-save', onclick: () => { setCfg({ proxyUrl: url.value.trim() }); toast('保存しました', 'ok'); draw(); } }),
-            btn(loggedIn(c) ? '本人確認をやり直す' : '本人確認（ログイン）', { cls: 'sm', id: 'ai-login', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openLogin()) draw(); } }),
-            btn('この端末を登録（初回）', { cls: 'sm', id: 'ai-device-register', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openRegister()) draw(); } }),
+            btn('保存', { cls: 'sm primary', id: 'ai-save', onclick: () => { setCfg({ proxyUrl: url.value.trim() }); Drafts.saved(url); toast('保存しました', 'ok'); draw(); } }),
+            btn(loggedIn(c) ? '本人確認をやり直す' : '本人確認（ログイン）', { cls: 'sm', id: 'ai-login', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); Drafts.saved(url); if (await openLogin()) draw(); } }),
+            btn('この端末を登録（初回）', { cls: 'sm', id: 'ai-device-register', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); Drafts.saved(url); if (await openRegister()) draw(); } }),
             btn('接続・利用額を確認', { cls: 'sm', id: 'ai-test', onclick: async () => {
-              setCfg({ proxyUrl: url.value.trim() });
+              setCfg({ proxyUrl: url.value.trim() }); Drafts.saved(url);
               stEl.textContent = '確認中…';
               try {
                 const j = await status(); setCfg({ lastModel: j.model });

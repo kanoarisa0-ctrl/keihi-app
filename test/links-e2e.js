@@ -99,6 +99,11 @@ async function step(name, f) {
     env.STUDIO_EXPORT = 'on';
     await links(a, '#lk-studio'); assert.strictEqual(await a.locator('#lk-fencing').count(), 0); await settle(a); assert.strictEqual(calls(/link\/studio\/copy/), 0, 'つなぐ前に写しを送った');
     await a.fill('#lk-hash', 'まちがい'); await a.click('#lk-reg'); await a.waitForSelector('.toast:has-text("64文字")'); assert.strictEqual(await a.locator('.dlg').count(), 0);
+    // 断られた後の状態の読み直しが遅れて届いても、その間に入れ直した値は消えない（GitHub で起きた失敗の再現、2026-12-28）
+    // 通信の横取りは WebKit では Service Worker を通る分に効かないので、画面の中で遅らせる
+    await a.waitForTimeout(500); await a.evaluate(() => { const call = AI.call; window.__slow = 0; window.__call = call; AI.call = async (p, ...x) => { if (p !== '/v1/link/status') return call(p, ...x); await new Promise(f => setTimeout(f, 1500)); const r = await call(p, ...x); setTimeout(() => { window.__slow++; }, 50); return r; }; });
+    await a.fill('#lk-hash', 'まちがい'); await a.click('#lk-reg'); await a.fill('#lk-hash', 'いれなおし'); assert.strictEqual(await a.evaluate(() => window.__slow), 0);
+    await a.waitForFunction(() => window.__slow === 1, null, { timeout: 8000 }); assert.strictEqual(await a.inputValue('#lk-hash'), 'いれなおし'); await a.evaluate(() => { AI.call = window.__call; });
     await a.fill('#lk-hash', sha(studioKey(1)).toUpperCase()); await a.click('#lk-reg'); await a.waitForSelector('.dlg'); assert.match(await a.textContent('.dlg'), /読まれないもの：支払先、メモ、カード、領収書、収入、残高/); await a.click('#dlg-ok');
     await a.waitForSelector('#lk-copy:has-text("大会・遠征 2件・費用 2件・合計 ¥212,000")', { timeout: 10000 }); assert.match(await a.textContent('#lk-receipt'), /まだ読まれていません/);
     const j = await studio(1, null); assert.deepStrictEqual(j.amt, { c1: 't1:32000', c2: 't2:180000' }); assert.ok(!/架空商店|ひみつ|c3|999/.test(JSON.stringify(j)), JSON.stringify(j));
