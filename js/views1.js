@@ -32,6 +32,7 @@ function txRow(t, opts) {
   const isExp = t.kind === 'exp', trip = misc(t.tripId), proj = misc(t.projId);
   const sub = [t.cat || '未分類', isExp && t.burden !== 'self' ? BURDEN_LABEL[t.burden] : '', trip ? trip.name : '', proj ? proj.name : ''].filter(Boolean).join(' · ');
   const pills = [];
+  if (t.conf && Merge.open('tx', t).length) pills.push(pill('要確認：両方の端末で直した内容', 'warn'));
   if (isExp && Calc.isAdv(t)) { const s = (t.settle && t.settle.status) || 'unfiled'; pills.push(pill(SETTLE_LABEL[s], s === 'settled' ? 'ok' : 'warn')); }
   if (!isExp && t.incType === 'inkind') pills.push(pill('現物'));
   if (!isExp && t.payStatus !== 'paid' && t.incType !== 'inkind') pills.push(pill('未入金', 'warn'));

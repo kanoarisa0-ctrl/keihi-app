@@ -400,14 +400,6 @@ function renameCats(kind, rows) {
   for (const r of rows) if (r._old && r._old !== r.name) for (const t of Store.txs()) if (t.kind === kind && t.cat === r._old) Store.put('tx', Object.assign({}, t, { cat: r.name }));
 }
 /* iPhone と Mac の同期（js/cloud.js）の設定・状態 */
-const CS_KIND = { tx: '取引', rc: '領収書', misc: 'データ' };
-function csDesc(kind, d) {
-  if (!d) return '';
-  if (kind === 'tx') return [fmtDate(d.date), d.payee || '', d.jpy != null ? (d.kind && Calc.isMissing(d) ? '円換算未確定' : yen(d.jpy)) : (d.amount != null ? d.amount + ' ' + (d.cur || '') : '')].filter(Boolean).join(' ') + (d.del ? '（削除済み）' : '');
-  if (kind === 'rc') return (d.name || '領収書') + (d.del ? '（削除済み）' : '');
-  if (d.id === 'settings') return '設定';
-  return ({ trip: '遠征', proj: 'プロジェクト', sup: '支援者', use: 'チケット利用', batch: '精算申請', imp: '取り込み', stexp: 'PRIVATE STUDIO 書き出しの控え' }[d._t] || 'データ') + ' ' + (d.name || d.title || d.memo || '') + (d.del ? '（削除済み）' : '');
-}
 const csTime = iso => { if (!iso) return 'まだありません'; const d = new Date(iso); return fmtDate(localDate(iso)) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 function cloudSyncSection(refresh) {
   const title = 'iPhone と Mac の同期';
@@ -482,19 +474,13 @@ function cloudSyncSection(refresh) {
   kids.push(h('div', { class: 'btn-row' }, now, out));
   const cfl = CloudSync.conflicts();
   if (cfl.length) {
-    kids.push(h('p', { class: 'note', text: '同じデータが両方の端末で変更されていました。新しい方を残しています。もう一方の内容を使う場合は「このバージョンを採用」、不要なら「破棄」を押してください。' }));
-    kids.push(h('div', { class: 'tx-list', id: 'cs-conflicts' }, cfl.map(c => {
-      const other = c.kept === 'local' ? c.remote : c.local, kept = Store.st[c.kind].get(c.rid);
-      const adopt = btn('このバージョンを採用', { cls: 'sm', id: 'cs-adopt-' + c.id });
-      adopt.onclick = run(adopt, async () => { CloudSync.adoptConflict(c.id); toast('採用しました', 'ok'); });
-      const drop = btn('破棄', { cls: 'sm danger-text', id: 'cs-drop-' + c.id });
-      drop.onclick = run(drop, async () => { CloudSync.discardConflict(c.id); toast('破棄しました'); });
-      return h('div', { class: 'tx-row static cs-conflict' }, h('span', { class: 'tx-main' },
-        h('span', { class: 'tx-payee', text: (CS_KIND[c.kind] || 'データ') + '：' + csDesc(c.kind, other) }),
-        h('span', { class: 'tx-sub', text: (c.kept === 'local' ? '別の端末の版' : 'この端末の版') + '（' + csTime(c.at) + ' に検出）／現在：' + csDesc(c.kind, kept) })),
-        h('span', { class: 'row-acts' }, adopt, drop));
-    })));
+    kids.push(h('p', { class: 'note', text: '同じ項目が両方の端末で違う内容に直されていました。いまは新しい方を仮に使っています。「違いを見て選ぶ」で、項目ごとに使う方を選んでください。' }));
+    kids.push(h('div', { class: 'tx-list', id: 'cs-conflicts' }, cfl.map(c => h('div', { class: 'tx-row static cs-conflict' }, h('span', { class: 'tx-main' },
+      h('span', { class: 'tx-payee', text: Conflicts.title(c.kind, Store.st[c.kind].get(c.rid)) }),
+      h('span', { class: 'tx-sub', text: Conflicts.summary(c) + '（' + csTime(c.at) + ' に検出）' })),
+    h('span', { class: 'row-acts' }, btn('違いを見て選ぶ', { cls: 'sm primary', id: 'cs-pick-' + c.id, onclick: () => Conflicts.open(c.id) }))))));
   }
+  if (CloudSync.logs().length) kids.push(h('div', { class: 'btn-row' }, btn('直しの記録', { cls: 'sm', id: 'cs-logs', onclick: () => Conflicts.openLogs() })));
   return section(title, null, ...kids);
 }
 App.views.config = root => {

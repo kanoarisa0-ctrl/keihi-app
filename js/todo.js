@@ -49,6 +49,8 @@ const HomeTodo = (() => {
     const td = today(), year = App.year(), txs = Store.txs(), c = Calc.todoCounts(txs, td, year), rc = receiptCounts();
     const out = [];
     const add = it => { if (it.count > 0) out.push(it); };
+    // 0. 両方の端末で直したデータ（片方の直しが表に出ていない。金額が違うことがあるので最初に出す。K-46）
+    if (typeof Conflicts !== 'undefined') { try { const cf = Conflicts.todoItem(); if (cf) add(cf); } catch (e) { console.warn('[HomeTodo] conflict', e); } }
     // 1. 未処理の領収書
     let action = null;
     if (typeof AI !== 'undefined' && rc.todo) {

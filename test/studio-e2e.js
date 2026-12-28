@@ -45,7 +45,9 @@ async function main() {
     return { ctx, page };
   };
   let { ctx, page } = await openApp(), nFile = 0, lastAt = '', clock = Date.parse('2026-12-22T10:00:00+09:00');
-  const openSheet = async () => { await page.evaluate(() => { Sheet.closeAll(); location.hash = '#export'; }); await page.click('#ex-studio'); await page.waitForSelector('#st-count'); };
+  // 保存の直後は画面が1回描き直される（scheduleRefresh）。押してから離すまでの間に描き直されるとタップが消えるため、ボタンが約0.6秒変わらなくなるのを待つ（TODO.md「描き直し中のタップ」。yearend-e2e.js の Y2 と同じ）
+  const settled = () => page.evaluate(() => new Promise(res => { let el = null, n = 0; const t = setInterval(() => { const now = document.querySelector('#ex-studio'); if (now !== el) { el = now; n = 0; } else if (el && ++n >= 12) { clearInterval(t); res(); } }, 50); }));
+  const openSheet = async () => { await page.evaluate(() => { Sheet.closeAll(); location.hash = '#export'; }); await settled(); await page.click('#ex-studio'); await page.waitForSelector('#st-count'); };
   /* 画面から書き出して、保存されたファイルを読む */
   const exportNow = async (setup, name) => {
     await page.clock.setFixedTime(new Date(clock += 60000)); // 書き出すたびに時刻が進む

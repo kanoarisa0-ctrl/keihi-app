@@ -86,6 +86,7 @@ const Store = (() => {
     return write(kind, o);
   }
   function write(kind, o) {
+    const prev = st[kind].get(o.id);
     st[kind].set(o.id, o);
     if (kind === 'misc' && o.id === 'settings') applySettings(o); // 復元・取り込みで設定が書き換わった場合も画面側に反映
     notify();
@@ -95,7 +96,7 @@ const Store = (() => {
       catch (e2) { console.error('[Store] 保存失敗', kind, o.id, e2); st.error = 'この端末への保存に失敗しました（' + o.id + '）。容量不足の可能性があります。アプリを閉じる前に「出力・バックアップ」を作成してください。'; notify(); throw e2; }
     });
     writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); tellTabs(kind, o.id); }, () => {});
-    writeSubs.forEach(f => { try { f(kind, o, false); } catch (e) { console.error(e); } });
+    writeSubs.forEach(f => { try { f(kind, o, false, prev); } catch (e) { console.error(e); } });
     return o;
   }
   /* 指定したデータの保存（IndexedDB への書き込み）が完了するまで待つ。失敗したら例外 */
