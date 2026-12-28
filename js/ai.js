@@ -165,7 +165,7 @@ const AI = (() => {
     let res;
     // 海外のローミング回線などで応答が返らない場合でも、読み取り待ちが続かないよう時間で打ち切る（画像は端末に残る）
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ctl ? setTimeout(() => ctl.abort(), path.startsWith('/v1/extract') ? 75000 : 20000) : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), /^\/v1\/(extract|link\/fencing\/read)/.test(path) ? 75000 : 20000) : null;
     try {
       res = await fetch(url, { signal: ctl ? ctl.signal : undefined, method: body ? 'POST' : 'GET', headers: Object.assign(c.session && c.session.token ? { authorization: 'Bearer ' + c.session.token } : {}, body ? { 'content-type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
     } catch (e) { clearTimeout(timer); throw new Error(e && e.name === 'AbortError' ? '中継サーバーからの応答がありませんでした（時間切れ）。通信状態の良い場所でもう一度お試しください' : '中継サーバーに接続できませんでした（通信状態・URLを確認してください）'); }
@@ -228,7 +228,7 @@ const AI = (() => {
     });
   }
   /* ログイン（30日有効）。Safari は操作の直後でないと Face ID を開けないため、準備ができてからボタンを押してもらう */
-  function openLogin() {
+  function openLogin(why) {
     return new Promise(resolve => {
       let opts = null, done = false;
       const msg = h('p', { class: 'note', id: 'ai-login-msg', text: '準備しています…' });
@@ -245,8 +245,8 @@ const AI = (() => {
         e => { msg.textContent = e.code === 'not_registered' ? 'この端末はまだ登録されていません。' : e.message; if (e.code === 'not_registered') regLink.hidden = false; });
       const regLink = btn('この端末を登録する', { cls: 'sm', id: 'ai-login-register', onclick: async () => { const ok = await openRegister(); finish(ok); } });
       regLink.hidden = true;
-      const s = Sheet.open({ title: 'AI読み取りの本人確認', onClose: () => finish(false), body: h('div', { class: 'stack' },
-        h('p', { class: 'note', text: 'AI読み取りはあなた本人だけが使えるようにしています（アプリの通常の利用にログインは不要です）。' }),
+      const s = Sheet.open({ title: why ? '本人確認' : 'AI読み取りの本人確認', onClose: () => finish(false), body: h('div', { class: 'stack' },
+        h('p', { class: 'note', text: why || 'AI読み取りはあなた本人だけが使えるようにしています（アプリの通常の利用にログインは不要です）。' }),
         msg, go, h('div', { class: 'btn-row' }, regLink, btn('登録コードでログイン（予備）', { cls: 'sm', id: 'ai-login-code', onclick: async () => { const ok = await openRegister(); finish(ok); } }))) });
       if (!passkeyAvailable()) msg.textContent = 'この環境ではパスキーを使えません。「登録コードでログイン」をお使いください。'; else refresh();
     });
