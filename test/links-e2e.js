@@ -40,7 +40,7 @@ async function step(name, f) {
   const linkFetch = async (url, o) => {
     F.n++; if (F.down) throw new Error('down');
     if (!F.hashes.includes(sha(o.headers.authorization.replace('Bearer ', '')))) return new Response('{"error":"key_invalid"}', { status: 401 });
-    return new Response(JSON.stringify({ format: 'private-studio-common/1', source: 'my_fencing', exported_at: new Date().toISOString(), snapshot_id: F.snap, data_as_of: '2027-01-01T00:00:00Z', counts: { events: F.events.length, removed: F.removed.length }, events: F.events, removed: F.removed }));
+    return new Response(JSON.stringify({ format: 'private-studio-common/1', source: 'my_fencing', exported_at: new Date().toISOString(), snapshot_id: F.snap, data_as_of: '2027-01-01T00:00:00Z', counts: { events: F.events.length, removed: F.removed.length }, events: F.events, removed: F.removed, on_hold: F.on_hold || [] }));
   };
   const S = { log: [], failCopy: false };
   const proxy = http.createServer(async (req, res) => {
@@ -98,6 +98,8 @@ async function step(name, f) {
   await step('K2. 照合用の値を貼ってつなぐと、費用だけが読まれ、最後に読まれた日時・件数・合計が出る', async () => {
     env.STUDIO_EXPORT = 'on';
     await links(a, '#lk-studio'); assert.strictEqual(await a.locator('#lk-fencing').count(), 0); await settle(a); assert.strictEqual(calls(/link\/studio\/copy/), 0, 'つなぐ前に写しを送った');
+    assert.strictEqual(await a.textContent('#lk-url'), PROXY + '/studio-export/v1');
+    await a.locator('#lk-root').screenshot({ path: path.join(OUT, 'links-connect' + (WEBKIT ? '-webkit' : '') + '.png') });
     await a.fill('#lk-hash', 'まちがい'); await a.click('#lk-reg'); await a.waitForSelector('.toast:has-text("64文字")'); assert.strictEqual(await a.locator('.dlg').count(), 0);
     // 断られた後の状態の読み直しが遅れて届いても、その間に入れ直した値は消えない（GitHub で起きた失敗の再現、2026-12-28）
     // 通信の横取りは WebKit では Service Worker を通る分に効かないので、画面の中で遅らせる
@@ -108,8 +110,8 @@ async function step(name, f) {
     await a.waitForSelector('#lk-copy:has-text("大会・遠征 2件・費用 2件・合計 ¥212,000")', { timeout: 10000 }); assert.match(await a.textContent('#lk-receipt'), /まだ読まれていません/);
     const j = await studio(1, null); assert.deepStrictEqual(j.amt, { c1: 't1:32000', c2: 't2:180000' }); assert.ok(!/架空商店|ひみつ|c3|999/.test(JSON.stringify(j)), JSON.stringify(j));
     await links(a, '#lk-read'); assert.match(await a.textContent('#lk-receipt'), /結果は、まだ届いていません/);
-    await studio(1); await links(a, '#lk-read');
-    const t = await a.textContent('#lk-read'); assert.match(t, /大会・遠征 2件・費用 2件/); assert.match(t, /¥212,000/); assert.match(t, new RegExp(String(new Date().getHours()).padStart(2, '0') + ':')); assert.match(await a.textContent('#lk-receipt'), /取り込み済み/);
+    const from = Date.now(); await studio(1); const upto = Date.now(); await links(a, '#lk-read');
+    const t = await a.textContent('#lk-read'); assert.match(t, /大会・遠征 2件・費用 2件/); assert.match(t, /¥212,000/); assert.ok((await a.evaluate(ts => ts.map(x => csTime(new Date(x).toISOString())), [from, upto])).some(x => t.includes('最後に読まれた日時' + x)), t); // 読んだ時刻と比べる（確かめる間に時や分が変わってもよい） assert.match(await a.textContent('#lk-receipt'), /取り込み済み/);
     assert.ok(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '横にはみ出した');
     await a.locator('#lk-root').screenshot({ path: path.join(OUT, 'links-studio' + (WEBKIT ? '-webkit' : '') + '.png') });
     // 取り込めなかったとき：理由を日本語で出す。知らない理由は「取り込めませんでした」だけ。返事が無いまま2日たったら、日時とともに知らせる
@@ -188,6 +190,8 @@ async function step(name, f) {
     for (const p of [a, b]) { await p.click('.fi-row[data-id="f4"] [data-v="new"]').catch(() => {}); if (!(await p.locator('.fi-row[data-id="f4"] [data-v="new"].on, .fi-row[data-id="f4"] [data-v="new"][aria-pressed="true"]').count())) await p.click('.fi-row[data-id="f4"] [data-v="new"]'); await p.click('.fi-row[data-id="f3"] [data-v="skip"]').catch(() => {}); await p.click('#fi-go'); await p.waitForFunction(() => !document.querySelector('#fi-body')); }
     await settle(a, b, a);
     for (const p of [a, b]) { assert.strictEqual(await p.evaluate(() => Store.all('trip').filter(t => t.fencingId === 'f4').length), 1); assert.strictEqual((await p.evaluate(() => CloudSync.conflicts().filter(c => c.kind === 'misc' && c.rid !== 'settings').map(c => JSON.stringify([c.kept, c.local, c.remote])).join())), '', '競合の控えができた'); assert.strictEqual(await p.evaluate(() => Store.st.misc.get('pf_f2').end), '2027-03-07', '選んでいないのに変わった'); }
+    // 日程を MY FENCING で確認中の大会は、そう出し、本人が選ばない限り作らない
+    F.snap = 's2h'; F.on_hold = [{ kind: 'event', id: 'f3', since: '2027-01-02T00:00:00Z' }]; await go(a, '#trips'); await a.click('#trip-fencing'); await a.waitForSelector('.fi-row[data-id="f3"] .fi-hold'); assert.strictEqual(await a.locator('.fi-hold').count(), 1); assert.strictEqual(await a.locator('.fi-row[data-id="f3"] [data-v="skip"].on').count(), 1); F.on_hold = [];
     F.snap = 's3'; F.events = F.events.filter(e => e.id !== 'f1'); F.removed = [{ id: 'f1', reason: 'cancelled', at: '2027-01-02T00:00:00Z' }];
     await go(a, '#trips'); await a.click('#trip-fencing'); await a.waitForSelector('#fi-removed'); assert.match(await a.textContent('#fi-removed'), /ペンギン遠征/); await a.evaluate(() => Sheet.closeAll());
     assert.ok(await a.evaluate(() => !Store.st.misc.get('t2').del && Store.st.tx.get('c2').tripId === 't2'));

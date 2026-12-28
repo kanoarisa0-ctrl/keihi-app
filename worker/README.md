@@ -147,10 +147,11 @@ npx wrangler deploy                                # 公開。https://keihi-ai-p
 7. 実際の領収書で試す前に、テストしたい枚数・内容を Claude に伝える（外部送信は本人の承認後のみ。精度と実費は設定画面と Console の Usage で確認）
 
 ## ほかのアプリとのつながり（K-47、未公開。**本人の承認の後だけ**）
+本人が画面の操作だけで始める・止める手順は **docs/AUTO_COSTS_STEPS.md**。
 `src/link.js`。下の設定が無い間は、受け口もアプリの画面も閉じている。始める前に、iPhone と Mac の同期が動いていることが必要。
-1. PRIVATE STUDIO に費用を読ませる：`wrangler.toml` の `[vars]` に `STUDIO_EXPORT = "on"` → 公開 → アプリの「設定 → ほかのアプリとのつながり」に、PRIVATE STUDIO が表示する照合用の値を貼る
+1. PRIVATE STUDIO に費用を読ませる：`wrangler.toml` の `STUDIO_EXPORT` を `"off"` から `"on"` に → 公開 → アプリの「設定 → ほかのアプリとのつながり」に、PRIVATE STUDIO が表示する照合用の値を貼る
 2. MY FENCING の大会を読む：`FENCING_URL`（大会の一覧の住所、https）を `[vars]` に、`LINK_SECRET`（`openssl rand -base64 48`）を暗号化した変数（Secret）に入れる → 公開 → アプリで「つなぐ準備をする」→ 出た値を MY FENCING の設定に貼る →「つながるか確かめる」
-3. 止める：アプリの「つながりを切る」（すぐ止まる）。全体を閉じるときは `STUDIO_EXPORT`・`FENCING_URL` を消して公開する。同期・取引には影響しない
+3. 止める：アプリの「つながりを切る」（すぐ止まる）。全体を閉じるときは `STUDIO_EXPORT` を `"off"` にし、`FENCING_URL` を消して公開する。アプリを v2.19.0 以前に戻すときは、**先に「つながりを切る」**（切らないと写しが更新されず、相手が古い金額を読み続ける。linkflow-e2e L7）。同期・取引には影響しない
 - `LINK_SECRET` を変えると、MY FENCING の鍵は作り直しになる（データは消えない）
 
 ## 運用・トラブル時

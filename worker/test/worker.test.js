@@ -437,6 +437,7 @@ await t('つながり: 設定が無ければ受け口もアプリ用の入口も
   assert.deepStrictEqual(Object.keys((await getj(env, '/v1/sync/pull?after=0', token)).j), ['rows']);
   assert.ok(!env.SYNC.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'link_%'").all().length, '表が作られた');
   // MY FENCING 側は、暗号化用の秘密が短い・住所が https でないときも閉じたまま
+  { const e = linkEnv({ STUDIO_EXPORT: 'off', FENCING_URL: '' }); assert.strictEqual((await ext(e, '', { key: studioKey(1) })).status, 404); } // wrangler.toml の初めの値
   for (const o of [{ LINK_SECRET: 'short' }, { FENCING_URL: 'http://my-fencing.example/x' }, { FENCING_URL: '' }]) { const e = linkEnv(Object.assign({ STUDIO_EXPORT: '' }, o)), l = await registerAndLogin(e); assert.strictEqual((await postj(e, '/v1/link/fencing/key', {}, l.token)).status, 404); }
   // 受け口は開いているが、照合用の値の登録がまだ → 誰も読めず、写しも受け付けない
   const e2 = linkEnv(), l2 = await registerAndLogin(e2);
@@ -642,16 +643,19 @@ await t('つながり: MY FENCING の鍵はサーバーが作り、暗号化し�
   r = await F.post(env, '/v1/link/fencing/read', token); assert.strictEqual(r.j.error, null); assert.strictEqual(r.j.waiting, true);
   F.hashes = [k2.hash]; r = await F.post(env, '/v1/link/fencing/read', token); assert.strictEqual(r.j.waiting, false);
   F.err = 'key_expired'; F.hashes = []; assert.strictEqual((await F.post(env, '/v1/link/fencing/read', token)).j.error, 'key_expired');
+  F.err = 'key_replaced'; assert.strictEqual((await F.post(env, '/v1/link/fencing/read', token)).j.error, 'key_replaced');
   assert.strictEqual((await F.post(env, '/v1/link/fencing/off', token)).j.hash, null); assert.strictEqual((await F.post(env, '/v1/link/fencing/read', token)).status, 409);
 });
 await t('つながり: MY FENCING が止まっている・件数が合わない・途中で切れたときは、前の一覧を残して理由を出す', async () => {
   const env = linkEnv(), { token } = await registerAndLogin(env), F = fakeFencing(), read = () => F.post(env, '/v1/link/fencing/read', token);
   F.hashes = [(await F.post(env, '/v1/link/fencing/key', token)).j.hash]; await read();
-  const bads = [[() => fjson({}, 503), 'network', 3], [() => { throw new Error('down'); }, 'network', 3], [() => fjson(Object.assign(flist(), { counts: { events: 2, removed: 0 } })), 'counts', 1], [() => new Response(JSON.stringify(flist()).slice(0, 80)), 'format', 1],
+  const bads = [[() => fjson({}, 503), 'network', 2], [() => { throw new Error('down'); }, 'network', 2], [() => fjson({ error: 'not_enabled' }, 503), 'closed', 1], [() => fjson(Object.assign(flist(), { counts: { events: 2, removed: 0 } })), 'counts', 1], [() => new Response(JSON.stringify(flist()).slice(0, 80)), 'format', 1],
     [() => fjson(flist({ source: 'my_finance' })), 'format', 1], [() => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } }), 'closed', 1], [() => fjson({}, 404), 'closed', 1]];
   for (const [f, code, n] of bads) { F.calls = []; F.reply = f; const r = await read(); assert.strictEqual(r.status, 200); assert.strictEqual(r.j.error, code); assert.strictEqual(F.calls.length, n, code); assert.strictEqual(r.j.list.events.length, 1, '前の一覧が消えた'); assert.ok(r.j.readAt); }
   // 中身が同じなら、書き出し日時も前のまま（2台で同じ遠征を作っても競合しない）
   F.reply = () => fjson(flist({ exported_at: '2027-03-01T00:00:00+09:00' })); assert.strictEqual((await read()).j.list.exported_at, '2027-02-09T21:15:00+09:00');
+  // MY FENCING で本人がまだ選んでいない大会は、種類・ID・日時だけを受け取る
+  F.reply = () => fjson(flist({ snapshot_id: 's1h', on_hold: [{ kind: 'event', id: 'f1', since: '2027-02-09T12:00:00Z', memo: 'ひみつ' }, { kind: 'ranking', id: 'r1' }, null] })); assert.deepStrictEqual((await read()).j.list.on_hold, [{ kind: 'event', id: 'f1', since: '2027-02-09T12:00:00Z' }]);
   F.reply = () => fjson(flist({ snapshot_id: 's2', events: [], removed: [{ id: 'f1', reason: 'cancelled', at: '2027-02-01T09:00:00+09:00' }] })); const r = await read(); assert.strictEqual(r.j.error, null); assert.strictEqual(r.j.list.removed[0].id, 'f1');
 });
 

@@ -23,7 +23,8 @@ const Links = (() => {
   const FAIL = {
     network: 'MY FENCING につながりませんでした。通信の良い所で、もう一度お試しください。', key: 'MY FENCING に登録した値と鍵が合いません。設定の「ほかのアプリとのつながり」で、照合用の値を登録し直してください。',
     key_expired: '鍵の期限が切れています。設定の「ほかのアプリとのつながり」で、新しい鍵を作ってください。', counts: '届いた件数が合わないため、読み込みませんでした。', format: '届いた内容の形が違うため、読み込みませんでした。',
-    closed: 'MY FENCING の受け口が開いていません。', secret: 'サーバーの設定が変わったため、鍵を使えません。設定の「ほかのアプリとのつながり」で、新しい鍵を作ってください。',
+    key_replaced: 'この鍵は、新しい鍵に入れ替えた後のものです。設定の「ほかのアプリとのつながり」で、新しい鍵を作って登録してください。',
+    closed: 'MY FENCING の受け口が見つからないか、止まっています。登録済みの遠征は、そのまま残っています。', secret: 'サーバーの設定が変わったため、鍵を使えません。設定の「ほかのアプリとのつながり」で、新しい鍵を作ってください。',
   };
   async function owner(f, why) {
     try { if (!AI.loggedIn()) throw Object.assign(new Error(), { code: 'login_required' }); return await f(); }
@@ -52,7 +53,7 @@ const Links = (() => {
     trying = Date.now();
     readFencing(false).then(r => { if (r.list) onNew(); });
   }
-  const sig = it => [it.name, it.start, it.end, it.city, it.country].join('|');
+  const sig = it => [it.name, it.start, it.end, it.city, it.country, ...(it.hold ? ['hold'] : [])].join('|'); // 確認中でなくなったら、もう一度知らせる
   function current() { const l = fencingOn() ? read(LIST, null) : null; try { return l ? FencingCore.parse(JSON.stringify(l)).items : []; } catch (e) { return []; } }
   /* まだ画面で見ていない、新しい・変わった大会（2か月以上前に終わったものは除く） */
   function unseen() {
@@ -79,6 +80,7 @@ const Links = (() => {
     return r.status === 'ok' ? '取り込み済みです（' + when(r.at) + '）' : '取り込みました。PRIVATE STUDIO で確かめることが ' + n('to_check') + '件' + (n('rejected') ? '、取り込めない行が ' + n('rejected') + '件' : '') + 'あります';
   }
   const PASS = '読まれるもの：大会・遠征の名前、日程、場所と、それに結び付いた費用の日付、区分、金額（全期間）。読まれないもの：支払先、メモ、カード、領収書、収入、残高、大会に結び付いていない費用。';
+  const copyBtn = (id, value) => btn('コピー', { cls: 'sm', id, onclick: () => navigator.clipboard.writeText(value).then(() => toast('コピーしました', 'ok'), () => toast('コピーできませんでした。値を長押しして選んでください', 'err')) });
   function studioCard(s, refresh) {
     const box = inp('lk-hash', 'text', '', { placeholder: '英数字64文字', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
     const reg = label => btn(label, { cls: 'primary', id: 'lk-reg', onclick: act(async () => {
@@ -92,7 +94,10 @@ const Links = (() => {
     if (!CloudSync.status().signedIn) return [...kids, h('p', { class: 'note', id: 'lk-needsync', text: '先に「iPhone と Mac の同期」を始めると、つなげるようになります。' })];
     if (!s.on) {
       if (expired) kids.push(h('p', { class: 'note warn-note', id: 'lk-expired', text: '鍵の期限が切れています。PRIVATE STUDIO で新しい鍵を作り、表示された値を貼ってください。' }));
-      return [...kids, h('p', { class: 'note', text: PASS }), field('照合用の値（PRIVATE STUDIO の設定画面に出ます）', box, '鍵ではないので、見られても費用は読めません'), h('div', { class: 'btn-row' }, reg('つなぐ'))];
+      const at = String(CloudSync.status().url || '').replace(/\/+$/, '') + '/studio-export/v1';
+      return [...kids, h('p', { class: 'note', text: PASS }),
+        h('p', { class: 'note', text: '受け口の場所（PRIVATE STUDIO のサーバーの設定 MY_FINANCE_EXPORT_URL に入れます）' }), h('code', { id: 'lk-url', class: 'wrap-any', text: at }), h('div', { class: 'btn-row' }, copyBtn('lk-url-copy', at)),
+        field('照合用の値（PRIVATE STUDIO の設定画面に出ます）', box, '鍵ではないので、見られても費用は読めません'), h('div', { class: 'btn-row' }, reg('つなぐ'))];
     }
     const left = Math.ceil((s.expiresAt - Date.now()) / DAY);
     kids.push(h('div', { class: 'tx-list', id: 'lk-read' }, [['最後に読まれた日時', s.read ? when(s.read.at) : 'まだありません'], ['最後に取り込まれた日時', when(s.receivedAt)], ['件数', s.read ? countText(s.read.counts) : 'なし'], ['費用の合計', s.read ? yen(s.read.counts.costs_total_yen) : 'なし']].map(([k, v]) => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-main', text: k }), h('b', { text: v })))),
@@ -114,7 +119,7 @@ const Links = (() => {
     const kids = [h('h3', { class: 'sub', text: 'MY FENCING' }), h('p', { class: 'note', text: '大会の名前・日程・場所を、ファイルなしで読みます。結果やメモは読みません。遠征は、選んでから作ります。' })];
     if (!f.hash) return [...kids, h('div', { class: 'btn-row' }, make('つなぐ準備をする'))];
     if (f.waiting) kids.push(h('p', { text: '下の値をコピーして、MY FENCING の設定画面に貼ってください。その後に「つながるか確かめる」を押します。' }), h('code', { id: 'lk-f-hash', class: 'wrap-any', text: f.hash }),
-      h('div', { class: 'btn-row' }, btn('コピー', { cls: 'sm', id: 'lk-f-copy', onclick: () => navigator.clipboard.writeText(f.hash).then(() => toast('コピーしました', 'ok'), () => toast('コピーできませんでした。値を長押しして選んでください', 'err')) })));
+      h('div', { class: 'btn-row' }, copyBtn('lk-f-copy', f.hash)));
     kids.push(h('p', { class: 'note', id: 'lk-f-read', text: '最後に読んだ日時: ' + when(f.readAt) }));
     if (f.error) kids.push(h('p', { class: 'note warn-note', id: 'lk-f-error', text: when(f.errorAt) + ' ' + (FAIL[f.error] || FAIL.format) }));
     kids.push(h('div', { class: 'btn-row' }, btn(f.waiting ? 'つながるか確かめる' : 'いま読み込む', { cls: 'sm primary', id: 'lk-f-go', onclick: act(async () => { const r = await readFencing(true); if (r.message) throw new Error(r.message); toast('大会 ' + r.list.events.length + '件を読みました', 'ok'); }, refresh) }), make('新しい鍵を作る'),
