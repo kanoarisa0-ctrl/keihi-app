@@ -69,7 +69,8 @@ const extract = (commit, what) => { const d = fs.mkdtempSync(path.join(os.tmpdir
     const headers = { authorization: 'Bearer ' + studioKey(n) }, r = await W.handle(new Request('http://localhost/studio-export/v1', { headers }), env, {}), raw = await r.text(), j = JSON.parse(raw);
     if (r.status !== 200) return { status: r.status, error: j.error };
     for (const [list, allow] of [[[j], ALLOW.top], [j.events, ALLOW.event], [j.costs, ALLOW.cost], [j.removed, ALLOW.removed]]) for (const o of list) assert.deepStrictEqual(keysOf(o).filter(k => !allow.includes(k)), [], '渡してはいけない項目');
-    assert.ok(!/ひみつ|架空商店|架空カード|777|888/.test(raw), '渡してはいけない内容: ' + raw);
+    // 日時のミリ秒と乱数の番号には、たまたま同じ数字が入ることがあるので除いて見る
+    assert.ok(!/ひみつ|架空商店|架空カード|777|888/.test(raw.replace(/"[0-9a-f]{32}"|"\d{4}-\d\d-\d\dT[\d:.]+Z"/g, '""')), '渡してはいけない内容: ' + raw);
     assert.deepStrictEqual([j.counts.costs, j.counts.costs_total_yen, new Set(j.costs.map(c => c.id)).size], [j.costs.length, j.costs.reduce((s, c) => s + c.amount_yen, 0), j.costs.length]);
     const n3 = { received: j.costs.length, added: 0, updated: 0, same: 0 };
     for (const c of j.costs) { const o = book.get(c.id); if (!o) n3.added++; else if (c.updated_at > o.updated_at) n3.updated++; else { assert.deepStrictEqual(c, o, '内容が変わったのに変更日時が進んでいない'); n3.same++; } book.set(c.id, c); }
