@@ -1419,12 +1419,12 @@ t('STUDIO 書き出し: 項目の対応・総費用（会社負担・立替・�
     sExp('t1', 'a', '2026-10-01', 100000, { burden: 'company' }), sExp('t2', 'a', '2026-11-10', 5000.4, { settle: { status: 'unsettled' } }),
     sExp('t3', 'a', '2026-11-11', 70000, { payStatus: 'unpaid', cat: '' }), sExp('t4', 'b', '2026-05-01', 3000), sExp('t5', '', '2026-05-02', 999), { id: 'i1', kind: 'inc', tripId: 'a', date: '2026-11-10', jpy: 50000 }]);
   const p = S.out();
-  assert.deepStrictEqual(p.file.events[0], { id: 'a', kind: 'competition', title: '大会a', starts_on: '2026-11-10', ends_on: '2026-11-18', place: 'テスト市, テスト国' });
+  assert.deepStrictEqual(p.file.events[0], { id: 'a', kind: 'competition', title: '大会a', starts_on: '2026-11-10', ends_on: '2026-11-18', place: 'テスト市, テスト国', updated_at: p.file.events[0].updated_at });
   assert.strictEqual(p.file.events[1].kind, 'camp'); assert.ok(!('ends_on' in p.file.events[1])); assert.strictEqual(p.file.events.length, 2, '費用の無い遠征は出さない');
   assert.deepStrictEqual(p.file.costs.map(c => c.id), ['t1', 't2', 't3', 't4']); assert.strictEqual(p.file.costs[2].category, 'その他');
   assert.ok(!/秘密|burden|payee|settle/.test(JSON.stringify(p.file))); assert.ok(p.totals.every(x => x.ok)); S.ok('a');
-  assert.deepStrictEqual(p.file.costs[0], { id: 't1', event_id: 'a', spent_on: '2026-10-01', category: '航空券', amount_yen: 100000 });
-  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5'), { id: 't5', event_id: '#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999 });
+  assert.deepStrictEqual(p.file.costs[0], { id: 't1', event_id: 'a', spent_on: '2026-10-01', category: '航空券', amount_yen: 100000, updated_at: p.file.costs[0].updated_at });
+  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5'), { id: 't5', event_id: '#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999, updated_at: '2026-12-22T00:00:01.000Z' });
 });
 t('STUDIO 書き出し: 複数回・金額修正・一部返金・全額返金（年またぎ）・前年の航空券', () => {
   const x = sExp('t1', 'a', '2025-12-20', 80000), S = studioSim([sTrip('a', '2026-01-10'), sTrip('o', '2025-06-01')], [x, sExp('t2', 'o', '2025-06-01', 40000)]);
@@ -1544,6 +1544,64 @@ t('PDF を開くときの設定: すべての getDocument に安全側の設定�
   }
   assert.ok(n >= 2);
 });
+t('STUDIO 書き出し: MY FENCING の大会に結び付けた遠征は、費用だけを大会の ID で出す・外すと元に戻る', () => {
+  const S = studioSim([sTrip('a', '2026-02-01')], [sExp('t1', 'a', '2026-02-01', 1000)]); S.out(); assert.strictEqual(S.sum('a'), 1000);
+  S.trips[0].fencingId = 'f1';
+  assert.strictEqual(Studio.pending({ txs: S.txs, trips: S.trips, ledger: S.led }).length, 1, '結び付きの変更も書き出しの対象');
+  const p = S.out({ type: 'year', y: 2030 }); assert.deepStrictEqual(p.file.events, []); assert.strictEqual(p.notes.linked, 1); assert.deepStrictEqual([S.sum('a'), S.sum('f1')], [0, 1000]); assert.strictEqual(S.out().delta.length, 0);
+  S.txs[0].del = '2026-03-01'; const z = S.out(); assert.deepStrictEqual([z.file.costs[0].event_id, z.file.costs[0].amount_yen], ['f1', 0]); assert.strictEqual(S.sum('f1'), 0);
+  delete S.txs[0].del; delete S.trips[0].fencingId; assert.strictEqual(S.out().file.events.length, 1); assert.deepStrictEqual([S.sum('a'), S.sum('f1')], [1000, 0]);
+});
+t('STUDIO 書き出し: 書き出し後に変わった費用の件数（未使用なら 0・昔の書き出していない遠征は数えない・未確定は数えない）', () => {
+  const x = sExp('t1', 'a', '2026-02-01', 1000), S = studioSim([sTrip('a', '2026-02-01'), sTrip('o', '2024-02-01'), sTrip('n', '2027-02-01')], [x, sExp('t2', 'o', '2024-02-01', 500, { updated: '2024-02-01T00:00:00.000Z' })]);
+  const n = () => Studio.pending({ txs: S.txs, trips: S.trips, ledger: S.led }).length;
+  assert.strictEqual(n(), 0); S.out(); assert.strictEqual(n(), 0);
+  x.jpy = 1200; assert.strictEqual(n(), 1); S.out(); assert.strictEqual(n(), 0);
+  S.txs.push(sExp('t3', 'n', '2026-12-23', 700, { updated: '2026-12-23T00:00:00.000Z' }), sExp('t4', 'a', '2026-12-23', 70, { cur: 'EUR', jpy: 0, rate: 0, rateMissing: true }), sExp('t5', '', '2026-12-23', 9, { updated: '2026-12-23T00:00:00.000Z' }));
+  assert.strictEqual(n(), 1); S.txs.shift(); assert.strictEqual(n(), 2, '削除も数える');
+});
+
+/* ---- MY FENCING の大会から遠征の候補を作る（js/fencing.js、K-44）。データはすべて架空 ---- */
+const Fencing = require('../js/fencing.js');
+const fEv = (id, title, s, e, o) => Object.assign({ id, kind: 'competition', title, starts_on: s, ends_on: e, place: 'テスト市, テスト国', scope: 'international' }, o || {});
+const fFile = (events, o) => JSON.stringify(Object.assign({ format: 'private-studio-common/1', source: 'my_fencing', exported_at: '2026-12-22T09:00:00+09:00', events }, o || {}));
+const fIds = () => { let i = 0; return () => 'pX' + i++; };
+t('MY FENCING の取り込み: 個人戦・団体戦は1つにまとめる・不正な行は飛ばす・違うファイルは断る', () => {
+  const r = Fencing.parse('\uFEFF' + fFile([fEv('b#team', '大会B', '2026-09-02', '2026-09-02', { place: '名古屋市', scope: 'domestic' }), fEv('a', '大会A', '2026-08-01', '2026-08-02'), fEv('a#team', '大会A', '2026-08-03'),
+    fEv('', '大会', '2026-08-01'), fEv('x', '', '2026-08-01'), fEv('y', '大会', '2026-02-30'), fEv('#free', '大会', '2026-08-01'), null, fEv('c', '大会C', '2026-10-02', '2026-10-01', { place: '日本' })]));
+  assert.deepStrictEqual(r.items, [{ id: 'a', name: '大会A', start: '2026-08-01', end: '2026-08-03', city: 'テスト市', country: 'テスト国' }, { id: 'b', name: '大会B', start: '2026-09-02', end: '2026-09-02', city: '名古屋市', country: '日本' }, { id: 'c', name: '大会C', start: '2026-10-02', end: '', city: '日本', country: '' }]);
+  assert.strictEqual(r.bad, 5);
+  assert.throws(() => Fencing.parse('x'), /読めませんでした/); assert.throws(() => Fencing.parse('null'), /ではありません/); assert.throws(() => Fencing.parse(fFile([], { source: 'my_finance' })), /MY FINANCE の費用/); assert.throws(() => Fencing.parse(fFile({})), /ではありません/);
+});
+t('MY FENCING の取り込み: 重なる遠征は本人が選ぶまで何もしない・結び付けても既存の内容は変えない', () => {
+  const trips = [sTrip('t1', '2026-08-01', { name: '春の遠征', end: '2026-08-09', memo: 'メモ' }), sTrip('t2', '', { name: '大会Ｃ', country: '', city: '' }), sTrip('t3', '2026-12-10', { name: '大会D' })], before = JSON.stringify(trips);
+  const { items } = Fencing.parse(fFile([fEv('a', '大会A', '2026-08-05', '2026-08-06'), fEv('c', '大会C', '2026-10-01', '2026-10-02'), fEv('d', '大会D', '2026-12-10', '2026-12-11'), fEv('n', '大会N', '2027-01-10'), fEv('o', '大会O', '2020-01-10')]));
+  const rows = Fencing.review(items, trips, '2026-12-22'), by = Object.fromEntries(rows.map(r => [r.it.id, r]));
+  assert.deepStrictEqual(['a', 'c', 'd', 'n', 'o'].map(i => [by[i].status, by[i].pick]), [['similar', ''], ['similar', ''], ['similar', 'link:t3'], ['new', 'new'], ['new', 'skip']]);
+  by.c.pick = 'link:t2'; let r = Fencing.apply(rows, trips, fIds(), '2026-12-22T00:00:00.000Z');
+  assert.deepStrictEqual(r.n, { made: 1, linked: 2, updated: 0, restored: 0, unpicked: 1, stale: 0 }); assert.strictEqual(JSON.stringify(trips), before);
+  assert.deepStrictEqual(r.puts.map(p => [p.id, p.name, p.start, p.end, p.fencingId]), [['t2', '大会Ｃ', '2026-10-01', '2026-10-02', 'c'], ['t3', '大会D', '2026-12-10', '', 'd'], ['pf_n', '大会N', '2027-01-10', '', 'n']]);
+  // もう一度読んでも、登録済みは何も変えない
+  const after = trips.map(t => r.puts.find(p => p.id === t.id) || t).concat(r.puts.filter(p => p.id === 'pf_n'));
+  assert.deepStrictEqual(Fencing.review(items, after, '2026-12-22').map(x => x.status), ['new', 'similar', 'linked', 'linked', 'linked']);
+  // 画面を開いている間に、ほかの端末で登録された
+  r = Fencing.apply(rows, after, fIds()); assert.strictEqual(r.puts.length, 0); assert.strictEqual(r.n.stale, 3);
+});
+t('MY FENCING の取り込み: 大会の変更は変わった項目だけ・本人が直した日程は残す・ごみ箱・ID の重なり', () => {
+  const T = { id: 'pf_a', _t: 'trip', name: '大会A', start: '2027-01-08', end: '2027-01-12', city: 'テスト市', country: 'テスト国', fencingId: 'a', fencingSeen: { name: '大会A', start: '2027-01-10', end: '2027-01-11', city: 'テスト市', country: 'テスト国' } };
+  const go = (ev, trips, pick) => { const rows = Fencing.review(Fencing.parse(fFile(ev)).items, trips, '2026-12-22'); if (pick) rows[0].pick = pick; return { row: rows[0], r: Fencing.apply(rows, trips, fIds(), 's') }; };
+  assert.strictEqual(go([fEv('a', '大会A', '2027-01-10', '2027-01-11')], [T]).row.status, 'linked');
+  const chg = [fEv('a', '大会A（改称）', '2027-01-10', '2027-01-11')];
+  let x = go(chg, [T]); assert.deepStrictEqual([x.row.status, x.row.pick, x.row.diff], ['changed', 'keep', ['name']]); assert.strictEqual(x.r.puts[0].name, '大会A');
+  assert.strictEqual(go(chg, [x.r.puts[0]]).row.status, 'linked', '「今のまま」を選んだ変更は、次から出さない');
+  x = go(chg, [T], 'apply'); assert.deepStrictEqual([x.r.puts[0].name, x.r.puts[0].start], ['大会A（改称）', '2027-01-08']);
+  const del = Object.assign({}, T, { del: '2026-12-01' });
+  x = go(chg, [del]); assert.deepStrictEqual([x.row.status, x.r.puts.length], ['trashed', 0]);
+  x = go(chg, [del], 'restore:pf_a'); assert.ok(!x.r.puts[0].del && x.r.n.restored === 1);
+  // 結び付きを外した遠征の ID とは重ねない（上書きしない）。同期で使えない文字の ID も避ける
+  const free = Object.assign({}, T); delete free.fencingId; x = go(chg, [free], 'new'); assert.strictEqual(x.r.puts[0].id, 'pX0');
+  assert.strictEqual(go([fEv('大会 1', '大会', '2027-03-01')], []).r.puts[0].id, 'pX0');
+});
 t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無い遠征・上限・控えの分割', () => {
   const x = sExp('t1', 'a', '2026-02-01', 9000, { cur: 'EUR', amount: 50, rate: 180 }), S = studioSim([sTrip('a', '2026-02-01'), sTrip('n', '')], [x, sExp('t2', 'n', '2026-02-01', 500)]);
   let p = S.out(); assert.strictEqual(S.sum('a'), 9000); assert.deepStrictEqual(p.notes.noStart.map(e => e.id), ['n']);
@@ -1552,6 +1610,35 @@ t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無
   p = Studio.plan({ txs: many, trips: S.trips, ledger: [], period: SY, mode: 'trip' }); assert.strictEqual(p.tooMany, true);
   const docs = Studio.ledgerDocs(p, 'b', i => 'b_' + i); assert.strictEqual(docs.length, 13); assert.strictEqual(Studio.readLedger(docs).last.size, 5000);
 });
+
+/* ---- PRIVATE STUDIO が直接読む写しの材料（js/studio.js copyOf、K-47）。データはすべて架空 ---- */
+t('PRIVATE STUDIO の写し: 結び付いた費用だけ・全期間。金額を決められない費用は0円にせず、前に渡した内容を付けて知らせる', () => {
+  const trips = [sTrip('a', '2020-01-10'), sTrip('b', '2027-01-10', { fencingId: 'f1' }), sTrip('n', ''), sTrip('d', '2026-05-01', { del: '2026-06-01' })], miss = { cur: 'EUR', jpy: 0, rate: 0, rateMissing: true };
+  const txs = [sExp('t1', 'a', '2020-01-10', 100), sExp('t2', 'b', '2027-01-10', 200), sExp('t3', '', '2026-01-01', 300), sExp('t4', 'a', '2026-01-01', 400, miss), sExp('t5', 'n', '2026-01-01', 500), sExp('t6', 'a', '2026-01-01', 600, miss), sExp('t7', 'd', '2026-05-01', 700), sExp('t8', '', '2026-05-01', 800)];
+  const ledger = [{ id: 'l', b: 'x', n: 1, at: '2026-12-01T00:00:00.000Z', rows: [['t4', 'a', '2026-01-01', '宿泊費', 390], ['t5', 'n', '2026-01-01', '宿泊費', 500], ['t7', 'd', '2026-05-01', '宿泊費', 700], ['gone', 'b', '2026-05-01', '宿泊費', 50], ['t8', '', '2026-05-01', '宿泊費', 800]] }];
+  const c = Studio.copyOf({ txs, trips, ledger, now: '2026-12-24T00:00:00.000Z' }), amt = Object.fromEntries(c.costs.map(x => [x.id, x.event_id + ':' + x.amount_yen]));
+  assert.deepStrictEqual(amt, { t1: 'a:100', t2: 'f1:200', t7: 'd:0', gone: 'b:0' });
+  assert.deepStrictEqual(c.hold.map(h => [h.id, h.last ? h.last.amount_yen : null]).sort(), [['t4', 390], ['t5', 500], ['t6', null]]);
+  assert.deepStrictEqual([c.events.map(e => e.id), c.live, c.merged, c.gone.sort()], [['a'], ['a', 'n'], [{ id: 'b', into: 'f1' }], ['b', 'd']]);
+  assert.deepStrictEqual(c.skipped, { rate_missing: 2, bad_value: 0, trip_no_start: 1 }); assert.strictEqual(c.after, '2026-12-01T00:00:00.000Z');
+  assert.ok(c.costs.every(x => Object.keys(x).sort().join() === 'amount_yen,category,event_id,id,spent_on,updated_at'));
+});
+t('STUDIO 書き出し: 行ごとの変更日時（最後に保存・削除・遠征から外した・遠征の削除・大会への結び付け）。写しとファイルで同じ', () => {
+  const d = n => '2026-12-' + String(n).padStart(2, '0') + 'T00:00:00.000Z', up = (o, n) => Object.assign(o, { updated: d(n) });
+  const trips = [up(sTrip('a', '2026-01-10'), 9), up(sTrip('b', '2026-02-10', { fencingId: 'f1', fencingAt: d(8) }), 12), up(sTrip('x', '2026-03-10', { del: d(11) }), 11)];
+  const txs = [up(sExp('t1', 'a', '2026-01-10', 100), 3), up(sExp('t2', 'b', '2026-02-10', 200), 4), up(sExp('t3', 'x', '2026-03-10', 300), 5), up(sExp('t4', 'a', '2026-01-10', 400, { del: d(7) }), 7), up(sExp('t5', '', '2026-01-10', 500), 6)];
+  delete txs[0].updated; txs[0].created = d(2); // 変更日時の無い古い記録は作成日時
+  const rows = ['t3', 't4', 't5', 'gone'].map(id => [id, 'a', '2026-01-10', '宿泊費', 1]), src = { txs, trips, ledger: [{ id: 'l', b: 'x', n: 1, at: d(1), rows }], now: d(20) };
+  const file = Studio.plan(Object.assign({ period: { type: 'all' }, mode: 'trip' }, src)).file, at = l => Object.fromEntries(l.map(x => [x.id, x.updated_at && +x.updated_at.slice(8, 10)]));
+  assert.deepStrictEqual(at(file.costs), { t1: 2, t2: 8, t3: 11, t4: 7, t5: 6, gone: 20 }); assert.deepStrictEqual(at(file.events), { a: 9 });
+  const c = Studio.copyOf(src); assert.deepStrictEqual(at(c.costs), { t1: 2, t2: 8, t3: 11, t4: 7, t5: 6, gone: '' });
+  assert.deepStrictEqual(Object.entries(c.ended).map(([k, v]) => [k, +v.slice(8, 10)]).sort(), [['t3', 11], ['t4', 7], ['t5', 6]]);
+});
+t('MY FENCING の取り込み: 中止・削除の一覧は大会ごとにまとめ、個人戦か団体戦が残っていれば数えない', () => {
+  assert.deepStrictEqual(Fencing.parse(fFile([fEv('a', '大会A', '2026-08-01')], { removed: [{ id: 'a#team', reason: 'deleted' }, { id: 'b' }, { id: 'b#team' }, null, {}] })).removed, ['b']);
+  assert.deepStrictEqual(Fencing.parse(fFile([])).removed, []);
+});
+
 const Merge = require('../js/merge.js');
 const mg = (kind, base, local, remote, newerLocal) => Merge.merge3({ kind, base, local, remote, newerLocal: newerLocal !== false, now: '2026-12-25T00:00:00.000Z' });
 const TX0 = { id: 'x', kind: 'exp', date: '2026-11-20', payee: 'ホテル', amount: 100, cur: 'EUR', rate: 160, jpy: 16000, memo: '', cat: '宿泊費', receiptIds: [], created: 'a', updated: 'b' };
@@ -1654,5 +1741,19 @@ t('PRIVATE STUDIO：選択を待っている費用・遠征は書き出さない
   let p = run({ tx: ['a', 'c'], trip: [] }); assert.deepStrictEqual(p.file.costs.map(c => [c.id, c.amount_yen]), [['b', 100], ['z', 0]]); assert.strictEqual(p.notes.conflict.length, 1);
   p = run({ tx: [], trip: ['p1'] }); assert.deepStrictEqual(p.file.costs.filter(c => c.amount_yen > 0), []); assert.ok(!p.file.costs.some(c => ['a', 'b', 'z'].includes(c.id)));
   assert.deepStrictEqual(run().file.costs.length, 4);
+});
+t('PRIVATE STUDIO の写し: 選択を待っている費用は on_hold に入れ、0円にも新しい値にもしない。遠征を待っている間はその費用も止める（K-46）', () => {
+  const trips = [sTrip('a', '2026-01-10'), sTrip('b', '2026-02-10', { fencingId: 'f1' }), sTrip('c', '2026-03-10')], txs = [sExp('t1', 'a', '2026-01-10', 100), sExp('t2', '', '2026-01-10', 200), sExp('t3', 'b', '2026-02-10', 300), sExp('t4', 'c', '2026-03-10', 400), sExp('t5', 'b', '2026-02-10', 500, { del: '2026-12-01' })];
+  const ledger = [{ id: 'l', b: 'x', n: 1, at: '2026-12-01T00:00:00.000Z', rows: [['t2', 'a', '2026-01-10', '宿泊費', 190], ['t5', 'b', '2026-02-10', '宿泊費', 500]] }];
+  const c = Studio.copyOf({ txs, trips, ledger, now: '2026-12-24T00:00:00.000Z', held: { tx: ['t1', 't2'], trip: ['b'], at: { t1: 'T1', t2: 'T2', b: 'TB' } } });
+  assert.deepStrictEqual(c.costs.map(x => [x.id, x.amount_yen]), [['t4', 400]]); assert.deepStrictEqual(c.hold.map(h => [h.id, h.last ? h.last.amount_yen : null]).sort(), [['t1', null], ['t2', 190], ['t3', null]]);
+  assert.deepStrictEqual(c.on_hold.map(x => [x.kind, x.id, x.since]).sort(), [['cost', 't1', 'T1'], ['cost', 't2', 'T2'], ['cost', 't3', 'TB'], ['event', 'b', 'TB']]);
+  assert.deepStrictEqual([c.live, c.merged], [['a', 'b', 'c'], []]);
+});
+t('合わせ方：遠征の MY FENCING の大会への結び付けが食い違ったら、本人が選ぶ。選ぶと費用の行の日時も進む（K-46）', () => {
+  const T = { id: 'p', _t: 'trip', name: 'A', start: '2026-01-01' }, a = W(T, { fencingId: 'f1', fencingAt: '2026-12-01T00:00:00.000Z' }), b = W(T, { fencingId: 'f2', fencingAt: '2026-12-02T00:00:00.000Z' });
+  const m = mg('misc', T, a, b, true); assert.deepStrictEqual(m.flagged, ['fencing']); assert.ok(Merge.held('misc', m.doc));
+  const o = Merge.choose('misc', m.doc, { fencing: 0 }); assert.strictEqual(o.fencingId, 'f2'); assert.ok(o.fencingAt > b.fencingAt);
+  assert.deepStrictEqual(mg('misc', T, a, W(a, { fencingAt: '2026-12-05T00:00:00.000Z' })).flagged, [], '同じ大会に結び付けただけで、選ばせた');
 });
 console.log('\n' + n + ' unit tests passed');

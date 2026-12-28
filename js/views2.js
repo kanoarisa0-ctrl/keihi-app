@@ -549,6 +549,7 @@ App.views.config = root => {
     const ps = Store.persistState && Store.persistState.persisted;
     // 状態（未設定・ログイン前・ログイン中など）が変わったら、入力の途中でも作り直す
     out.append(part('sync:' + (cs ? [cs.configured, cs.signedIn, cs.needLogin, cs.pendingEmail || '', cs.backend].join() : ''), () => cloudSyncSection(refresh)));
+    if (typeof Links !== 'undefined') out.append(part('links', Links.mount));
     out.append(section('データの保護', null,
       h('p', { class: 'note', id: 'persist-state', text: ps === true ? 'この端末のデータは、ブラウザに自動削除されないよう保護されています。' : ps === false ? 'ブラウザがデータの保護（自動削除の防止）を許可していません。ホーム画面に追加したアプリから使い、定期的に暗号化バックアップを作成してください。' : 'データの保護状態を確認できませんでした。定期的に暗号化バックアップを作成してください。' })));
     out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' }),
