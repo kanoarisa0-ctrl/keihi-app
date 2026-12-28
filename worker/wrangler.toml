@@ -20,6 +20,9 @@ DAILY_MAX_RECEIPTS = "200"
 SYNC_STORAGE_LIMIT_MB = "4096"
 # 同期の要求の1日の上限（無料枠は1日10万回。超えるとエラーで止まり、課金はされない）
 SYNC_DAILY_MAX = "20000"
+# PRIVATE STUDIO が費用を読むための受け口。"on" のときだけ開く（それ以外は 404 で、アプリの画面にも出ない）。
+# 開く・閉じるのは本人の承認の後だけ。手順は docs/AUTO_COSTS_STEPS.md
+STUDIO_EXPORT = "off"
 
 # （任意）Worker を東京リージョン付近で動かし、API への通信元を日本に固定する場合はコメントを外す（Cloudflare の Placement Hints）
 # [placement]

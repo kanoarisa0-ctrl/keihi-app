@@ -1637,6 +1637,9 @@ t('STUDIO 書き出し: 行ごとの変更日時（最後に保存・削除・�
 t('MY FENCING の取り込み: 中止・削除の一覧は大会ごとにまとめ、個人戦か団体戦が残っていれば数えない', () => {
   assert.deepStrictEqual(Fencing.parse(fFile([fEv('a', '大会A', '2026-08-01')], { removed: [{ id: 'a#team', reason: 'deleted' }, { id: 'b' }, { id: 'b#team' }, null, {}] })).removed, ['b']);
   assert.deepStrictEqual(Fencing.parse(fFile([])).removed, []);
+  // MY FENCING で日程などを確認中の大会（団体戦の行だけでも同じ大会）は、本人が選ばない限り作らない。確認中でなければ前と同じ
+  const holds = Fencing.review(Fencing.parse(fFile([fEv('a', '大会A', '2026-08-01'), fEv('b', '大会B', '2026-09-01')], { on_hold: [{ kind: 'event', id: 'a#team' }, { kind: 'ranking', id: 'b' }, null] })).items, [], '2026-07-01');
+  assert.deepStrictEqual(holds.map(r => [r.it.id, !!r.it.hold, r.pick]), [['a', true, 'skip'], ['b', false, 'new']]);
 });
 
 const Merge = require('../js/merge.js');

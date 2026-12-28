@@ -268,9 +268,10 @@ function cleanList(j) {
   if (!j.counts || j.counts.events !== j.events.length || j.counts.removed !== j.removed.length || new Set(j.events.map(e => e && e.id)).size !== j.events.length) throw no('counts');
   if (j.events.length > MAX_ROWS || isNaN(Date.parse(j.exported_at))) throw no('format');
   const pick = (o, ks) => { const r = {}; for (const k of ks) if (o && typeof o[k] === 'string') r[k] = o[k].slice(0, 200); return r; };
-  // 結果・順位などが混ざっていても、ここで捨てる
+  // 結果・順位などが混ざっていても、ここで捨てる。on_hold は、MY FENCING で本人がまだ日程などを選んでいない大会（行は前の内容のまま届く）
   return { format: FORMAT, source: 'my_fencing', exported_at: j.exported_at, snapshot_id: j.snapshot_id.slice(0, 100), data_as_of: text(j.data_as_of, 40),
-    events: j.events.map(e => pick(e, ['id', 'kind', 'title', 'starts_on', 'ends_on', 'place', 'scope', 'entry'])), removed: j.removed.map(r => pick(r, ['id', 'reason', 'at'])).filter(r => r.id) };
+    events: j.events.map(e => pick(e, ['id', 'kind', 'title', 'starts_on', 'ends_on', 'place', 'scope', 'entry'])), removed: j.removed.map(r => pick(r, ['id', 'reason', 'at'])).filter(r => r.id),
+    on_hold: (Array.isArray(j.on_hold) ? j.on_hold : []).filter(x => x && x.kind === 'event').slice(0, MAX_ROWS).map(x => pick(x, ['kind', 'id', 'since'])).filter(x => x.id) };
 }
 async function fetchList(url, key, deps) {
   const f = (deps && deps.linkFetch) || fetch, wait = (deps && deps.wait) || (ms => new Promise(r => setTimeout(r, ms)));
@@ -278,8 +279,9 @@ async function fetchList(url, key, deps) {
     let res = null, body = '';
     // 転送には従わない（決めた住所のほかに鍵を送らない）
     try { res = await f(url, { headers: { authorization: 'Bearer ' + key, accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(15000) }); body = await res.text(); } catch (e) { res = null; }
-    if (!res || res.status >= 500 || res.status === 429) { if (i < 2) { await wait(i ? 3000 : 1000); continue; } throw new Fail(502, 'network', ''); }
-    if (res.status === 401 || res.status === 403) throw new Fail(502, /"key_expired"/.test(body) ? 'key_expired' : 'key', '');
+    if (res && res.status === 503 && /"not_enabled"/.test(body)) throw new Fail(502, 'closed', ''); // 受け口を始めていない。試し直しても同じ
+    if (!res || res.status >= 500 || res.status === 429) { if (i < 1) { await wait(2000); continue; } throw new Fail(502, 'network', ''); }
+    if (res.status === 401 || res.status === 403) throw new Fail(502, (/"(key_expired|key_replaced)"/.exec(body) || [0, 'key'])[1], '');
     if (res.status !== 200) throw new Fail(502, 'closed', '');
     if (enc(body).length > MAX_BYTES) throw new Fail(502, 'format', '');
     let j; try { j = JSON.parse(body); } catch (e) { throw new Fail(502, 'format', ''); }
