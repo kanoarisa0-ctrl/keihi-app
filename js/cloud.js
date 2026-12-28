@@ -52,9 +52,11 @@ const SyncLogic = (() => {
     return d;
   }
   function withSync(doc, rev, uid) { return Object.assign({}, doc, { _sync: { r: rev, u: uid } }); }
-  /* 画像の保管場所は、どちらかが持っていれば引き継ぐ（画像の取り直し・送り直しを防ぐ） */
-  function keepCloud(winner, other) {
-    if (winner && !winner.cloud && other && other.cloud && other.cloud.path) return Object.assign({}, winner, { cloud: other.cloud });
+  /* 画像が、今の利用者の保管場所にあるか。サーバーを作り直すと利用者IDが変わり、前の場所の画像はもう無い（2026-12-28） */
+  const stored = (d, uid) => !!(d && d.cloud && d.cloud.path && String(d.cloud.path).startsWith(uid + '/'));
+  /* 画像の保管場所は、どちらかが持っていれば引き継ぐ（画像の取り直し・送り直しを防ぐ）。両方にあれば、今の場所の方 */
+  function keepCloud(winner, other, uid) {
+    if (winner && other && other.cloud && other.cloud.path && (!winner.cloud || (stored(other, uid) && !stored(winner, uid)))) return Object.assign({}, winner, { cloud: other.cloud });
     return winner;
   }
   /* 設定（misc の 'settings'。カテゴリー・カード・学習内容などが1件に入っている）の食い違いは、丸ごと置き換えずに項目ごとに合わせる。
@@ -102,11 +104,12 @@ const SyncLogic = (() => {
     if (!local) return Object.assign({ action: 'take', doc: withSync(remote, row.rev, uid) }, none);
     const rev = baseRev(local, uid);
     if (rev != null && rev >= row.rev) return Object.assign({ action: 'skip' }, none);
-    if (!dirty) return Object.assign({ action: 'take', doc: withSync(keepCloud(remote, local), row.rev, uid) }, none);
+    if (!dirty) return Object.assign({ action: 'take', doc: withSync(keepCloud(remote, local, uid), row.rev, uid) }, none);
+    // 画像の保管場所だけこの端末が新しく知っているか（あれば、送り直して伝える）
+    const tell = !!(local.cloud && local.cloud.path && !(remote.cloud && remote.cloud.path)) || (stored(local, uid) && !stored(remote, uid));
     if (same(local, remote)) {
-      // 画像の保管場所だけこの端末が新しく知っている場合は、送り直して伝える
-      if (local.cloud && local.cloud.path && !(remote.cloud && remote.cloud.path)) return Object.assign({ action: 'keep', doc: withSync(local, row.rev, uid) }, none);
-      return Object.assign({ action: 'adopt', doc: withSync(keepCloud(remote, local), row.rev, uid) }, none);
+      if (tell) return Object.assign({ action: 'keep', doc: withSync(local, row.rev, uid) }, none);
+      return Object.assign({ action: 'adopt', doc: withSync(keepCloud(remote, local, uid), row.rev, uid) }, none);
     }
     const lu = local.updated || '', ru = remote.updated || '', at = now || new Date().toISOString();
     let newerLocal = lu !== ru ? lu > ru : String(device || '') > String(row.device_id || '');
@@ -114,11 +117,11 @@ const SyncLogic = (() => {
     if (row.kind === 'misc' && row.id === 'settings' && !base && (first === undefined ? rev == null : first)) newerLocal = false;
     const mine = strip(local), m = M.merge3({ kind: row.kind, base: base ? strip(base) : null, local: mine, remote, newerLocal, now: at });
     const out = { flagged: m.flagged, rows: m.rows.length ? m.rows : null };
-    if (sameBody(m.doc, remote)) return Object.assign({ action: 'take', doc: withSync(keepCloud(Object.assign({}, remote, m.doc.hist ? { hist: m.doc.hist } : {}), local), row.rev, uid) }, out);
+    if (sameBody(m.doc, remote) && !tell) return Object.assign({ action: 'take', doc: withSync(keepCloud(Object.assign({}, remote, m.doc.hist ? { hist: m.doc.hist } : {}), local, uid), row.rev, uid) }, out);
     // 合わせた内容は、どちらの端末の版よりも後の日時にする（受け取る側が古い内容と見なさないように）
     const last = lu > ru ? lu : ru, t = Date.parse(last);
     const updated = sameBody(m.doc, mine) && lu > ru ? lu : at > last || !Number.isFinite(t) ? at : new Date(t + 1).toISOString();
-    return Object.assign({ action: 'keep', doc: withSync(keepCloud(keepCloud(Object.assign(m.doc, { updated }), local), remote), row.rev, uid) }, out);
+    return Object.assign({ action: 'keep', doc: withSync(keepCloud(keepCloud(Object.assign(m.doc, { updated }), local, uid), remote, uid), row.rev, uid) }, out);
   }
   /* 送信する1件分 */
   function pushItem(kind, doc, uid, device) {
@@ -154,7 +157,7 @@ const SyncLogic = (() => {
       return /service_role/.test(JSON.parse(txt).role || '');
     } catch (e) { return false; }
   }
-  return { mergeSettings, syncable, strip, same, sameBody, stable, baseRev, carry, rowDoc, withSync, resolve, pushItem, queueKey, backoff, secretKey, LOCAL_ONLY_PREFIX };
+  return { mergeSettings, stored, syncable, strip, same, sameBody, stable, baseRev, carry, rowDoc, withSync, resolve, pushItem, queueKey, backoff, secretKey, LOCAL_ONLY_PREFIX };
 })();
 
 const CloudSync = (() => {
@@ -512,6 +515,13 @@ const CloudSync = (() => {
       if (L.baseRev(d, uid) == null && !outbox.has(L.queueKey(kind, d.id))) enqueue(kind, d.id, false);
     }
   }
+  /* サーバーを作り直した後など、画像の保管場所が前の利用者IDのままの領収書：この端末に画像があれば送り直す（画像を持たない端末が先につないだ場合も。2026-12-28） */
+  async function enqueueMoved(uid) {
+    const moved = [...Store.st.rc.values()].filter(d => !d.del && d.cloud && d.cloud.path && !L.stored(d, uid) && !outbox.has(L.queueKey('rc', d.id)));
+    if (!moved.length) return;
+    const keys = new Set((await DB.getAllKeys('images')).map(String));
+    for (const d of moved) if (keys.has(String(d.id))) enqueue('rc', d.id, false);
+  }
   let purgedSet = null;
   const purged = () => purgedSet || (purgedSet = new Set(ls.get(K_PURGED) || []));
   function isPurged(kind, id) { return purged().has(L.queueKey(kind, id)); }
@@ -667,7 +677,7 @@ const CloudSync = (() => {
         }
         if (!L.syncable(e.kind, doc)) { dequeue(e); continue; }
         let d = doc;
-        if (e.kind === 'rc' && !d.del && !d.cloud && !imgBlocked && imgLater < 2) {
+        if (e.kind === 'rc' && !d.del && (!d.cloud || (d.cloud.path && !L.stored(d, uid))) && !imgBlocked && imgLater < 2) {
           let cloud = null;
           try { cloud = await uploadImage(d, uid); } // 通信などの失敗は例外 → この回の同期は中断（送信待ちはそのまま）
           catch (err) {
@@ -752,6 +762,7 @@ const CloudSync = (() => {
         if (state().uid !== uid) setState({ uid, cursor: 0 });
         requeueImages();
         await pull(uid);
+        await enqueueMoved(uid);
         try { await push(uid); } catch (e) { if (!outbox.size) await placeCopy(uid); throw e; } // 画像だけ送れなかったときも、費用は渡す
         await placeCopy(uid);
         failures = 0; nextAt = 0;

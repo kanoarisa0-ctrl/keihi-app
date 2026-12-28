@@ -34,7 +34,7 @@ async function step(name, f) {
   const env = { SETUP_CODE: SETUP, ALLOW_CODE_LOGIN: 'true', ALLOWED_ORIGINS: 'http://localhost:' + PORT, RP_ID: 'localhost', SYNC_STORAGE_LIMIT_MB: '512' };
   const store = new Map(), g = new Guard({ storage: { get: async k => (store.has(k) ? structuredClone(store.get(k)) : undefined), put: async (k, v) => { store.set(k, structuredClone(v)); } } }, env);
   env.GUARD = { idFromName: x => x, get: () => ({ fetch: (u, i) => g.fetch(new Request(u, i)) }) };
-  const ns = syncNs(env);
+  let ns = syncNs(env);
   env.SYNC = ns;
   const S = { down: 0, requests: 0, log: [] };
   const proxy = http.createServer(async (req, res) => {
@@ -447,6 +447,28 @@ async function step(name, f) {
     await sync(b); await idle(b);
     assert.strictEqual(await evalp(b, async () => ((await DB.get('tx', 'tx-c21')) || {}).amount), 2100);
     assert.strictEqual((await tx(b, 'tx-c21')).amount, 2100);
+  });
+
+  await step('C22. 同期サーバーを作り直したとき（中身も登録も消えた）：つなぎ直すと、両方の端末の内容と画像が新しいサーバーに揃う。重複せず、後から足した端末でも画像が見える', async () => {
+    await saveImg(a, 'rc-c22a', 'png'); await saveImg(b, 'rc-c22b', 'pdf'); await putTx(a, { id: 'tx-c22', amount: 2200, payee: '作り直しの店' });
+    for (const p of [a, b, a]) { await sync(p); await idle(p); }
+    await evalp(b, () => DB.delete('images', 'rc-c22a')); // Mac には無い画像（iPhone にだけある）
+    const snap = p => evalp(p, () => ['tx', 'rc'].flatMap(k => [...Store.st[k].values()].map(d => k + d.id + ':' + (d.payee || '') + (d.amount || '') + (d.del ? 'D' : ''))).sort());
+    const before = [await snap(a), await snap(b)], uid = await evalp(a, () => JSON.parse(localStorage.getItem('kh_cloud_state')).uid);
+    store.clear();
+    const g2 = new Guard({ storage: { get: async k => (store.has(k) ? structuredClone(store.get(k)) : undefined), put: async (k, v) => { store.set(k, structuredClone(v)); } } }, env), ns2 = syncNs(env);
+    env.GUARD = { idFromName: x => x, get: () => ({ fetch: (u, i) => g2.fetch(new Request(u, i)) }) }; env.SYNC = ns2; ns = ns2;
+    await sync(a).catch(() => {}); await sync(b).catch(() => {});
+    assert.deepStrictEqual([await snap(a), await snap(b)], before, 'サーバーが空になっただけで端末の内容が変わった');
+    await connect(b, {}); await connect(a, {}); // 画像を持っていない Mac を先につなぐ
+    for (const p of [b, a, b]) { await sync(p); await idle(p); }
+    const uid2 = await evalp(a, () => JSON.parse(localStorage.getItem('kh_cloud_state')).uid); assert.notStrictEqual(uid2, uid);
+    assert.deepStrictEqual([await snap(a), await snap(b)], before);
+    const have = new Set(serverBlobs().map(x => x.path)), want = await evalp(a, async () => { const k = new Set((await DB.getAllKeys('images')).map(String)); return [...Store.st.rc.values()].filter(r => !r.del && k.has(r.id)).map(r => r.id); });
+    assert.deepStrictEqual(want.filter(id => !have.has(uid2 + '/' + encodeURIComponent(id))), [], '新しいサーバーに無い画像がある');
+    assert.ok(want.includes('rc-c22a') && have.has(uid2 + '/rc-c22b'));
+    assert.ok(await evalp(b, async () => { const r = await CloudSync.fetchImage(Store.st.rc.get('rc-c22a')); return !!(r && r.size); }), 'Mac で画像が見えない');
+    assert.strictEqual((await status(a)).pending + (await status(b)).pending, 0);
   });
 
   await step('C12. 最終確認：両方の端末のデータと画像が一致し、欠け・重複が無い。設定画面に同期先と使用量が出る', async () => {
