@@ -11,6 +11,8 @@
 | GitHub（公開と自動テスト） | 不要 | 0円 | — |
 | Claude API での領収書の読み取り | 別の契約（いまは使っていない） | 残高が無くなると止まる | ChatGPT での読み取りか手入力を使う。docs/AI_COST_PLAN.md 4章 |
 
+**Supabase の古い形式の API キー（anon、service_role）の廃止（2027年の初めの予定）は、MY FINANCE に影響しない**（2026-12-28 にコードで確認）。本番の同期は Cloudflare で、Supabase を使っていない。予備の同期（`js/cloud.js` の Supabase の部分、`docs/supabase/`）を将来使うときは、新しい形式の publishable key（`sb_publishable_`）を入れる。
+
 **同期のログインは30日で切れる**（12/28 に始めた分は 1/27 ごろ）。右上に本人確認の案内が出たら、メニュー → 設定 →「iPhone と Mac の同期」→「本人確認」→ Face ID / Touch ID。切れている間の入力も端末に残り、後で送られる。
 
 ## 2. 日付順の本人の操作（MY FINANCE の分）
