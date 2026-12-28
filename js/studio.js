@@ -41,16 +41,19 @@ const StudioCore = (() => {
 
   /* 書き出す内容を決める（何も保存しない）。
      txs: 取引（ごみ箱を含んでもよい）／misc: 遠征（同じ）／ledger: 控えの一覧／period・mode（'trip'＝遠征に結び付いた費用だけ、'all'＝すべての支出） */
-  function plan({ txs, trips, ledger, period, mode, now }) {
+  function plan({ txs, trips, ledger, period, mode, now, held }) {
+    // 両方の端末の直しが食い違い、本人の選択を待っている費用・遠征（K-46）。行を出さないので、取り込み先には前に渡した値が残る
+    const wait = { tx: new Set((held && held.tx) || []), trip: new Set((held && held.trip) || []) };
     const r = range(period), led = readLedger(ledger), tripMap = new Map((trips || []).filter(t => t && !t.del).map(t => [t.id, t]));
     const usable = t => !!String(t.name || '').trim() && isDate(t.start);
-    const live = new Map(), hold = new Set(), notes = { noStart: new Map(), missing: [], bad: [], provisional: 0, refundWait: 0, billDiff: [], late: [], zero: 0, free: 0 };
+    const live = new Map(), hold = new Set(), notes = { noStart: new Map(), missing: [], bad: [], conflict: [], provisional: 0, refundWait: 0, billDiff: [], late: [], zero: 0, free: 0 };
     const liveTxs = (txs || []).filter(t => t && !t.del && t.kind === 'exp');
     for (const t of liveTxs) {
       const trip = t.tripId ? tripMap.get(t.tripId) : null, key = t.id;
       // 開始日の無い遠征は取り込み先が受け付けない。その費用は「結び付け先が無い」扱いにして、本人に知らせる
       if (trip && !usable(trip)) { notes.noStart.set(trip.id, trip); continue; }
       const amt = Math.round(C().eff(t));
+      if (wait.tx.has(t.id) || (t.tripId && wait.trip.has(t.tripId))) { hold.add(key); live.set(key, { t, trip, hold: 'conflict' }); continue; }
       if (C().isMissing(t)) { hold.add(key); live.set(key, { t, trip, hold: 'missing' }); continue; } // 分からない金額を 0円にしない
       if (!isDate(t.date) || amt > MAX_YEN) { hold.add(key); live.set(key, { t, trip, hold: 'bad' }); continue; }
       live.set(key, { t, trip, row: [key, trip ? trip.id : '', t.date, String(t.cat || 'その他').slice(0, 40), amt] });
@@ -76,7 +79,7 @@ const StudioCore = (() => {
         const l = led.last.get(key), want = mode === 'all' && (!isDate(x.t.date) || inRange(x.t.date, r));
         if (x.hold && want) notes[x.hold].push(x.t);
         if (x.hold || !want) {
-          if (!l) continue;
+          if (!l || x.hold === 'conflict') continue; // どちらの内容か決まっていないので、前に渡した値を 0円にも変えない
           if (l[1]) { zero(l); continue; } // 遠征から外した: 前の遠征に金額を残さない
           if (x.hold || !(changed(x) || led.count.get(key) > 1)) continue;
         }
@@ -88,7 +91,7 @@ const StudioCore = (() => {
     }
     // 書き出し済みなのに、いまは対象でない費用（完全削除・ごみ箱・遠征から外した・遠征の削除）→ 同じ ID を 0円で。
     // 期間の外にあるだけの費用は live に残っているので、ここには入らない
-    for (const [key, l] of led.last) if (!live.has(key)) zero(l);
+    for (const [key, l] of led.last) if (!live.has(key) && !wait.tx.has(key) && !wait.trip.has(l[1])) zero(l);
     for (const row of rows) {
       out.push({ id: row[0], event_id: row[1] || FREE, spent_on: row[2], category: row[3], amount_yen: row[4] });
     }
@@ -130,7 +133,15 @@ const StudioCore = (() => {
 })();
 
 const StudioExport = (() => {
-  const make = (period, mode) => StudioCore.plan({ txs: Store.txs(), trips: Store.all('trip'), ledger: Store.all('stexp'), period, mode, now: nowIso() });
+  function held() {
+    const o = { tx: [], trip: [] };
+    if (typeof CloudSync !== 'undefined') for (const c of CloudSync.conflicts()) {
+      const type = Merge.typeOf(c.kind, Store.st[c.kind].get(c.rid)), s = Merge.EXPORTED[type];
+      if (s && c.groups.some(g => s.has(g.id))) o[type].push(c.rid);
+    }
+    return o;
+  }
+  const make = (period, mode) => StudioCore.plan({ held: held(), txs: Store.txs(), trips: Store.all('trip'), ledger: Store.all('stexp'), period, mode, now: nowIso() });
   /* 同期を使っているときは、書き出す前に同期を終わらせる。もう一方の端末の変更や控えが届いていないと、
      古い金額になったり、まだ届いていない費用を「削除された」と見なして 0円にしたりするため。同期が未設定なら何もしない */
   async function syncFirst() {
@@ -157,6 +168,7 @@ const StudioExport = (() => {
     if (n.clock) L.push(['clock', 'この端末の日時が、前回書き出した端末より遅れています。日時の設定を「自動」にしてから書き出してください。PRIVATE STUDIO で古いファイルと判定されることがあります', 1]);
     if (n.billDiff.length) L.push(['bill', '請求書の遠征費総額と、登録した支払いの合計が違います: ' + names(n.billDiff.map(x => x.trip)) + '。予納金の二重計上・登録漏れがないか、遠征の画面で確認してください', 1]);
     if (n.noStart.length) L.push(['nostart', '開始日が無い遠征は書き出せません: ' + names(n.noStart) + '。遠征の編集で開始日を入れてください', 1]);
+    if (n.conflict.length) L.push(['conflict', '両方の端末で違う内容に直され、選択を待っている費用 ' + n.conflict.length + '件は書き出しません（以前に書き出した分は、前の金額が残ります）。ホームの「両方の端末で直したデータ」で選んでから、もう一度書き出してください', 1]);
     if (n.missing.length) L.push(['missing', '円換算未確定 ' + n.missing.length + '件は書き出しません（0円にはしません。以前に書き出した分は、確定するまで前の金額が残ります）', 1]);
     if (n.bad.length) L.push(['bad', '日付または金額を確認できない ' + n.bad.length + '件は書き出しません', 1]);
     if (p.totals.some(t => !t.ok)) L.push(['total', '総費用と一致しない遠征があります: ' + names(p.totals.filter(t => !t.ok)), 1]);

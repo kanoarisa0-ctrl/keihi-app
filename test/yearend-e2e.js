@@ -48,6 +48,8 @@ async function step(name, f) {
   await step('Y2. 確定申告の「要確認」は前年の経費計上日の分（2件）で、押すと2026年の画面が開く', async () => {
     const more = page.locator('#todo-more'); if (await more.count() && await more.isVisible()) await more.click();
     assert.strictEqual(await page.getAttribute('#todo-tax', 'data-count'), '2');
+    // 保存の直後はホームが1回描き直される（scheduleRefresh）。押してから離すまでの間に描き直されるとタップが消えるため、落ち着くのを待つ（TODO.md「描き直し中のタップ」）
+    await page.evaluate(() => new Promise(res => { let el = null, since = 0; const t = setInterval(() => { const now = document.querySelector('#todo-tax'); if (now !== el) { el = now; since = performance.now(); } else if (el && performance.now() - since > 600) { clearInterval(t); res(); } }, 50); }));
     await page.click('#todo-tax .home-todo-main');
     await page.waitForSelector('#tax-xlsx');
     assert.match(await page.textContent('#tax-xlsx'), /2026年/);
