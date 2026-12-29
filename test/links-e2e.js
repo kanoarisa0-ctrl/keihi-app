@@ -75,7 +75,8 @@ async function step(name, f) {
   }
   const sync = page => page.evaluate(() => CloudSync.syncNow()), calls = re => S.log.filter(l => re.test(l)).length;
   const settle = async (...ps) => { for (const p of ps) { await sync(p); await p.waitForFunction(() => { const s = CloudSync.status(); return !s.busy && !s.pending; }); } };
-  const put = (page, t) => page.evaluate(t => Store.put('tx', Object.assign({ kind: 'exp', date: '2027-02-03', cur: 'JPY', rate: 1, cat: '交通費', payee: '架空商店', memo: 'ひみつのメモ' }, Store.st.tx.get(t.id), t)), t);
+  /* 端末への書き込みが終わるまで待つ（待たずに開き直すと、書き込みの途中の記録が無くなることがある） */
+  const put = (page, t) => page.evaluate(async t => { Store.put('tx', Object.assign({ kind: 'exp', date: '2027-02-03', cur: 'JPY', rate: 1, cat: '交通費', payee: '架空商店', memo: 'ひみつのメモ' }, Store.st.tx.get(t.id), t)); await Store.flush(); }, t);
   const go = async (page, hash) => { await page.evaluate(() => { Sheet.closeAll(); location.hash = '#home'; }); await page.waitForTimeout(100); await page.evaluate(h => { location.hash = h; }, hash); };
   /* 設定画面のつながりの欄を、いまの状態で開き直す */
   const links = async (page, sel) => { await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])'); await go(page, '#config'); await page.waitForSelector(sel, { timeout: 10000 }); };

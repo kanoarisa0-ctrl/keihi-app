@@ -90,7 +90,8 @@ const extract = (commit, what) => { const d = fs.mkdtempSync(path.join(os.tmpdir
   }
   const ready = p => p.waitForSelector('#app:not([hidden])', { timeout: 20000 });
   const settle = async (...ps) => { for (const p of ps) { await p.evaluate(() => CloudSync.syncNow()); await p.waitForFunction(() => { const s = CloudSync.status(); return !s.busy && !s.pending; }); assert.strictEqual(await p.evaluate(() => CloudSync.status().lastError), null, '同期の失敗'); } };
-  const put = (p, t) => p.evaluate(t => Store.put('tx', Object.assign({ kind: 'exp', date: '2027-02-03', cur: 'JPY', rate: 1, cat: '交通費', payee: '架空商店', memo: 'ひみつのメモ', method: '架空カード' }, Store.st.tx.get(t.id), t)), t);
+  /* 端末への書き込みが終わるまで待つ。待たずに開き直すと、書き込みの途中の記録が無くなることがある（2026-12-29、WebKit） */
+  const put = (p, t) => p.evaluate(async t => { Store.put('tx', Object.assign({ kind: 'exp', date: '2027-02-03', cur: 'JPY', rate: 1, cat: '交通費', payee: '架空商店', memo: 'ひみつのメモ', method: '架空カード' }, Store.st.tx.get(t.id), t)); await Store.flush(); }, t);
   const yen = (id, y, o) => Object.assign({ id, amount: y, jpy: y }, o);
   const config = async (p, sel, state) => { await p.reload({ waitUntil: 'networkidle' }); await ready(p); await p.evaluate(() => { Sheet.closeAll(); location.hash = '#config'; }); await p.waitForSelector(sel, { timeout: 10000, state }); };
   const connect = async p => {
@@ -111,9 +112,10 @@ const extract = (commit, what) => { const d = fs.mkdtempSync(path.join(os.tmpdir
   const a = await launch('iphone'), b = await launch('mac'), NEW = await a.evaluate(() => APP_VERSION);
 
   await step('L1. 設定が off の間は何も出ない。on にしてつなぐと、結び付いた費用だけが1回ずつ入る', async () => {
-    await a.evaluate(() => { for (const [id, name, start] of [['t1', '架空合宿', '2027-01-20'], ['t2', 'ペンギン遠征', '2027-02-04']]) Store.put('misc', { id, _t: 'trip', name, kind: '大会', start, end: start, city: '架空市B', country: '架空国', memo: 'ひみつ' }); });
+    await a.evaluate(async () => { for (const [id, name, start] of [['t1', '架空合宿', '2027-01-20'], ['t2', 'ペンギン遠征', '2027-02-04']]) Store.put('misc', { id, _t: 'trip', name, kind: '大会', start, end: start, city: '架空市B', country: '架空国', memo: 'ひみつ' }); await Store.flush(); });
     for (const t of [yen('c1', 32000, { tripId: 't1' }), yen('c2', 180000, { tripId: 't2' }), yen('c3', 4000, { tripId: 't1' }), yen('c4', 600, { tripId: 't1' }), yen('n1', 777, { tripId: '' }), yen('i1', 888, { kind: 'inc', tripId: 't1' })]) await put(a, t);
     await connect(a); await connect(b); await settle(a, b);
+    for (const p of [a, b]) assert.deepStrictEqual(await p.evaluate(() => [Store.st.tx.size, Store.all('trip').length]), [6, 2], '端末の中の記録が足りない');
     await config(a, '#lk-root', 'attached'); await a.waitForTimeout(800); assert.strictEqual(await a.locator('#lk-root:not([hidden])').count(), 0); assert.deepStrictEqual(await read(1), { status: 404, error: 'not_found' }); assert.strictEqual(copies, 0);
     await deploy(ROOT, { STUDIO_EXPORT: 'on' }); assert.deepStrictEqual(await read(1), { status: 401, error: 'key_invalid' }, 'つなぐ前に読めた');
     await register(a, 1); const r = await read(1); assert.deepStrictEqual([r.received, r.added], [4, 4]);
@@ -122,9 +124,9 @@ const extract = (commit, what) => { const d = fs.mkdtempSync(path.join(os.tmpdir
   });
 
   await step('L2. 金額の変更・削除・ごみ箱から戻す・遠征の付け替え・結び付けの解除が、同じ ID の1行のまま届く', async () => {
-    await put(a, yen('c1', 30000)); await put(b, { id: 'c2', tripId: 't1' }); await b.evaluate(() => Store.trash('tx', 'c3')); await put(b, { id: 'c4', tripId: '' }); await settle(a, b, a);
+    await put(a, yen('c1', 30000)); await put(b, { id: 'c2', tripId: 't1' }); await b.evaluate(async () => { Store.trash('tx', 'c3'); await Store.flush(); }); await put(b, { id: 'c4', tripId: '' }); await settle(a, b, a);
     assert.deepStrictEqual([(await read(1)).added, inStudio()], [0, { c1: 't1:30000', c2: 't1:180000', c3: 0, c4: 0 }]);
-    await a.evaluate(() => Store.restore('tx', 'c3')); await put(a, { id: 'c2', tripId: 't2' }); await put(a, yen('c4', 650, { tripId: 't2' })); await settle(a, b);
+    await a.evaluate(async () => { Store.restore('tx', 'c3'); await Store.flush(); }); await put(a, { id: 'c2', tripId: 't2' }); await put(a, yen('c4', 650, { tripId: 't2' })); await settle(a, b);
     assert.deepStrictEqual([(await read(1)).added, inStudio()], [0, { c1: 't1:30000', c2: 't2:180000', c3: 't1:4000', c4: 't2:650' }]);
   });
 
@@ -136,7 +138,7 @@ const extract = (commit, what) => { const d = fs.mkdtempSync(path.join(os.tmpdir
 
   await step('L4. 「つながりを切る」と、すぐに読めなくなる。止めている間の変更は、つなぎ直すと追いつく', async () => {
     await cut(a); assert.strictEqual((await read(2)).error, 'key_invalid');
-    const n = copies, was = inStudio(); await put(b, yen('c1', 29000)); await b.evaluate(() => Store.trash('tx', 'c2')); await put(b, yen('c5', 1200, { tripId: 't2' })); await settle(b, a); assert.strictEqual(copies, n, '止めている間に写しを送った'); assert.deepStrictEqual(inStudio(), was);
+    const n = copies, was = inStudio(); await put(b, yen('c1', 29000)); await b.evaluate(async () => { Store.trash('tx', 'c2'); await Store.flush(); }); await put(b, yen('c5', 1200, { tripId: 't2' })); await settle(b, a); assert.strictEqual(copies, n, '止めている間に写しを送った'); assert.deepStrictEqual(inStudio(), was);
     await register(b, 3); const r = await read(3); assert.deepStrictEqual([r.added, r.updated, r.same], [1, 2, 2]);
     assert.deepStrictEqual(inStudio(), { c1: 't1:29000', c2: 0, c3: 't1:4000', c4: 't2:650', c5: 't2:1200' });
   });
@@ -151,7 +153,7 @@ const extract = (commit, what) => { const d = fs.mkdtempSync(path.join(os.tmpdir
     await cut(a); await settle(a, b); const before = [await snap(a), await snap(b)]; assert.strictEqual(before[0], before[1]);
     await deploy(oldWorker); await swap(oldApp, '2.19.0', a, b); assert.deepStrictEqual([await snap(a), await snap(b)], before, '前の版に戻したらデータが変わった');
     assert.ok(![200].includes((await read(3)).status)); await settle(a, b);
-    await put(a, yen('c1', 27000)); await put(b, { id: 'c3', tripId: 't2' }); await b.evaluate(() => Store.trash('tx', 'c5')); await settle(a, b, a); await b.evaluate(() => Store.hardDelete('tx', 'c5')); await settle(b, a);
+    await put(a, yen('c1', 27000)); await put(b, { id: 'c3', tripId: 't2' }); await b.evaluate(async () => { Store.trash('tx', 'c5'); await Store.flush(); }); await settle(a, b, a); await b.evaluate(() => Store.hardDelete('tx', 'c5')); await settle(b, a);
     const mid = await snap(a); assert.strictEqual(await snap(b), mid);
     await deploy(ROOT, { STUDIO_EXPORT: 'on' }); await swap(ROOT, NEW, a, b); await settle(a, b); assert.deepStrictEqual([await snap(a), await snap(b)], [mid, mid], '新しい版にしたらデータが変わった');
     assert.strictEqual((await read(3)).error, 'key_invalid', '切った鍵が、戻した後に使えた'); await register(a, 4); assert.strictEqual((await read(4)).added, 0);
