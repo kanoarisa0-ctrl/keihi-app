@@ -518,12 +518,14 @@ const CloudSync = (() => {
       if (L.baseRev(d, uid) == null && !outbox.has(L.queueKey(kind, d.id))) enqueue(kind, d.id, false);
     }
   }
-  /* サーバーを作り直した後など、画像の保管場所が前の利用者IDのままの領収書：この端末に画像があれば送り直す（画像を持たない端末が先につないだ場合も。2026-12-28） */
+  /* サーバーを作り直した後など、画像の保管場所が前の利用者IDのままの領収書：この端末に画像があれば送り直す（画像を持たない端末が先につないだ場合も。2026-12-28）。
+     画像の無い端末が先に領収書のデータだけを送っていて、保管場所の印がまだ無いものも（画像を含まないバックアップの復元など。2026-12-30） */
   async function enqueueMoved(uid) {
-    const moved = [...Store.st.rc.values()].filter(d => !d.del && d.cloud && d.cloud.path && !L.stored(d, uid) && !outbox.has(L.queueKey('rc', d.id)));
+    const moved = [...Store.st.rc.values()].filter(d => !d.del && (d.cloud ? d.cloud.path && !L.stored(d, uid) : d._sync) && !outbox.has(L.queueKey('rc', d.id)));
     if (!moved.length) return;
     const keys = new Set((await DB.getAllKeys('images')).map(String));
-    for (const d of moved) if (keys.has(String(d.id))) enqueue('rc', d.id, false);
+    // 縮小画像しか無い・読み出せない画像は送れない。鍵があるだけで入れると、同期のたびに同じ領収書を送り続ける
+    for (const d of moved) if (keys.has(String(d.id))) { const r = await localImage(d.id); if (r && r.blob && !outbox.has(L.queueKey('rc', d.id))) enqueue('rc', d.id, false); }
   }
   let purgedSet = null;
   const purged = () => purgedSet || (purgedSet = new Set(ls.get(K_PURGED) || []));
