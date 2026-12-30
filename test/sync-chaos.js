@@ -10,7 +10,7 @@
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const ROOT = path.join(__dirname, '..'), JS = f => fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
 const SRC = ['core.js', 'calc.js', 'billing.js', 'finance.js', 'merge.js', 'store.js', 'cloud.js', 'backup.js'].map(f => JS(f).replace(/^'use strict';/m, '')).join('\n;\n');
-const SCRIPT = new vm.Script('(function(){' + SRC + '\n;return { Store, CloudSync, SyncLogic, Merge, Backup };})()', { filename: 'app.js' });
+const SCRIPT = new vm.Script('(function(){' + SRC + '\n;return { DB, Store, CloudSync, SyncLogic, Merge, Backup };})()', { filename: 'app.js' });
 const rng = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const STORES = ['misc', 'tx', 'rc', 'images', 'snaps', 'syncQueue'];
 const clone = v => (v === undefined ? undefined : structuredClone(v));
@@ -38,7 +38,7 @@ class Device {
       localStorage: { getItem: k => (d.ls.has(k) ? d.ls.get(k) : null), setItem: (k, v) => { if (!life.dead) d.ls.set(k, String(v)); }, removeItem: k => { if (!life.dead) d.ls.delete(k); } },
       navigator: { get onLine() { return d.online; } }, location: { hostname: 'localhost' }, document: { addEventListener() {}, visibilityState: 'visible' },
       Date: D, DB, crypto, structuredClone, TextEncoder, TextDecoder, Blob, URL, AbortController, setInterval: () => 0, clearInterval() {}, clearTimeout: t => clearTimeout(t),
-      setTimeout: (f, ms) => (ms >= 4000 ? 0 : setTimeout(() => { if (!life.dead) f(); }, 0)),
+      setTimeout: (f, ms) => (ms > 4000 || f.name === 'auto' ? 0 : setTimeout(() => { if (!life.dead) f(); }, 0)),
       AI: { loggedIn: () => true, cfg: () => ({ proxyUrl: 'http://localhost', session: { token: 't' } }), setCfg() {} },
       fetch: async (u, o) => { const r = await d.net(d, u, o); if (life.dead) return new Promise(() => {}); return r; },
     };
@@ -64,7 +64,7 @@ const FIELDS = { tx: [['payee', 'payee'], ['memo', 'memo'], ['cat', 'cat'], ['de
 const LAB = process.env.CHAOS_KEEP_GOING;
 
 async function run(seed, mods) {
-  const rand = rng(seed), pick = a => a[Math.floor(rand() * a.length)], { SyncStore, sqliteStorage } = mods;
+  const rand = rng(seed), pick = a => a[Math.floor(rand() * a.length)], { SyncStore, sqliteStorage } = mods, shots = [];
   const servers = new Map(), sv = n => { if (!servers.has(n)) servers.set(n, new SyncStore({ storage: sqliteStorage().storage }, {})); return servers.get(n); };
   let calm = false;
   const net = async (d, url, o) => {
@@ -77,20 +77,32 @@ async function run(seed, mods) {
     if (p === '/v1/sync/me') r = Response.json({ uid: 'U', usage: {} });
     else if (p === '/v1/sync/pull') r = await sv('owner').fetch(new Request('https://s/pull' + u.search, { headers: h }));
     else if (p === '/v1/sync/push') r = await sv('owner').fetch(new Request('https://s/push', { method: 'POST', headers: h, body: o.body }));
-    else throw new Error('unknown ' + p);
+    else if (p.startsWith('/v1/sync/blob/')) { // 画像：容量の予約 → 8つに分けた保存先（worker/src/index.js の handleSync と同じ順番）
+      const path = p.slice(14), qs = '?path=' + encodeURIComponent(path), shard = sv('blob-' + mods.shardOf(path));
+      if (o.method === 'GET') r = await shard.fetch(new Request('https://s/get' + qs, { headers: h }));
+      else {
+        const buf = await o.body.arrayBuffer(); r = await sv('owner').fetch(new Request('https://s/reserve' + qs + '&size=' + buf.byteLength, { method: 'POST', headers: h }));
+        if (r.ok && dice < 0.11) throw new TypeError('lost middle'); // 予約だけ済んで、画像は届いていない
+        if (r.ok) r = await shard.fetch(new Request('https://s/put' + qs, { method: 'POST', headers: Object.assign({ 'content-type': o.body.type }, h), body: buf }));
+      }
+    } else throw new Error('unknown ' + p);
     if (dice < 0.15) throw new TypeError('lost after'); // サーバーでは書き込み済み、返事だけ届かない
     return r;
   };
   const devs = [new Device('iphone', net, 0, rand), new Device('mac', net, pick([0, 0, 90000, -90000, 3600000]), rand)];
   for (const d of devs) await d.boot();
   const backups = [], edits = [], trace = [], say = s => trace.push(s); let n = 0;
-  for (const d of devs) d.onSave = (s, o) => { for (const e of edits) if (!e.saved && e.d === d.name && e.kind === s && e.id === o.id && o[e.f] === e.v) e.saved = true; };
+  for (const d of devs) d.onSave = (s, o) => { if (s === 'rc') { const x = shots.find(y => y.id === o.id); if (x) x.saved = true; } for (const e of edits) if (!e.saved && e.d === d.name && e.kind === s && e.id === o.id && o[e.f] === e.v) e.saved = true; };
   const kindOf = id => (id[0] === 't' ? 'tx' : 'misc');
   const valueSeen = (doc, f, g) => [doc && doc[f], ...(((doc && doc.conf && doc.conf.g && doc.conf.g[g]) || []).map(a => a.v[f]))].filter(v => v != null);
   const steps = 25 + Math.floor(rand() * 40);
   for (let i = 0; i < steps; i++) {
     const d = pick(devs), S = d.app.Store, x = rand();
-    if (x < 0.5) {
+    if (x < 0.05) { // 領収書の撮影：画像を保存し終えてから、領収書のデータを保存する（アプリと同じ順番）
+      const id = 'r' + ++n, text = '画像' + id + '-' + seed, blob = new Blob([text], { type: 'image/jpeg' }), life = d.life;
+      const p = d.app.DB.put('images', { id, blob, mime: 'image/jpeg', size: blob.size }).then(() => { if (life.dead) return; shots.push({ d: d.name, id, text }); S.put('rc', { id, mime: 'image/jpeg', name: id }); return S.written(id); });
+      say(d.name + ' ' + id + ' 撮影'); if (rand() < 0.7) await p;
+    } else if (x < 0.5) {
       const isTrip = rand() < 0.2, id = (isTrip ? 'p' : 't') + Math.floor(rand() * 4), kind = kindOf(id), cur = S.st[kind].get(id);
       const [f, g] = pick(FIELDS[isTrip ? 'trip' : 'tx']), v = 'v' + ++n;
       const base = cur || (isTrip ? { id, _t: 'trip' } : { id, kind: 'exp', date: '2026-12-01', cur: 'JPY', rate: 1, amount: 100, jpy: 100 });
@@ -113,7 +125,7 @@ async function run(seed, mods) {
   }
   calm = true;
   for (const d of devs) { d.online = true; await d.sync(); }
-  for (let k = 0; k < 6; k++) for (const d of devs) { await d.sync(); await d.app.Store.flush(); }
+  for (let k = 0; k < 6; k++) for (const d of devs) { await d.sync(); await d.app.Store.flush(); for (const rc of [...d.app.Store.st.rc.values()]) await d.app.CloudSync.fetchImage(rc); }
   const bad = [];
   const rows = new Map(sv('owner').sql.exec('SELECT kind, id, data FROM records').toArray().map(r => [r.kind + ':' + r.id, JSON.parse(r.data)]));
   const body = x => { if (!x) return 'なし'; const o = Object.assign({}, x); for (const k of ['_sync', 'cloud', 'updated', 'created', 'hist']) delete o[k]; return d0.app.SyncLogic.stable(o); }, d0 = devs[0];
@@ -130,6 +142,13 @@ async function run(seed, mods) {
       if (valueSeen(last, e.f, e.g).includes(e.v)) continue;
       if (list.some(o => o !== e && o.f === e.f && o.saved && o.seen.includes(e.v))) continue;
       bad.push('消えた直し ' + e.d + ' ' + e.id + '.' + e.f + '=' + e.v);
+    }
+  }
+  for (const x of shots) { // 撮影した領収書は、どちらの端末にも画像が揃い、中身が元のまま（領収書のデータを保存する前に終わったものは除く）
+    if (!devs.some(d => d.disk.rc.has(x.id))) { if (x.saved) bad.push('消えた領収書 ' + x.id); continue; }
+    for (const d of devs) {
+      const rc = d.disk.rc.get(x.id), im = d.disk.images.get(x.id);
+      if (!rc) bad.push(d.name + ' に領収書が無い ' + x.id); else if (!im) bad.push(d.name + ' に画像が無い ' + x.id + ' ' + JSON.stringify(rc.cloud || null)); else if (await im.blob.text() !== x.text) bad.push('画像の中身が違う ' + x.id);
     }
   }
   return { bad, trace };
@@ -160,15 +179,16 @@ async function brokenRow({ SyncStore, sqliteStorage }) {
 
 (async () => {
   process.removeAllListeners('warning');
-  const { SyncStore } = await import('../worker/src/sync.js'), { sqliteStorage } = await import('../worker/test/sqlite-do.js');
+  let ended = false; process.on('exit', () => { if (!ended) { console.log('FAIL 同期の荒らし試験: 途中で止まった（終わらない処理がある）'); process.exitCode = 1; } });
+  const { SyncStore, shardOf } = await import('../worker/src/sync.js'), { sqliteStorage } = await import('../worker/test/sqlite-do.js');
   const one = process.env.CHAOS_SEED, n = +process.env.CHAOS_SEEDS || 300;
-  if (!one) { const bad = await brokenRow({ SyncStore, sqliteStorage }); console.log(bad.length ? 'FAIL サーバーの行が壊れたとき\n  ' + bad.join('\n  ') : 'PASS サーバーの行が壊れたとき、端末のデータを空にせず、直すと元に戻る'); if (bad.length) process.exit(1); }
+  if (!one) { const bad = await brokenRow({ SyncStore, sqliteStorage }); console.log(bad.length ? 'FAIL サーバーの行が壊れたとき\n  ' + bad.join('\n  ') : 'PASS サーバーの行が壊れたとき、端末のデータを空にせず、直すと元に戻る'); if (bad.length) { ended = true; process.exit(1); } }
   let ng = 0; const kinds = {};
   for (let s = one ? +one : 1; s <= (one ? +one : n); s++) {
-    const r = await run(s, { SyncStore, sqliteStorage, lose: !process.env.CHAOS_NO_LOSE });
+    const r = await run(s, { SyncStore, sqliteStorage, shardOf, lose: !process.env.CHAOS_NO_LOSE });
     if (one) console.log(r.trace.join('\n'));
     if (r.bad.length) { ng++; const k = r.bad[0].split(' ')[0]; kinds[k] = (kinds[k] || 0) + 1; if (ng <= 5 || one) console.log('NG seed ' + s + '\n  ' + r.bad.join('\n  ')); if (!LAB && ng >= 5) break; }
   }
   console.log(ng ? 'FAIL 同期の荒らし試験: ' + ng + '回で食い違い ' + JSON.stringify(kinds) : 'PASS 同期の荒らし試験 ' + (one ? 1 : n) + '回');
-  process.exit(ng ? 1 : 0);
+  ended = true; process.exit(ng ? 1 : 0);
 })();
