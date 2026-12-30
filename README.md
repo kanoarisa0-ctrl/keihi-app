@@ -4,7 +4,7 @@
 **外部サービス・アカウント登録は一切不要**。Safari で URL を開いてホーム画面に追加するだけで使い始められます。
 
 > **開発者へ**: 現状と次の作業は [HANDOFF.md](HANDOFF.md)、ルールは [CLAUDE.md](CLAUDE.md)。本番は `main`（v2.14.1）、統合ブランチは `develop`（2026-12-10〜。進め方は [PROGRESS.md](PROGRESS.md)）。
-> 資料: [USER_GUIDE](USER_GUIDE.md)（使い方）／[DATA_SCHEMA](DATA_SCHEMA.md)／[BACKUP_GUIDE](BACKUP_GUIDE.md)／[TEST_GUIDE](TEST_GUIDE.md)／[DEPLOYMENT_GUIDE](DEPLOYMENT_GUIDE.md)／[SECURITY](SECURITY.md)／[CHANGELOG](CHANGELOG.md)
+> 資料: [USER_GUIDE](USER_GUIDE.md)（使い方）／[OPERATIONS](docs/OPERATIONS.md)（毎月・毎年の作業）／[RECOVERY](docs/RECOVERY.md)（困ったとき）／[LEGAL_NOTES](docs/legal/LEGAL_NOTES.md)（領収書の保存・個人情報）／[DATA_SCHEMA](DATA_SCHEMA.md)／[BACKUP_GUIDE](BACKUP_GUIDE.md)／[TEST_GUIDE](TEST_GUIDE.md)／[DEPLOYMENT_GUIDE](DEPLOYMENT_GUIDE.md)／[SECURITY](SECURITY.md)／[CHANGELOG](CHANGELOG.md)
 
 
 ## ホーム画面のアイコンを「MY FINANCE」に変える手順（データを失わない方法）
