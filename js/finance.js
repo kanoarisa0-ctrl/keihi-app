@@ -642,7 +642,7 @@ const Fin = (() => {
       case 'rate': return fx ? t.rate : '';
       case 'jpy': return C().isMissing(t) ? '' : t.jpy || 0;
       case 'billed': return t.billed || '';
-      case 'claim': return C().isMissing(t) ? '円換算未確定' : C().eff(t);
+      case 'claim': return C().isMissing(t) ? '円換算未確定' : C().claimOf(t);
       case 'jpyStatus': return JPY_STATUS_LABEL[jpyStatus(t)];
       case 'method': return t.method || '';
       case 'burden': return (ctx.burdenLabel && ctx.burdenLabel[t.burden]) || '';
@@ -676,8 +676,8 @@ const Fin = (() => {
       rcs.forEach((rc, k) => files.push({ rc, name: names[k], no }));
       return { t, no, files: names };
     });
-    const total = items.reduce((s, it) => s + C().eff(it.t), 0);
-    const byCat = new Map(); items.forEach(it => { const k = it.t.cat || '未分類'; const o = byCat.get(k) || { n: 0, v: 0 }; o.n++; o.v += C().eff(it.t); byCat.set(k, o); });
+    const total = items.reduce((s, it) => s + C().claimOf(it.t), 0);
+    const byCat = new Map(); items.forEach(it => { const k = it.t.cat || '未分類'; const o = byCat.get(k) || { n: 0, v: 0 }; o.n++; o.v += C().claimOf(it.t); byCat.set(k, o); });
     const summary = [['精算書', opt.title || ''], ['提出先', tpl.recipient || ''], ['対象', opt.scopeLabel || ''], ['期間', opt.period || ''], ['テンプレート', tpl.name], ['件数', items.length], ['合計金額(円)', total], ['作成日', opt.today || '']]
       .map(([k, v]) => ({ '項目': k, '内容': v }));
     const nProv = items.filter(it => jpyStatus(it.t) === 'provisional').length, nMiss = items.filter(it => jpyStatus(it.t) === 'missing').length;
@@ -686,7 +686,7 @@ const Fin = (() => {
     summary.push({ '項目': '', '内容': '' }, { '項目': '【カテゴリー別】', '内容': '' });
     [...byCat].sort((a, b) => b[1].v - a[1].v).forEach(([k, o]) => summary.push({ '項目': k + '（' + o.n + '件）', '内容': o.v }));
     if (g !== 'none' && g !== 'cat') {
-      const by = new Map(); items.forEach(it => { const k = groupKey(it.t, g, ctx); by.set(k, (by.get(k) || 0) + C().eff(it.t)); });
+      const by = new Map(); items.forEach(it => { const k = groupKey(it.t, g, ctx); by.set(k, (by.get(k) || 0) + C().claimOf(it.t)); });
       summary.push({ '項目': '', '内容': '' }, { '項目': '【' + (GROUP_BY.find(x => x[0] === g) || [])[1] + '】', '内容': '' });
       [...by].forEach(([k, v]) => summary.push({ '項目': k, '内容': v }));
     }

@@ -343,9 +343,9 @@ const Assist = {
     const co = Store.st.settings.company || '';
     let text;
     if (kind === 'settle') {
-      const total = sum(ctx.txs, Calc.eff);
+      const total = sum(ctx.txs, Calc.claimOf);
       text = '件名: 経費精算のお願い（' + ctx.batch.title + '）\n\n' + (co ? co + '\n' : '') + 'ご担当者様\n\nお疲れ様です。\n下記のとおり立替経費の精算をお願いいたします。\n\n■ 申請名: ' + ctx.batch.title + '\n■ 件数: ' + ctx.txs.length + '件\n■ 合計金額: ' + yen(total) + '\n\n【明細】\n' +
-        ctx.txs.map(t => '・' + fmtDate(t.date) + ' ' + (t.payee || '') + ' ' + (t.desc || t.cat || '') + ' ' + yenOf(t) + (t.cur !== 'JPY' ? '（' + money(t.amount, t.cur) + '）' : '')).join('\n') + '\n\n領収書と明細を添付いたします。\nご確認のほど、よろしくお願いいたします。';
+        ctx.txs.map(t => '・' + fmtDate(t.date) + ' ' + (t.payee || '') + ' ' + (t.desc || t.cat || '') + ' ' + (Calc.claimOf(t) !== Calc.eff(t) ? yen(Calc.claimOf(t)) + '（支払額 ' + yen(Calc.eff(t)) + ' から自己負担分を除く）' : yenOf(t)) + (t.cur !== 'JPY' ? '（' + money(t.amount, t.cur) + '）' : '')).join('\n') + '\n\n領収書と明細を添付いたします。\nご確認のほど、よろしくお願いいたします。';
     } else {
       const t = ctx.tx;
       text = '件名: ご入金状況の確認のお願い\n\n' + (t.payee || '') + ' ご担当者様\n\nいつもお世話になっております。\n下記の件につきまして、ご入金状況を確認させていただきたくご連絡いたしました。\n\n■ 内容: ' + (t.desc || t.cat || '') + '\n■ 金額: ' + yen(t.jpy) + '\n■ 発生日: ' + fmtDate(t.date) + (t.dueDate ? '\n■ お支払い予定日: ' + fmtDate(t.dueDate) : '') + '\n\n行き違いでご入金済みの場合は、何卒ご容赦ください。\nお手数をおかけしますが、ご確認のほどよろしくお願いいたします。';

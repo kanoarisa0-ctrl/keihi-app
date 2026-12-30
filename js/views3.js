@@ -963,7 +963,7 @@ function openSettleExport(init) {
   const drawPreview = () => {
     clear(preview);
     const { ok, ng } = compute(), tpl = tpls.find(t => t.id === st.tplId) || tpls[0];
-    preview.append(h('div', { class: 'stats' }, stat('出力する件数', ok.length + '件'), stat('合計金額', yen(sum(ok, Calc.eff))), stat('対象外', ng.length + '件', { tone: ng.length ? 'warn' : '', sub: '精算済み・他の申請に含まれる取引' })),
+    preview.append(h('div', { class: 'stats' }, stat('出力する件数', ok.length + '件'), stat('合計金額', yen(sum(ok, Calc.claimOf))), stat('対象外', ng.length + '件', { tone: ng.length ? 'warn' : '', sub: '精算済み・他の申請に含まれる取引' })),
       h('p', { class: 'note', text: '出力: Excel（サマリー・' + (tpl.sheetName || '精算明細') + '・領収書一覧）と、領収書の画像・PDFをまとめたZIP。ZIP内のファイル名はExcelの「領収書ファイル名」と同じです。' + (tpl.recipient ? '提出先: ' + tpl.recipient : '') }));
     const nProv = ok.filter(t => Fin.jpyStatus(t) === 'provisional').length, nMiss = ok.filter(t => Fin.jpyStatus(t) === 'missing').length;
     if (nProv || nMiss) preview.append(h('p', { class: 'note warn-note', id: 'se-fx-warn', text: '外貨の支出のうち ' + (nProv ? nProv + '件は為替レートによる暫定額' : '') + (nProv && nMiss ? '、' : '') + (nMiss ? nMiss + '件は為替レート未確定（0円）' : '') + 'です。カード明細を取り込むと実際の円の請求額で確定します。テンプレートに「円換算の状態」列を加えると、明細に確定・暫定が表示されます。' }));

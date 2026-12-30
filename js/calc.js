@@ -18,13 +18,22 @@ const Calc = (() => {
   const isProvisional = t => !!t && !!t.cur && t.cur !== 'JPY' && !(t.billed > 0) && t.jpy > 0 && (t.kind === 'exp' && isCardPay(t) || !!(t.fxSource && t.fxSource.provisional) || !(t.rate > 0));
   /* 一部だけ受け取った立替（精算済みにはしていない）。settle.got は受け取った合計（受け取りごとの記録は申請の batch.got） */
   const gotOf = t => (isAdv(t) && t.settle && t.settle.status !== 'settled' && t.settle.got > 0) ? t.settle.got : 0;
+  /* 立替で申請する額。最終的な自己負担額（selfJpy）は会社などに請求しないので除く。
+     settle.net の無い申請済み・精算済み（この扱いより前の申請）は、提出した額を変えないため支払額のまま */
+  const isNet = t => !t.settle || !t.settle.status || t.settle.status === 'unfiled' || t.settle.net === true;
+  const claimOf = t => isAdv(t) && isNet(t) && t.selfJpy > 0 ? Math.max(0, eff(t) - t.selfJpy) : eff(t);
+  const isNetClaim = t => isAdv(t) && isNet(t) && t.selfJpy > 0;
   const settledAmt = t => (isAdv(t) && t.settle && t.settle.status === 'settled')
-    ? (t.settle.amount != null ? t.settle.amount : eff(t)) : gotOf(t);
+    ? (t.settle.amount != null ? t.settle.amount : claimOf(t)) : gotOf(t);
   /* 最終的な自己負担額。selfJpy が明示されていればそれを優先 */
   function selfOf(t) {
     if (t.kind !== 'exp') return 0;
-    // 返金で実際の支払額が自己負担額より少なくなったら、支払額まで（全額返金された支出を、自己負担や申告の経費に残さない。CHANGELOG 101）
-    if (t.selfJpy != null && t.selfJpy !== '') return t.refundJpy > 0 ? Math.min(+t.selfJpy, eff(t)) : +t.selfJpy;
+    if (t.selfJpy != null && t.selfJpy !== '') {
+      // 返金で実際の支払額が自己負担額より少なくなったら、支払額まで（全額返金された支出を、自己負担や申告の経費に残さない。CHANGELOG 101）
+      const own = t.refundJpy > 0 ? Math.min(+t.selfJpy, eff(t)) : +t.selfJpy;
+      // 自己負担を除いて申請し、さらに差額が出たときは、その差額も自己負担に入れる
+      return isAdv(t) && t.settle && t.settle.status === 'settled' && t.settle.net ? Math.max(own, eff(t) - settledAmt(t)) : own;
+    }
     if (t.burden === 'company') return 0;
     if (isAdv(t)) return (t.settle && t.settle.status === 'settled') ? Math.max(0, eff(t) - settledAmt(t)) : 0;
     return eff(t);
@@ -37,8 +46,8 @@ const Calc = (() => {
     return t.burden === 'adv_company' && t.settle && t.settle.status === 'settled' ? Math.min(rest, settledAmt(t)) : rest;
   };
   /* 精算後の返金などで、受け取った精算額が実際の支払額を上回った分（会社などへ返す必要がある金額） */
-  const overpaid = t => (t.kind === 'exp' && isAdv(t) && t.settle && t.settle.status === 'settled') ? Math.max(0, settledAmt(t) - eff(t)) : 0;
-  const unsettledOf = t => (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) ? Math.max(0, eff(t) - gotOf(t)) : 0;
+  const overpaid = t => (t.kind === 'exp' && isAdv(t) && t.settle && t.settle.status === 'settled') ? Math.max(0, settledAmt(t) - claimOf(t)) : 0;
+  const unsettledOf = t => (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) ? Math.max(0, claimOf(t) - gotOf(t)) : 0;
   const taxAmt = t => t.kind === 'exp' ? Math.round(selfOf(t) * ((t.taxRatio == null ? 100 : t.taxRatio) / 100)) : (t.jpy || 0);
 
   /* 個人収支に含めるか（管理区分が「個人」以外のプロジェクトは除外） */
@@ -196,11 +205,11 @@ const Calc = (() => {
   /* 精算額をまとめて記録したとき、各取引へ按分（端数は最後の1件で調整） */
   function prorate(txs, total) {
     // 円換算が未確定の取引には按分しない（null。金額が分からないものに 0 円を記録しない）
-    const known = txs.filter(t => !isMissing(t)), base = known.reduce((s, t) => s + eff(t), 0);
+    const known = txs.filter(t => !isMissing(t)), base = known.reduce((s, t) => s + claimOf(t), 0);
     if (!base) return txs.map(t => (isMissing(t) ? null : 0));
     const last = known[known.length - 1];
     let acc = 0;
-    return txs.map(t => { if (isMissing(t)) return null; const v = t === last ? total - acc : Math.round(total * eff(t) / base); acc += v; return v; });
+    return txs.map(t => { if (isMissing(t)) return null; const v = t === last ? total - acc : Math.round(total * claimOf(t) / base); acc += v; return v; });
   }
   /* ---- ホームの「やること」・取引一覧の絞り込み（#tx?f=...）で使う判定。どちらも同じ定義を使う ---- */
   const isCardMethod = m => /カード|クレジット/.test(String(m || ''));
@@ -225,7 +234,7 @@ const Calc = (() => {
       if (TX_FLAGS.review(t, td)) { r.review++; if (!t.cat) r.noCat++; if (!String(t.payee || '').trim()) r.noPayee++; if (td && t.date > td) r.future++; }
       if (TX_FLAGS.ratemissing(t)) r.ratemissing++;
       if (TX_FLAGS.cardbill(t)) { r.cardbill++; r.cardbillAmt += t.jpy || 0; }
-      if (TX_FLAGS.unfiled(t)) { r.unfiled++; if (isMissing(t)) r.unfiledMiss++; else r.unfiledAmt += eff(t); if (t.burden === 'adv_other') r.unfiledOther++; }
+      if (TX_FLAGS.unfiled(t)) { r.unfiled++; if (isMissing(t)) r.unfiledMiss++; else r.unfiledAmt += claimOf(t); if (t.burden === 'adv_other') r.unfiledOther++; }
       if (TX_FLAGS.unsettled(t)) { r.unsettled++; if (isMissing(t)) r.unsettledMiss++; else r.unsettledAmt += unsettledOf(t); if (settleSt(t) === 'filed') r.filed++; else r.checking++; }
       if (TX_FLAGS.unpaid(t)) { r.unpaid++; if (isMissing(t)) r.unpaidMiss++; else r.unpaidAmt += t.jpy || 0; if (t.dueDate && td && t.dueDate < td) { r.late++; r.lateAmt += t.jpy || 0; } }
       if (TX_FLAGS.billunpaid(t)) { r.billunpaid++; if (!isMissing(t)) r.billunpaidAmt += eff(t); if (t.dueDate && td && t.dueDate <= soon) { r.billDue++; if (t.dueDate < td) r.billOverdue++; } }
@@ -233,6 +242,6 @@ const Calc = (() => {
     }
     return r;
   }
-  return { isAdv, isUnpaidExp, bookDateOf, isMissing, isProvisional, isCardPay, overpaid, eff, selfOf, companyOf, settledAmt, gotOf, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
+  return { isAdv, isUnpaidExp, bookDateOf, isMissing, isProvisional, isCardPay, overpaid, eff, selfOf, companyOf, claimOf, isNetClaim, settledAmt, gotOf, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;

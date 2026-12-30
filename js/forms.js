@@ -373,7 +373,7 @@ function openTxForm(kind, existing, pre) {
     }
     const setMethod = fMethod.set; fMethod.set = v => { setMethod(v); onMethodChange(v); }; // 遠征・読み取りで自動選択されたときも表示を合わせる
     fSettleDate = inp('f-settle-date', 'date', (t.settle && t.settle.date) || '');
-    fSettleAmt = inp('f-settle-amt', 'text', t.settle && t.settle.amount != null ? t.settle.amount : '', { inputmode: 'numeric', placeholder: '空欄なら支払額と同額' });
+    fSettleAmt = inp('f-settle-amt', 'text', t.settle && t.settle.amount != null ? t.settle.amount : '', { inputmode: 'numeric', placeholder: '空欄なら申請額と同額' });
     settleExtra = h('div', { class: 'grid2', hidden: !(t.settle && t.settle.status === 'settled') }, field('精算日', fSettleDate), field('精算金額（円）', fSettleAmt));
     fSettle = pickGrid('f-settle', SETTLE, (t.settle && t.settle.status) || 'unfiled', { onChange: v => { settleExtra.hidden = v !== 'settled'; if (v === 'settled' && !fSettleDate.value) fSettleDate.value = today(); } });
     settleField = h('div', { hidden: !Calc.isAdv(t) }, field('精算状況', fSettle), settleExtra);
@@ -630,6 +630,8 @@ function openTxForm(kind, existing, pre) {
       if (Calc.isAdv(o)) {
         const prev = (existing && existing.settle) || {};
         o.settle = Object.assign({}, prev, { status: fSettle.value });
+        // 未申請から進めるときに、自己負担を除いた額で申請したことを残す（すでに申請した分の額は変えない）
+        if (!prev.status || prev.status === 'unfiled') { delete o.settle.net; if (fSettle.value !== 'unfiled' && o.selfJpy > 0) o.settle.net = true; }
         if (fSettle.value === 'settled') { o.settle.date = fSettleDate.value || today(); o.settle.amount = fSettleAmt.value.trim() === '' ? null : num(fSettleAmt.value); }
       } else o.settle = null;
       billBox.apply(o);
