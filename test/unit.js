@@ -1753,7 +1753,7 @@ t('PRIVATE STUDIO の写し: 選択を待っている費用は on_hold に入れ
   assert.deepStrictEqual(c.on_hold.map(x => [x.kind, x.id, x.since]).sort(), [['cost', 't1', 'T1'], ['cost', 't2', 'T2'], ['cost', 't3', 'TB'], ['event', 'b', 'TB']]);
   assert.deepStrictEqual([c.live, c.merged], [['a', 'b', 'c'], []]);
 });
-t('請求を内訳ごとに分けても、自己負担額・精算額・カード請求額・手数料・返金予定額が内訳の数だけ重複しない（CHANGELOG 91）', () => {
+t('請求を内訳ごとに分けても、自己負担額・精算額・カード請求額・手数料・返金予定額が内訳の数だけ重複しない（CHANGELOG 95）', () => {
   const B = require('../js/billing.js');
   const base = { id: 'd', kind: 'exp', cur: 'JPY', rate: 1, date: '2026-10-01', payee: 'テスト協会', amount: 100001, jpy: 100001, burden: 'self', tax: 'review', bill: { stage: 'deposit', refundDue: 5000, breakdown: [{ item: 'A', amount: 60000 }, { item: 'B', amount: 30000 }, { item: 'C', amount: 10000 }] } };
   const add = (l, f) => l.reduce((n, x) => n + f(x), 0);
@@ -1763,7 +1763,7 @@ t('請求を内訳ごとに分けても、自己負担額・精算額・カー�
     assert.deepStrictEqual(l.map(o => !!o.conf), [true, false, false], '選択待ちの印は元の支出だけ');
   }
 });
-t('カード明細：反映の途中でアプリが終わり、取り込み済みの行の記録だけが残らなかったときも、同じ行を二重に登録しない（CHANGELOG 92）', () => {
+t('カード明細：反映の途中でアプリが終わり、取り込み済みの行の記録だけが残らなかったときも、同じ行を二重に登録しない（CHANGELOG 96）', () => {
   const line = { idx: 0, row: 1, date: '2026-12-01', payee: 'テスト商店', amount: 1200, foreign: 0, cur: '', fp: 'fpX' };
   const plan = Fin.buildApply([{ line, status: 'none' }], new Map([[0, 'new']]), () => null, { at: 'x', impId: 'imp', newId: i => 'n' + i });
   assert.strictEqual(Fin.matchStatement([line], plan.creates, {}, {})[0].status, 'done');
