@@ -1756,6 +1756,21 @@ t('PRIVATE STUDIO の写し: 選択を待っている費用は on_hold に入れ
   assert.deepStrictEqual(c.on_hold.map(x => [x.kind, x.id, x.since]).sort(), [['cost', 't1', 'T1'], ['cost', 't2', 'T2'], ['cost', 't3', 'TB'], ['event', 'b', 'TB']]);
   assert.deepStrictEqual([c.live, c.merged], [['a', 'b', 'c'], []]);
 });
+t('会社への立替に自己負担額を入れ、その分を除いた額で精算されたとき、会社負担から自己負担を二重に引かない（CHANGELOG 100）', () => {
+  const T = (x, b) => Object.assign({ kind: 'exp', cur: 'JPY', jpy: 10000, burden: b || 'adv_company', selfJpy: 3000 }, x), v = t => [Calc.selfOf(t), Calc.companyOf(t)];
+  for (const settle of [undefined, { status: 'filed' }, { status: 'settled' }, { status: 'settled', amount: 7000 }, { status: 'settled', amount: 10000 }]) assert.deepStrictEqual(v(T({ settle })), [3000, 7000], JSON.stringify(settle));
+  assert.deepStrictEqual(v(T({ settle: { status: 'settled', amount: 6000 } })), [3000, 6000]);
+  assert.deepStrictEqual(v(T({}, 'company')), [3000, 7000]); assert.deepStrictEqual(v(T({ selfJpy: null, settle: { status: 'settled', amount: 8000 } })), [2000, 8000]);
+  assert.deepStrictEqual(v(T({ selfJpy: 20000 })), [20000, 0]);
+});
+t('返金で支払額が自己負担額より少なくなったら、自己負担・申告の経費は支払額まで。修正履歴に返金と経費計上日も残る（CHANGELOG 101・102）', () => {
+  for (const [burden, w] of [['self', 0], ['company', 0], ['adv_company', 0]]) for (const [r, s] of [[0, 3000], [5000, 3000], [8000, 2000], [10000, w]]) {
+    const x = { id: 'r', kind: 'exp', date: '2027-01-02', cur: 'JPY', jpy: 10000, burden, selfJpy: 3000, refundJpy: r, tax: 'target', cat: 'x' };
+    assert.deepStrictEqual([Calc.selfOf(x), Calc.taxAmt(x), Calc.taxReport([x], {}, 2027).miscExpense], [s, s, s], burden + r); assert.ok(Calc.selfOf(x) + Calc.companyOf(x) <= Calc.eff(x));
+  }
+  assert.strictEqual(Calc.selfOf({ kind: 'exp', cur: 'EUR', jpy: 0, selfJpy: 3000 }), 3000, '円換算が未確定でも、入力した自己負担額は使う');
+  assert.deepStrictEqual(Fin.histDiff({ date: '2026-12-30', jpy: 100 }, { date: '2026-12-30', jpy: 100, bookDate: '2027-01-05', refundJpy: 40 }), { refundJpy: [null, 40], bookDate: [null, '2027-01-05'] });
+});
 t('請求を内訳ごとに分けても、自己負担額・精算額・カード請求額・手数料・返金予定額が内訳の数だけ重複しない（CHANGELOG 95）', () => {
   const B = require('../js/billing.js');
   const base = { id: 'd', kind: 'exp', cur: 'JPY', rate: 1, date: '2026-10-01', payee: 'テスト協会', amount: 100001, jpy: 100001, burden: 'self', tax: 'review', bill: { stage: 'deposit', refundDue: 5000, breakdown: [{ item: 'A', amount: 60000 }, { item: 'B', amount: 30000 }, { item: 'C', amount: 10000 }] } };

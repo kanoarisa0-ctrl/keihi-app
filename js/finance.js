@@ -745,13 +745,13 @@ const Fin = (() => {
     if ((t.tax || 'review') === 'review') r.push('確定申告の区分が要確認');
     if (!t.cat) r.push('カテゴリー未設定');
     if (t.kind === 'exp' && !(t.receiptIds || []).length) r.push('領収書なし');
-    if (t.rateMissing) r.push('為替レート未確定');
+    if (t.rateMissing || C().isMissing(t)) r.push('為替レート未確定');
     return r;
   }
 
   /* ---------- 確定申告の修正履歴 ----------
      取引の保存時に、申告に関わる項目の変更（前→後）を取引自身の hist に残す（最新20件。同期・バックアップにそのまま含まれる） */
-  const HIST_FIELDS = [['date', '日付'], ['amount', '金額'], ['cur', '通貨'], ['jpy', '円換算'], ['billed', '確定請求額'], ['payee', '支払先'], ['cat', 'カテゴリー'],
+  const HIST_FIELDS = [['date', '日付'], ['amount', '金額'], ['cur', '通貨'], ['jpy', '円換算'], ['billed', '確定請求額'], ['refundJpy', '返金'], ['bookDate', '経費計上日'], ['payee', '支払先'], ['cat', 'カテゴリー'],
     ['tax', '確定申告'], ['taxRatio', '算入割合'], ['burden', '負担区分'], ['selfJpy', '自己負担額'], ['incCls', '収入区分'], ['incType', '収入の種類'], ['del', '削除']];
   const HIST_MAX = 20;
   const blank = v => v == null || v === '';
