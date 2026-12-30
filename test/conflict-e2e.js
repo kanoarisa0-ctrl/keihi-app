@@ -180,9 +180,9 @@ async function step(name, f) {
     await b.reload(); await b.waitForSelector('#app:not([hidden])'); await openTodo(b); assert.strictEqual(await pill(b), '要確認 1件');
     await b.click('#cf-money-0'); await edit(a, 'n3', { amount: 700, jpy: 700 }); await both();
     await b.click('#cf-save'); await b.waitForFunction(() => /¥700/.test(document.querySelector('#cf-money-cur').textContent)); assert.strictEqual((await get(b, 'n3')).amount, 700, '届いた直しを上書きした');
-    await evalp(b, () => { window.__put = DB.put; DB.put = (k, o) => (k === 'tx' ? Promise.reject(new Error('架空の容量不足')) : window.__put(k, o)); });
+    await evalp(b, () => { window.__put = DB.put; window.__putAll = DB.putAll; const bad = () => Promise.reject(new Error('架空の容量不足')); DB.put = (k, o) => (k === 'tx' ? bad() : window.__put(k, o)); DB.putAll = l => (l.some(x => x[0] === 'tx') ? bad() : window.__putAll(l)); });
     await b.click('#cf-money-0'); await b.click('#cf-save'); await b.waitForFunction(() => /保存できませんでした/.test(document.body.textContent)); assert.ok(await b.$('#cf-body'));
-    await evalp(b, () => { DB.put = window.__put; }); await b.reload(); await b.waitForSelector('#app:not([hidden])');
+    await evalp(b, () => { DB.put = window.__put; DB.putAll = window.__putAll; }); await b.reload(); await b.waitForSelector('#app:not([hidden])');
     const t = await get(b, 'n3'); assert.ok(t.amount === 700 && t.conf.g.money.length, '保存に失敗した後、残していた値を失った');
     await openTodo(b); await b.click('#cf-money-cur'); await b.click('#cf-save'); await gone(b); await both(); assert.deepStrictEqual(await left(), [0, 0]);
   });
