@@ -318,18 +318,33 @@ App.views.receipts = (root, params) => {
 function settleRows(txs) {
   return txs.map(t => { const trip = misc(t.tripId); return { '利用日': t.date, '支払先': t.payee || '', '内容': t.desc || '', 'カテゴリー': t.cat || '', '大会・遠征': trip ? trip.name : '', '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': Calc.isMissing(t) ? '' : t.jpy, 'カード請求額': t.billed || '', '精算対象額(円)': Calc.isMissing(t) ? '円換算未確定' : Calc.eff(t), '円換算の状態': Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)], '支払い方法': t.method || '', '領収書': (t.receiptIds || []).length ? 'あり' : 'なし', '精算状況': SETTLE_LABEL[(t.settle && t.settle.status) || 'unfiled'], '精算日': (t.settle && t.settle.date) || '', 'メモ': t.memo || '' }; });
 }
+/* 申請のうち、すでに受け取った合計（一部だけ精算されたとき。残りは未精算のまま） */
+const batchGot = b => sum(b.got || [], g => +g.amount || 0);
 function applyBatch(batch, patch) {
   const b = Store.put('misc', Object.assign({}, batch, patch));
   const txs = b.txIds.map(id => Store.st.tx.get(id)).filter(t => t && !t.del);
-  const shares = b.status === 'settled' ? Calc.prorate(txs, b.amount != null ? b.amount : sum(txs, Calc.eff)) : [];
-  txs.forEach((t, i) => Store.put('tx', Object.assign({}, t, { settle: { status: b.status, batchId: b.id, date: b.status === 'settled' ? b.settledDate : null, amount: b.status === 'settled' ? shares[i] : null } })));
+  const shares = b.status === 'settled' ? Calc.prorate(txs, b.amount != null ? b.amount : sum(txs, Calc.eff)) : [], got = b.status !== 'settled' && batchGot(b) ? Calc.prorate(txs, batchGot(b)) : [];
+  txs.forEach((t, i) => Store.put('tx', Object.assign({}, t, { settle: Object.assign({ status: b.status, batchId: b.id, date: b.status === 'settled' ? b.settledDate : null, amount: b.status === 'settled' ? shares[i] : null }, got[i] > 0 ? { got: got[i] } : {}) })));
   return b;
 }
 function openSettleDone(batch) {
-  const txs = batch.txIds.map(id => Store.st.tx.get(id)).filter(Boolean), total = sum(txs, Calc.eff);
-  const d = inp('sd-date', 'date', today()), a = inp('sd-amt', 'text', total, { inputmode: 'numeric' });
-  const s = Sheet.open({ title: '精算済みにする', body: h('div', { class: 'form' }, h('p', { class: 'note', text: batch.title + '（' + txs.length + '件・申請額 ' + yen(total) + '）' }), field('精算日', d), field('精算された金額（円）', a, '申請額と異なる場合は差額が自己負担として按分されます')),
-    footer: h('button', { type: 'button', class: 'btn primary big', id: 'sd-ok', text: '精算済みとして記録', onclick: () => { applyBatch(batch, { status: 'settled', settledDate: d.value || today(), amount: String(a.value).trim() === '' ? null : num(a.value) /* 空欄は「申請額どおり」（0円扱いにしない） */ }); s.close(); toast('精算済みにしました', 'ok'); } }) });
+  const txs = batch.txIds.map(id => Store.st.tx.get(id)).filter(Boolean), total = sum(txs, Calc.eff), got = batchGot(batch), left = Math.max(0, total - got);
+  const d = inp('sd-date', 'date', today()), a = inp('sd-amt', 'text', left, { inputmode: 'numeric' });
+  // 申請額より少ないとき：残りを後で受け取るのか、受け取らない（差額は自己負担）のかを本人が選ぶ。選ぶまで記録しない
+  const rest = seg('sd-rest', [['later', '残りは後で受け取る'], ['self', '差額は自己負担']], '', () => {}), restNote = h('small', { class: 'note' }), restBox = h('div', { class: 'field', id: 'sd-rest-box', hidden: true }, h('span', { class: 'field-label', text: '残りの金額' }), restNote, rest);
+  const short = () => (String(a.value).trim() === '' ? 0 : Math.max(0, left - num(a.value)));
+  const upd = () => { restBox.hidden = !short(); restNote.textContent = '申請額より ' + yen(short()) + ' 少ない金額です'; }; a.addEventListener('input', upd);
+  const save = () => {
+    const v = String(a.value).trim() === '' ? null : num(a.value), date = d.value || today(); // 空欄は「残り全部」（0円扱いにしない）
+    if (short() && !rest.value) { toast('残りを後で受け取るか、差額を自己負担にするかを選んでください', 'err'); return; }
+    if (short() && rest.value === 'later') {
+      if (!(v > 0)) { toast('受け取った金額を入力してください', 'err'); return; }
+      applyBatch(batch, { got: (batch.got || []).concat([{ date, amount: v }]) }); s.close(); toast('一部の受け取りを記録しました（残り ' + yen(short()) + '）', 'ok'); return;
+    }
+    applyBatch(batch, { status: 'settled', settledDate: date, amount: v == null ? (got ? total : null) : got + v }); s.close(); toast('精算済みにしました', 'ok');
+  };
+  const s = Sheet.open({ title: '精算済みにする', body: h('div', { class: 'form' }, h('p', { class: 'note', text: batch.title + '（' + txs.length + '件・申請額 ' + yen(total) + (got ? '・受け取り済み ' + yen(got) + '・残り ' + yen(left) : '') + '）' }), field('精算日', d), field(got ? '今回受け取った金額（円）' : '精算された金額（円）', a), restBox),
+    footer: h('button', { type: 'button', class: 'btn primary big', id: 'sd-ok', text: '記録する', onclick: save }) });
 }
 App.views.settle = root => {
   const f = V.settle, out = h('div', { class: 'stack' });
@@ -338,10 +353,10 @@ App.views.settle = root => {
     const all = Store.txs().filter(t => t.kind === 'exp' && Calc.isAdv(t));
     const mine = all.filter(t => t.burden === f.target);
     const st = t => (t.settle && t.settle.status) || 'unfiled';
-    const tot = k => sum(mine.filter(t => st(t) === k && !Calc.isMissing(t)), Calc.eff);
+    const tot = (k, f) => sum(mine.filter(t => st(t) === k && !Calc.isMissing(t)), f || Calc.eff);
     out.append(h('div', { class: 'stats' },
       stat('未精算金額', yen(sum(mine, Calc.unsettledOf)), { tone: 'warn', sub: '未申請＋申請済み＋確認中' }),
-      stat('未申請', yen(tot('unfiled'))), stat('申請済み', yen(tot('filed'))), stat('確認中', yen(tot('checking')))),
+      stat('未申請', yen(tot('unfiled'))), stat('申請済み', yen(tot('filed', Calc.unsettledOf))), stat('確認中', yen(tot('checking', Calc.unsettledOf)))),
       missNote(mine.filter(t => st(t) !== 'settled' && Calc.isMissing(t)).length, 'settle-miss'));
     const tabs = h('div', { class: 'tabs' }, SETTLE.map(([k, l]) => h('button', { type: 'button', class: f.tab === k ? 'on' : '', onclick: () => { f.tab = k; f.picked.clear(); refresh(); } }, l, h('small', { text: String(mine.filter(t => st(t) === k).length) }))));
     out.append(tabs);
@@ -383,15 +398,16 @@ App.views.settle = root => {
         out.append(h('div', { class: 'card batch', 'data-id': b.id },
           h('div', { class: 'card-head' }, h('div', {}, h('b', { text: b.title }), h('small', { text: ' 申請日 ' + fmtDate(b.filedDate) + (b.settledDate ? ' / 精算日 ' + fmtDate(b.settledDate) : '') })),
             h('span', { class: 'card-amt', text: yen(b.status === 'settled' && b.amount != null ? b.amount : sum(txs, Calc.eff)) })),
+          b.status !== 'settled' && batchGot(b) ? h('small', { class: 'warn-note batch-got', text: '受け取り済み ' + yen(batchGot(b)) + '（' + (b.got || []).map(g => fmtDate(g.date) + ' ' + yen(g.amount)).join('、') + '）・残り ' + yen(sum(txs, Calc.unsettledOf)) }) : null,
           h('div', { class: 'card-acts' },
             b.status === 'filed' ? btn('確認中にする', { cls: 'sm', onclick: () => applyBatch(b, { status: 'checking' }) }) : null,
-            b.status !== 'settled' ? btn('精算済みにする', { cls: 'sm primary', onclick: () => openSettleDone(b) }) : null,
+            b.status !== 'settled' ? btn(batchGot(b) ? '受け取りを記録' : '精算済みにする', { cls: 'sm primary', onclick: () => openSettleDone(b) }) : null,
             btn('まとめて操作', { cls: 'sm', id: 'batch-bulk-' + b.id, onclick: () => Bulk.openActions(txs.map(t => t.id), { onDone: refresh }) }),
             btn('Excel', { cls: 'sm', icon: 'down', onclick: () => IO.saveXlsx('精算_' + b.title + '.xlsx', { '精算明細': settleRows(txs) }) }),
             btn('CSV', { cls: 'sm', icon: 'down', onclick: () => IO.saveCsv('精算_' + b.title + '.csv', settleRows(txs)) }),
             btn('メール文面', { cls: 'sm', onclick: () => Assist.mail('settle', { batch: b, txs }) }),
             btn('精算書', { cls: 'sm', icon: 'doc', onclick: () => openSettleExport({ scope: 'batch', id: b.id }) }),
-            btn('申請を取り消す', { cls: 'sm danger-text', onclick: async () => { if (await confirmDlg('この申請を取り消して、すべて「未申請」に戻しますか？', { ok: '未申請に戻す' })) { txs.forEach(t => Store.put('tx', Object.assign({}, t, { settle: { status: 'unfiled' } }))); Store.trash('misc', b.id); } } })),
+            btn('申請を取り消す', { cls: 'sm danger-text', onclick: async () => { if (await confirmDlg('この申請を取り消して、すべて「未申請」に戻しますか？', { detail: batchGot(b) ? '受け取り済み ' + yen(batchGot(b)) + ' の記録も消えます。' : '', ok: '未申請に戻す' })) { txs.forEach(t => Store.put('tx', Object.assign({}, t, { settle: { status: 'unfiled' } }))); Store.trash('misc', b.id); } } })),
           h('details', {}, h('summary', { text: txs.length + '件の明細' }), h('div', { class: 'tx-list' }, txs.map(t => txRow(t))))));
       }
       const loose = list.filter(t => !inBatch.has(t.id));

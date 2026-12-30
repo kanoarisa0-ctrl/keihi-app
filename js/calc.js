@@ -16,8 +16,10 @@ const Calc = (() => {
      現金などで利用日のレートを取得済みなら、その円換算で確定（カード明細で変わることはない） */
   const isCardPay = t => !!t.card || /カード|クレジット/i.test(String(t.method || ''));
   const isProvisional = t => !!t && !!t.cur && t.cur !== 'JPY' && !(t.billed > 0) && t.jpy > 0 && (t.kind === 'exp' && isCardPay(t) || !!(t.fxSource && t.fxSource.provisional) || !(t.rate > 0));
+  /* 一部だけ受け取った立替（精算済みにはしていない）。settle.got は受け取った合計（受け取りごとの記録は申請の batch.got） */
+  const gotOf = t => (isAdv(t) && t.settle && t.settle.status !== 'settled' && t.settle.got > 0) ? t.settle.got : 0;
   const settledAmt = t => (isAdv(t) && t.settle && t.settle.status === 'settled')
-    ? (t.settle.amount != null ? t.settle.amount : eff(t)) : 0;
+    ? (t.settle.amount != null ? t.settle.amount : eff(t)) : gotOf(t);
   /* 最終的な自己負担額。selfJpy が明示されていればそれを優先 */
   function selfOf(t) {
     if (t.kind !== 'exp') return 0;
@@ -36,7 +38,7 @@ const Calc = (() => {
   };
   /* 精算後の返金などで、受け取った精算額が実際の支払額を上回った分（会社などへ返す必要がある金額） */
   const overpaid = t => (t.kind === 'exp' && isAdv(t) && t.settle && t.settle.status === 'settled') ? Math.max(0, settledAmt(t) - eff(t)) : 0;
-  const unsettledOf = t => (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) ? eff(t) : 0;
+  const unsettledOf = t => (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) ? Math.max(0, eff(t) - gotOf(t)) : 0;
   const taxAmt = t => t.kind === 'exp' ? Math.round(selfOf(t) * ((t.taxRatio == null ? 100 : t.taxRatio) / 100)) : (t.jpy || 0);
 
   /* 個人収支に含めるか（管理区分が「個人」以外のプロジェクトは除外） */
@@ -77,7 +79,7 @@ const Calc = (() => {
     // 件数は状態で数える（円換算未確定の立替・未入金も件数に入れ、金額には含めず unsettledMiss・unpaidMiss に数える）
     let unsettled = 0, unsettledN = 0, unsettledMiss = 0, unpaid = 0, unpaidN = 0, unpaidMiss = 0, overpay = 0, overpayN = 0, billUnpaid = 0, billUnpaidN = 0;
     for (const t of txs) {
-      if (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) { unsettledN++; if (isMissing(t)) unsettledMiss++; else unsettled += eff(t); }
+      if (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) { unsettledN++; if (isMissing(t)) unsettledMiss++; else unsettled += unsettledOf(t); }
       if (t.kind === 'inc' && t.payStatus !== 'paid' && t.incType !== 'inkind') { unpaidN++; if (isMissing(t)) unpaidMiss++; else unpaid += t.jpy || 0; }
       if (isUnpaidExp(t)) { billUnpaidN++; if (!isMissing(t)) billUnpaid += eff(t); }
       const o = overpaid(t); if (o) { overpay += o; overpayN++; }
@@ -224,13 +226,13 @@ const Calc = (() => {
       if (TX_FLAGS.ratemissing(t)) r.ratemissing++;
       if (TX_FLAGS.cardbill(t)) { r.cardbill++; r.cardbillAmt += t.jpy || 0; }
       if (TX_FLAGS.unfiled(t)) { r.unfiled++; if (isMissing(t)) r.unfiledMiss++; else r.unfiledAmt += eff(t); if (t.burden === 'adv_other') r.unfiledOther++; }
-      if (TX_FLAGS.unsettled(t)) { r.unsettled++; if (isMissing(t)) r.unsettledMiss++; else r.unsettledAmt += eff(t); if (settleSt(t) === 'filed') r.filed++; else r.checking++; }
+      if (TX_FLAGS.unsettled(t)) { r.unsettled++; if (isMissing(t)) r.unsettledMiss++; else r.unsettledAmt += unsettledOf(t); if (settleSt(t) === 'filed') r.filed++; else r.checking++; }
       if (TX_FLAGS.unpaid(t)) { r.unpaid++; if (isMissing(t)) r.unpaidMiss++; else r.unpaidAmt += t.jpy || 0; if (t.dueDate && td && t.dueDate < td) { r.late++; r.lateAmt += t.jpy || 0; } }
       if (TX_FLAGS.billunpaid(t)) { r.billunpaid++; if (!isMissing(t)) r.billunpaidAmt += eff(t); if (t.dueDate && td && t.dueDate <= soon) { r.billDue++; if (t.dueDate < td) r.billOverdue++; } }
       if (year && bookDateOf(t).startsWith(String(year)) && (t.tax || 'review') === 'review') r.taxReview++;
     }
     return r;
   }
-  return { isAdv, isUnpaidExp, bookDateOf, isMissing, isProvisional, isCardPay, overpaid, eff, selfOf, companyOf, settledAmt, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
+  return { isAdv, isUnpaidExp, bookDateOf, isMissing, isProvisional, isCardPay, overpaid, eff, selfOf, companyOf, settledAmt, gotOf, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;

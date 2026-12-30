@@ -152,7 +152,7 @@ const Billing = (() => {
     // 支出全体に1つだけの金額（自己負担額・精算された額・カード請求額・手数料）は、内訳の金額の割合で分ける。そのまま写すと内訳の数だけ重複して数える（端数は最初の内訳。2026-12-30）
     const spread = (v, set) => { if (v == null || v === '') return; let left = +v; for (const o of rest) { const x = Math.round(+v * o.amount / total); left -= x; set(o, x); } set(first, left); };
     spread(t.selfJpy, (o, v) => { o.selfJpy = v; });
-    if (t.settle) spread(t.settle.amount, (o, v) => { o.settle = Object.assign({}, t.settle, { amount: v }); });
+    if (t.settle) for (const k of ['amount', 'got']) spread(t.settle[k], (o, v) => { o.settle = Object.assign({}, o.settle || t.settle, { [k]: v }); });
     if (t.billed > 0) spread(t.billed, (o, v) => { o.billed = v; });
     if (t.fee > 0) spread(t.fee, (o, v) => { o.fee = v; });
     return [first].concat(rest).map(o => { for (const x of [o, o.bill]) Object.keys(x).forEach(k => x[k] === undefined && delete x[k]); return o; });
