@@ -135,10 +135,34 @@ async function run(seed, mods) {
   return { bad, trace };
 }
 
+/* サーバーの1行の中身が読めなくなったとき：端末のデータを空にしない。次にその支出を直したとき、サーバーの行も元に戻る */
+async function brokenRow({ SyncStore, sqliteStorage }) {
+  const s = new SyncStore({ storage: sqliteStorage().storage }, {}), h = { 'x-uid': 'U' };
+  const net = async (d, url, o) => {
+    const u = new URL(url), p = u.pathname;
+    if (p === '/v1/sync/me') return Response.json({ uid: 'U', usage: {} });
+    return p === '/v1/sync/pull' ? s.fetch(new Request('https://s/pull' + u.search, { headers: h })) : s.fetch(new Request('https://s/push', { method: 'POST', headers: h, body: o.body }));
+  };
+  const [a, b] = [new Device('iphone', net, 0, rng(1)), new Device('mac', net, 0, rng(2))], T = { id: 't1', kind: 'exp', date: '2026-12-01', cur: 'JPY', rate: 1, amount: 100, jpy: 100, payee: 'テスト商店' };
+  await a.boot(); await b.boot();
+  a.app.Store.put('tx', T); await a.app.Store.flush(); await a.sync(); await b.sync(); await b.app.Store.flush();
+  const now = d => d.disk.tx.get('t1') || {}, bad = [], check = (ok, m) => { if (!ok) bad.push(m); };
+  check(now(b).payee === 'テスト商店', '準備の同期ができていない');
+  s.sql.exec("UPDATE records SET data = 'x', rev = rev + 100 WHERE id = 't1'");
+  await b.sync(); await b.app.Store.flush(); check(now(b).amount === 100, '読めない行を受け取って、端末のデータが空になった');
+  b.app.Store.put('tx', Object.assign({}, b.app.Store.st.tx.get('t1'), { memo: 'm' })); await b.app.Store.flush();
+  let end; const slow = new Promise(r => { end = setTimeout(() => r('slow'), 5000); }); check(await Promise.race([b.sync(), slow]) !== 'slow', '同期が終わらない'); clearTimeout(end); await b.app.Store.flush();
+  const row = s.sql.exec("SELECT data FROM records WHERE id = 't1'").toArray()[0].data;
+  check(/"payee":"テスト商店"/.test(row) && /"memo":"m"/.test(row), 'サーバーの行が元に戻らない');
+  check(now(b).payee === 'テスト商店' && now(b).memo === 'm' && !b.app.CloudSync.status().pending, '直した内容が端末に残らない');
+  return bad;
+}
+
 (async () => {
   process.removeAllListeners('warning');
   const { SyncStore } = await import('../worker/src/sync.js'), { sqliteStorage } = await import('../worker/test/sqlite-do.js');
   const one = process.env.CHAOS_SEED, n = +process.env.CHAOS_SEEDS || 300;
+  if (!one) { const bad = await brokenRow({ SyncStore, sqliteStorage }); console.log(bad.length ? 'FAIL サーバーの行が壊れたとき\n  ' + bad.join('\n  ') : 'PASS サーバーの行が壊れたとき、端末のデータを空にせず、直すと元に戻る'); if (bad.length) process.exit(1); }
   let ng = 0; const kinds = {};
   for (let s = one ? +one : 1; s <= (one ? +one : n); s++) {
     const r = await run(s, { SyncStore, sqliteStorage, lose: !process.env.CHAOS_NO_LOSE });

@@ -564,6 +564,10 @@ const CloudSync = (() => {
     if (!row || !['tx', 'rc', 'misc'].includes(row.kind) || !row.id || !Number.isFinite(+row.rev)) return null;
     const kind = row.kind, id = String(row.id);
     if (id.startsWith(L.LOCAL_ONLY_PREFIX)) return null;
+    if (!row.deleted && !(row.data && Object.keys(row.data).length)) { // サーバーの行の中身を読めない。端末のデータを空にせず、直しの送信中なら端末の内容で上書きして直す
+      const d = Store.st[kind].get(id);
+      return fromPush && d ? Store.applyRemote(kind, L.withSync(d, +row.rev, uid)) : null;
+    }
     const local = Store.st[kind].get(id);
     const key = L.queueKey(kind, id), entry = outbox.get(key);
     if (!local && entry && entry.purge) return null; // この端末で完全削除したもの
