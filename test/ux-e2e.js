@@ -182,6 +182,10 @@ async function step(name, f) {
     assert.ok(!/action=/.test(page.url()));
     await page.evaluate(() => Sheet.closeAll(true));
   });
+  await step('37. パスワードの画面: 開いた直後に確認欄へ移っても、カーソルを1つ目の欄へ引き戻さない。触っていなければ1つ目の欄に入る', async () => {
+    const at = touch => page.evaluate(async t => { passwordDialog('テスト', { confirm: true }); if (t) document.querySelector('#pwd-2').focus(); await new Promise(r => setTimeout(r, 200)); const id = document.activeElement.id; Sheet.closeAll(true); return id; }, touch);
+    assert.strictEqual(await at(true), 'pwd-2'); assert.strictEqual(await at(false), 'pwd-1');
+  });
   await ctx.close(); srv.kill();
   const pass = results.filter(r => r[0] === 'PASS').length;
   console.log('\n=== 結果（UX） ===\n' + pass + '/' + results.length + ' PASS');

@@ -147,9 +147,15 @@ const Billing = (() => {
     if (!(sum > 0) || sum > t.amount + 1) return null;
     const group = t.bill.group || t.id, total = t.amount;
     const first = Object.assign({}, t, { amount: total - (sum - bd[0].amount), jpy: total - (sum - bd[0].amount), desc: bd[0].item, bill: Object.assign({}, t.bill, { group, part: bd[0].item, groupTotal: total }) });
-    const rest = bd.slice(1).map((x, i) => Object.assign({}, t, { id: newId(i), amount: x.amount, jpy: x.amount, desc: x.item, cat: '', receiptIds: [], created: undefined, updated: undefined, _sync: undefined, cardMatched: undefined,
-      memo: '「' + (t.payee || '') + '」の請求の内訳（' + (t.bill.event || '') + '）', bill: Object.assign({}, t.bill, { group, part: x.item, groupTotal: total, rcIds: t.bill.rcIds }) }));
-    return [first].concat(rest).map(o => { Object.keys(o).forEach(k => o[k] === undefined && delete o[k]); return o; });
+    const rest = bd.slice(1).map((x, i) => Object.assign({}, t, { id: newId(i), amount: x.amount, jpy: x.amount, desc: x.item, cat: '', receiptIds: [], created: undefined, updated: undefined, _sync: undefined, cardMatched: undefined, conf: undefined, hist: undefined,
+      memo: '「' + (t.payee || '') + '」の請求の内訳（' + (t.bill.event || '') + '）', bill: Object.assign({}, t.bill, { group, part: x.item, groupTotal: total, rcIds: t.bill.rcIds, refundDue: undefined, final: undefined }) }));
+    // 支出全体に1つだけの金額（自己負担額・精算された額・カード請求額・手数料）は、内訳の金額の割合で分ける。そのまま写すと内訳の数だけ重複して数える（端数は最初の内訳。2026-12-30）
+    const spread = (v, set) => { if (v == null || v === '') return; let left = +v; for (const o of rest) { const x = Math.round(+v * o.amount / total); left -= x; set(o, x); } set(first, left); };
+    spread(t.selfJpy, (o, v) => { o.selfJpy = v; });
+    if (t.settle) spread(t.settle.amount, (o, v) => { o.settle = Object.assign({}, t.settle, { amount: v }); });
+    if (t.billed > 0) spread(t.billed, (o, v) => { o.billed = v; });
+    if (t.fee > 0) spread(t.fee, (o, v) => { o.fee = v; });
+    return [first].concat(rest).map(o => { for (const x of [o, o.bill]) Object.keys(x).forEach(k => x[k] === undefined && delete x[k]); return o; });
   }
   /* 同じ遠征（または同じ支払先・大会）に、同じ段階・同じ金額の請求がすでにあるか（同じ請求書の二重登録の防止。予納金・追加請求・最終精算書） */
   function sameBill(p, txs) {

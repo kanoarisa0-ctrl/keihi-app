@@ -87,6 +87,7 @@ const VENDOR_ASSETS = [
   './vendor/pdf-cmaps/Hiragana.bcmap',
   './vendor/pdf-cmaps/Katakana.bcmap',
   './vendor/pdf-cmaps/LICENSE',
+  './vendor/THIRD_PARTY_LICENSES.txt',
   './vendor/pdf-cmaps/NWP-H.bcmap',
   './vendor/pdf-cmaps/NWP-V.bcmap',
   './vendor/pdf-cmaps/RKSJ-H.bcmap',
