@@ -1756,6 +1756,13 @@ t('PRIVATE STUDIO の写し: 選択を待っている費用は on_hold に入れ
   assert.deepStrictEqual(c.on_hold.map(x => [x.kind, x.id, x.since]).sort(), [['cost', 't1', 'T1'], ['cost', 't2', 'T2'], ['cost', 't3', 'TB'], ['event', 'b', 'TB']]);
   assert.deepStrictEqual([c.live, c.merged], [['a', 'b', 'c'], []]);
 });
+t('会社への立替に自己負担額を入れ、その分を除いた額で精算されたとき、会社負担から自己負担を二重に引かない（CHANGELOG 100）', () => {
+  const T = (x, b) => Object.assign({ kind: 'exp', cur: 'JPY', jpy: 10000, burden: b || 'adv_company', selfJpy: 3000 }, x), v = t => [Calc.selfOf(t), Calc.companyOf(t)];
+  for (const settle of [undefined, { status: 'filed' }, { status: 'settled' }, { status: 'settled', amount: 7000 }, { status: 'settled', amount: 10000 }]) assert.deepStrictEqual(v(T({ settle })), [3000, 7000], JSON.stringify(settle));
+  assert.deepStrictEqual(v(T({ settle: { status: 'settled', amount: 6000 } })), [3000, 6000]);
+  assert.deepStrictEqual(v(T({}, 'company')), [3000, 7000]); assert.deepStrictEqual(v(T({ selfJpy: null, settle: { status: 'settled', amount: 8000 } })), [2000, 8000]);
+  assert.deepStrictEqual(v(T({ selfJpy: 20000 })), [20000, 0]);
+});
 t('請求を内訳ごとに分けても、自己負担額・精算額・カード請求額・手数料・返金予定額が内訳の数だけ重複しない（CHANGELOG 95）', () => {
   const B = require('../js/billing.js');
   const base = { id: 'd', kind: 'exp', cur: 'JPY', rate: 1, date: '2026-10-01', payee: 'テスト協会', amount: 100001, jpy: 100001, burden: 'self', tax: 'review', bill: { stage: 'deposit', refundDue: 5000, breakdown: [{ item: 'A', amount: 60000 }, { item: 'B', amount: 30000 }, { item: 'C', amount: 10000 }] } };

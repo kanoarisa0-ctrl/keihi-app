@@ -27,7 +27,12 @@ const Calc = (() => {
     return eff(t);
   }
   // 会社負担分＝支払額のうち自己負担でない部分（自己負担額 selfJpy を指定した会社負担・立替は差し引く。精算済みの立替は精算額まで）
-  const companyOf = t => (t.kind === 'exp' && (t.burden === 'company' || t.burden === 'adv_company')) ? Math.max(0, Math.min(eff(t), (t.burden === 'adv_company' && t.settle && t.settle.status === 'settled' ? settledAmt(t) : eff(t))) - (t.selfJpy != null && t.selfJpy !== '' ? +t.selfJpy : 0)) : 0;
+  const companyOf = t => {
+    if (t.kind !== 'exp' || (t.burden !== 'company' && t.burden !== 'adv_company')) return 0;
+    const rest = Math.max(0, eff(t) - (t.selfJpy != null && t.selfJpy !== '' ? +t.selfJpy : 0));
+    // 自己負担額は支払額から引く。精算額からも引くと、自己負担を除いた額で精算されたときに二重に引いてしまう（CHANGELOG 100）
+    return t.burden === 'adv_company' && t.settle && t.settle.status === 'settled' ? Math.min(rest, settledAmt(t)) : rest;
+  };
   /* 精算後の返金などで、受け取った精算額が実際の支払額を上回った分（会社などへ返す必要がある金額） */
   const overpaid = t => (t.kind === 'exp' && isAdv(t) && t.settle && t.settle.status === 'settled') ? Math.max(0, settledAmt(t) - eff(t)) : 0;
   const unsettledOf = t => (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) ? eff(t) : 0;
