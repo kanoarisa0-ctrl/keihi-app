@@ -49,7 +49,7 @@
 | `rc` | `keyPath: 'id'` | 領収書のメタデータ（§4） | 数百〜2,000件（性能テストは2,000件） |
 | `images` | `keyPath: 'id'` | 領収書の画像/PDF本体（Blob）と一覧用の縮小画像（§4-2） | rc とほぼ同数＋縮小画像 |
 | `snaps` | `keyPath: 'id'` | 日次スナップショット。`id = <kh_user_id>:<YYYY-MM-DD>`、`data` = `Store.exportAll()` の JSON 文字列（**画像は含まない**）。同じ利用者IDで新しい14件を残し古いものを削除（`js/store.js` `dailySnapshot`） | 最大14件／利用者ID |
-| `syncQueue` | `keyPath: 'id', autoIncrement: true`（実際は文字列キーを明示して保存） | 同期の送信待ち。`{id:'種類:ID', kind, rid, seq, purge}`（§9）。同期の設定を消した後も、一度同期したデータの変更は記録する（2026-12-22）。同期未設定なら空 | 未送信の件数分 |
+| `syncQueue` | `keyPath: 'id', autoIncrement: true`（実際は文字列キーを明示して保存） | 同期の送信待ち。`{id:'種類:ID', kind, rid, seq, purge}`（§9）。取引などの本体と1つの処理で保存する（`DB.putAll`、2026-12-30）。同期の設定を消した後も、一度同期したデータの変更は記録する（2026-12-22）。同期未設定なら空 | 未送信の件数分 |
 
 ---
 

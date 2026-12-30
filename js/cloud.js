@@ -444,16 +444,19 @@ const CloudSync = (() => {
   }
 
   /* ---- 送信待ちリスト（IndexedDB 'syncQueue'。キー = 種類:ID） ---- */
-  function enqueue(kind, rid, purge, base) {
+  function enqueue(kind, rid, purge, base, withDoc) {
     const key = L.queueKey(kind, rid);
     const e = { id: key, kind, rid, seq: ++seqN, purge: !!purge };
     if (base) e.base = base;   // { r: rev, d: 直す前の同期済みの内容 }。両方の端末で直されたときに比べる（K-46）
-    saveEntry(e);
+    saveEntry(e, withDoc);
     scheduleSoon();
+    return e;
   }
-  function saveEntry(e) {
+  /* withDoc: 端末への保存は、本体と一緒に Store.write が行う（onLocalWrite） */
+  function saveEntry(e, withDoc) {
     outbox.set(e.id, e);
     tell({ add: e });
+    if (withDoc) return;
     if (typeof DB !== 'undefined') DB.put('syncQueue', e).catch(err => console.warn('[Cloud] 送信待ちの記録に失敗（メモリ上には残っています）', err));
   }
   /* 送信待ちの間に、サーバーの新しい版を受け取った・送り終えた → 比べる元の内容を、その版に置き換える */
@@ -505,7 +508,7 @@ const CloudSync = (() => {
       return;
     }
     if (!L.syncable(kind, doc)) return;
-    enqueue(kind, doc.id, false, baseFor(kind, doc, prev));
+    return ['syncQueue', enqueue(kind, doc.id, false, baseFor(kind, doc, prev), true)];
   }
   /* 初回ログイン時など: このアカウントでまだ送っていないデータをすべて送信待ちにする（端末のデータは消さない） */
   function enqueueUnsynced(uid) {
@@ -544,11 +547,27 @@ const CloudSync = (() => {
     for (const k of Object.keys(c)) { const last = [...hist].reverse().find(e => e.c && e.c[k]); if (last && String(last.c[k][1]) === String(c[k][1])) delete c[k]; }
     return Object.keys(c).length ? Object.assign({}, doc, { hist: hist.concat([{ at: new Date().toISOString(), c }]).slice(-20) }) : doc;
   }
+  /* バックアップの方が新しいデータ d で、この端末のデータ cur を置き換えるときの内容（2026-12-30）。
+     バックアップがこの端末の内容を元にしていると分かるとき・同期を使ったことがないときは、そのまま置き換える（いままでどおり）。
+     分からないときは、同期で両方の端末の直しがぶつかったときと同じく、違う組を conf に残して本人が選べるようにする */
+  function restoreMerge(kind, cur, d) {
+    if (!cur || !d || d.id === 'settings' || !(cur._sync || d._sync || tracking()) || !L.syncable(kind, d) || L.sameBody(cur, d)) return d;
+    const uid = state().uid, rc = L.baseRev(cur, uid), rd = L.baseRev(d, uid), e = outbox.get(L.queueKey(kind, d.id));
+    if (!e && rc != null && rd != null && rd >= rc) return d;
+    const now = new Date().toISOString(), base = e && e.base && e.base.r === rd ? e.base.d : null;
+    const m = Merge.merge3({ kind, base, local: L.strip(cur), remote: L.strip(d), newerLocal: false, now });
+    const o = Object.assign(m.doc, { updated: now }, cur._sync ? { _sync: cur._sync } : {}); if (cur.cloud) o.cloud = cur.cloud;
+    return o;
+  }
   /* 1行を反映（同期的に判定・反映し、保存完了の Promise を返す） */
   function applyRow(row, uid, fromPush) {
     if (!row || !['tx', 'rc', 'misc'].includes(row.kind) || !row.id || !Number.isFinite(+row.rev)) return null;
     const kind = row.kind, id = String(row.id);
     if (id.startsWith(L.LOCAL_ONLY_PREFIX)) return null;
+    if (!row.deleted && !(row.data && Object.keys(row.data).length)) { // サーバーの行の中身を読めない。端末のデータを空にせず、直しの送信中なら端末の内容で上書きして直す
+      const d = Store.st[kind].get(id);
+      return fromPush && d ? Store.applyRemote(kind, L.withSync(d, +row.rev, uid)) : null;
+    }
     const local = Store.st[kind].get(id);
     const key = L.queueKey(kind, id), entry = outbox.get(key);
     if (!local && entry && entry.purge) return null; // この端末で完全削除したもの
@@ -761,6 +780,9 @@ const CloudSync = (() => {
         const uid = await currentUid();
         if (state().uid !== uid) setState({ uid, cursor: 0 });
         requeueImages();
+        // 受信位置（localStorage）だけが残り、端末のデータベースが消えていた・作り直された → 最初から受け取り直す。
+        // そのままだと、前に受け取った分が二度と届かず、「同期済み」のまま空の画面になる（2026-12-30）
+        if (+state().cursor > 0 && !['tx', 'rc', 'misc'].some(k => [...Store.st[k].values()].some(d => L.baseRev(d, uid) != null))) setState({ cursor: 0 });
         await pull(uid);
         await enqueueMoved(uid);
         try { await push(uid); } catch (e) { if (!outbox.size) await placeCopy(uid); throw e; } // 画像だけ送れなかったときも、費用は渡す
@@ -853,12 +875,12 @@ const CloudSync = (() => {
   }
   // 端末での保存をすべて記録する（同期未設定の間は何もしない）
   if (typeof Store !== 'undefined' && Store.onWrite) {
-    Store.onWrite((kind, doc, deleted, prev) => { try { onLocalWrite(kind, doc, deleted, prev); } catch (e) { console.error('[Cloud]', e); } });
+    Store.onWrite((kind, doc, deleted, prev) => { try { return onLocalWrite(kind, doc, deleted, prev); } catch (e) { console.error('[Cloud]', e); } });
   }
 
   return {
     configure, clearConfig, signInSendCode, signInVerify, signInCf, signOut, syncNow, status, start, onChange,
-    fetchImage, missingImages, conflicts, resolveConflict, restoreFrom, logs, deviceId, carry: L.carry,
+    fetchImage, missingImages, conflicts, resolveConflict, restoreFrom, restoreMerge, logs, deviceId, carry: L.carry,
     _outbox: outbox, _logic: L,
   };
 })();
