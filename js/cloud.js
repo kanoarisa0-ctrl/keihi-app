@@ -444,16 +444,19 @@ const CloudSync = (() => {
   }
 
   /* ---- 送信待ちリスト（IndexedDB 'syncQueue'。キー = 種類:ID） ---- */
-  function enqueue(kind, rid, purge, base) {
+  function enqueue(kind, rid, purge, base, withDoc) {
     const key = L.queueKey(kind, rid);
     const e = { id: key, kind, rid, seq: ++seqN, purge: !!purge };
     if (base) e.base = base;   // { r: rev, d: 直す前の同期済みの内容 }。両方の端末で直されたときに比べる（K-46）
-    saveEntry(e);
+    saveEntry(e, withDoc);
     scheduleSoon();
+    return e;
   }
-  function saveEntry(e) {
+  /* withDoc: 端末への保存は、本体と一緒に Store.write が行う（onLocalWrite） */
+  function saveEntry(e, withDoc) {
     outbox.set(e.id, e);
     tell({ add: e });
+    if (withDoc) return;
     if (typeof DB !== 'undefined') DB.put('syncQueue', e).catch(err => console.warn('[Cloud] 送信待ちの記録に失敗（メモリ上には残っています）', err));
   }
   /* 送信待ちの間に、サーバーの新しい版を受け取った・送り終えた → 比べる元の内容を、その版に置き換える */
@@ -505,7 +508,7 @@ const CloudSync = (() => {
       return;
     }
     if (!L.syncable(kind, doc)) return;
-    enqueue(kind, doc.id, false, baseFor(kind, doc, prev));
+    return ['syncQueue', enqueue(kind, doc.id, false, baseFor(kind, doc, prev), true)];
   }
   /* 初回ログイン時など: このアカウントでまだ送っていないデータをすべて送信待ちにする（端末のデータは消さない） */
   function enqueueUnsynced(uid) {
@@ -761,6 +764,9 @@ const CloudSync = (() => {
         const uid = await currentUid();
         if (state().uid !== uid) setState({ uid, cursor: 0 });
         requeueImages();
+        // 受信位置（localStorage）だけが残り、端末のデータベースが消えていた・作り直された → 最初から受け取り直す。
+        // そのままだと、前に受け取った分が二度と届かず、「同期済み」のまま空の画面になる（2026-12-30）
+        if (+state().cursor > 0 && !['tx', 'rc', 'misc'].some(k => [...Store.st[k].values()].some(d => L.baseRev(d, uid) != null))) setState({ cursor: 0 });
         await pull(uid);
         await enqueueMoved(uid);
         try { await push(uid); } catch (e) { if (!outbox.size) await placeCopy(uid); throw e; } // 画像だけ送れなかったときも、費用は渡す
@@ -853,7 +859,7 @@ const CloudSync = (() => {
   }
   // 端末での保存をすべて記録する（同期未設定の間は何もしない）
   if (typeof Store !== 'undefined' && Store.onWrite) {
-    Store.onWrite((kind, doc, deleted, prev) => { try { onLocalWrite(kind, doc, deleted, prev); } catch (e) { console.error('[Cloud]', e); } });
+    Store.onWrite((kind, doc, deleted, prev) => { try { return onLocalWrite(kind, doc, deleted, prev); } catch (e) { console.error('[Cloud]', e); } });
   }
 
   return {

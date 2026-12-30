@@ -62,13 +62,13 @@ const DB = (() => {
 
   /* iOS Safari ではバックグラウンド復帰時などに IndexedDB の接続が切れることがある（"Connection to Indexed Database server lost"）。
      接続が切れていたら1回だけ開き直して再試行する */
+  const isLost = e => !!e && (e.name === 'InvalidStateError' || /connection|closing|lost/i.test(e.message || ''));
   let query = async function (storeName, mode, action) {
     try {
       if (!dbInstance) { if (!initP) initP = openDB(); await initP; }
       return await query1(storeName, mode, action);
     } catch (e) {
-      const lost = e && (e.name === 'InvalidStateError' || /connection|closing|lost/i.test(e.message || ''));
-      if (!lost) throw e;
+      if (!isLost(e)) throw e;
       dbInstance = null; initP = openDB(); await initP;
       return query1(storeName, mode, action);
     }
@@ -89,6 +89,22 @@ const DB = (() => {
         tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
       } catch (e) { rej(e); }
     });
+  }
+
+  /* 複数の保存を1つの処理で確定する（全部保存されるか、何も保存されないか）。取引などの本体と、同期の送信待ちの記録に使う。
+     別々に保存すると、間でアプリが終了したときに本体だけが残り、もう一方の端末に送られず、後で相手の古い内容で上書きされる（2026-12-30） */
+  async function putAll(list) {
+    if (mem) { for (const [s, o] of list) await query(s, 'readwrite', x => x.put(o)); return; }
+    const once = () => new Promise((res, rej) => {
+      if (!dbInstance) return rej(new Error('DB not initialized'));
+      try {
+        const tx = dbInstance.transaction([...new Set(list.map(x => x[0]))], 'readwrite');
+        tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error || new Error('IndexedDB transaction failed')); tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
+        try { for (const [s, o] of list) tx.objectStore(s).put(o); } catch (e) { try { tx.abort(); } catch (e2) { /* 終了済み */ } throw e; }
+      } catch (e) { rej(e); }
+    });
+    try { if (!dbInstance) { if (!initP) initP = openDB(); await initP; } return await once(); }
+    catch (e) { if (!isLost(e)) throw e; dbInstance = null; initP = openDB(); await initP; return once(); }
   }
 
   /* メモリ上の保存先（プレビュー版で IndexedDB が使えない場合のみ） */
@@ -119,6 +135,7 @@ const DB = (() => {
     isMemory: () => !!mem,
     async get(store, key) { return query(store, 'readonly', s => s.get(key)); },
     async put(store, obj) { return query(store, 'readwrite', s => s.put(obj)); },
+    putAll,
     async delete(store, key) { return query(store, 'readwrite', s => s.delete(key)); },
     async clear(store) { return query(store, 'readwrite', s => s.clear()); },
     async getAll(store) { return query(store, 'readonly', s => s.getAll()); },
