@@ -95,7 +95,10 @@ t('OCR: 実際のレシート画像のOCR結果に近い、ノイズの多いテ
   // 一部が読み取れるようになることを確認済み（このテストはそのうち再現性のある部分のみを対象にする）
   const text = 'Sarnple サン プル\nイン ド 外 スト ラン & バ ー\n東京 都 見本 区 架空 町 1- 2\n電話 : 03-0000-0000\nn25 年 10 月 7 日 12:35\n部 門 01 ¥980\n合計 8.0% ¥1,960\n内税 ¥145\n現金 ¥1,960';
   const r = Ocr.parse(text);
-  assert.strictEqual(r.date, '2026-10-07', 'ガタつきのある年表記でも月日と時刻の組み合わせで低信頼度の日付を推定できること');
+  // 年は「今日より先にならない最も近い年」と推定する。テストを動かす日で答えが変わる（以前は 2026 と決め打ちで、2027-10-07 から失敗するところだった）
+  const [ty, tm, td] = [new Date().getFullYear(), new Date().getMonth() + 1, new Date().getDate()];
+  const guess = (tm > 10 || (tm === 10 && td >= 7) ? ty : ty - 1) + '-10-07';
+  assert.strictEqual(r.date, guess, 'ガタつきのある年表記でも月日と時刻の組み合わせで低信頼度の日付を推定できること');
   assert.strictEqual(r.dateConfident, false);
   assert.strictEqual(r.method, 'cash', '「現金」の文字列から支払い方法を推測できること');
   assert.ok(r.tax === 145 || r.amount === 1960, '税額または合計金額のどちらかは正しく読み取れること');

@@ -217,7 +217,8 @@ function passwordDialog(title, opts) {
       h('button', { type: 'button', class: 'btn', text: 'キャンセル', onclick: () => fin(null) }),
       h('button', { type: 'button', class: 'btn primary', text: 'OK', onclick: submit }));
     const api = Sheet.open({ title, body, footer, onClose: () => fin(null) });
-    setTimeout(() => p1.focus(), 50);
+    // すでに確認欄などを触っていたら、カーソルを1つ目へ引き戻さない（引き戻すと、続きの文字が1つ目の欄に入る）
+    setTimeout(() => { if (!body.contains(document.activeElement)) p1.focus(); }, 50);
     p1.addEventListener('keydown', e => { if (e.key === 'Enter' && !p2) submit(); });
     if (p2) p2.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
   });

@@ -36,7 +36,7 @@ async function step(name, f) {
   env.SYNC = syncNs(env);
   // MY FENCING の代役
   const ev = (id, title, s, e, o) => Object.assign({ id, kind: 'competition', title, starts_on: s, ends_on: e, place: '架空市A, 架空国', scope: 'international', entry: 'individual' }, o || {});
-  const F = { hashes: [], down: false, n: 0, snap: 's1', removed: [], events: [ev('f1', '【架空】ペンギン杯', '2027-02-05', '2027-02-07'), ev('f2', '【架空】カピバラ杯', '2027-03-05', '2027-03-07'), ev('f3', '【架空】ラッコ杯', '2027-04-02', '2027-04-04')] };
+  const F = { hashes: [], down: false, n: 0, snap: 's1', removed: [], events: [ev('f1', '【架空】ペンギン杯', '2097-02-05', '2097-02-07'), ev('f2', '【架空】カピバラ杯', '2097-03-05', '2097-03-07'), ev('f3', '【架空】ラッコ杯', '2097-04-02', '2097-04-04')] };
   const linkFetch = async (url, o) => {
     F.n++; if (F.down) throw new Error('down');
     if (!F.hashes.includes(sha(o.headers.authorization.replace('Bearer ', '')))) return new Response('{"error":"key_invalid"}', { status: 401 });
@@ -76,7 +76,7 @@ async function step(name, f) {
   const sync = page => page.evaluate(() => CloudSync.syncNow()), calls = re => S.log.filter(l => re.test(l)).length;
   const settle = async (...ps) => { for (const p of ps) { await sync(p); await p.waitForFunction(() => { const s = CloudSync.status(); return !s.busy && !s.pending; }); } };
   /* 端末への書き込みが終わるまで待つ（待たずに開き直すと、書き込みの途中の記録が無くなることがある） */
-  const put = (page, t) => page.evaluate(async t => { Store.put('tx', Object.assign({ kind: 'exp', date: '2027-02-03', cur: 'JPY', rate: 1, cat: '交通費', payee: '架空商店', memo: 'ひみつのメモ' }, Store.st.tx.get(t.id), t)); await Store.flush(); }, t);
+  const put = (page, t) => page.evaluate(async t => { Store.put('tx', Object.assign({ kind: 'exp', date: '2097-02-03', cur: 'JPY', rate: 1, cat: '交通費', payee: '架空商店', memo: 'ひみつのメモ' }, Store.st.tx.get(t.id), t)); await Store.flush(); }, t);
   const go = async (page, hash) => { await page.evaluate(() => { Sheet.closeAll(); location.hash = '#home'; }); await page.waitForTimeout(100); await page.evaluate(h => { location.hash = h; }, hash); };
   /* 設定画面のつながりの欄を、いまの状態で開き直す */
   const links = async (page, sel) => { await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])'); await go(page, '#config'); await page.waitForSelector(sel, { timeout: 10000 }); };
@@ -88,7 +88,7 @@ async function step(name, f) {
   const A = await launch('iphone'), B = await launch('mac'), a = A.page, b = B.page;
 
   await step('K1. 受け口が閉じている間は、画面に出ず・写しも送らず・大会はファイルから', async () => {
-    await a.evaluate(() => { Store.put('misc', { id: 't1', _t: 'trip', name: '架空合宿', kind: '合宿', start: '2027-01-20', end: '2027-01-22', city: '架空市B', country: '' }); Store.put('misc', { id: 't2', _t: 'trip', name: 'ペンギン遠征', kind: '大会', start: '2027-02-04', end: '2027-02-08', city: '', country: '' }); });
+    await a.evaluate(() => { Store.put('misc', { id: 't1', _t: 'trip', name: '架空合宿', kind: '合宿', start: '2097-01-20', end: '2097-01-22', city: '架空市B', country: '' }); Store.put('misc', { id: 't2', _t: 'trip', name: 'ペンギン遠征', kind: '大会', start: '2097-02-04', end: '2097-02-08', city: '', country: '' }); });
     for (const t of [{ id: 'c1', tripId: 't1', amount: 32000, jpy: 32000 }, { id: 'c2', tripId: 't2', amount: 180000, jpy: 180000 }, { id: 'c3', tripId: '', amount: 999, jpy: 999 }]) await put(a, t);
     await connect(a); await connect(b); await settle(a, b, a);
     await go(a, '#config'); await a.waitForTimeout(800); assert.strictEqual(await a.locator('#lk-root:not([hidden])').count(), 0);
@@ -176,7 +176,7 @@ async function step(name, f) {
     await go(a, '#trips'); await a.click('#trip-fencing'); await a.waitForSelector('.fi-row[data-id="f1"][data-status="similar"]');
     await a.click('.fi-row[data-id="f1"] [data-v="link:t2"]'); await a.click('.fi-row[data-id="f3"] [data-v="skip"]'); await a.click('#fi-go'); await a.waitForFunction(() => !document.querySelector('#fi-body'));
     const t = await a.evaluate(() => Store.all('trip').map(t => [t.id, t.name, t.start, t.end, t.city, t.fencingId || '']).sort());
-    assert.deepStrictEqual(t, [['pf_f2', '【架空】カピバラ杯', '2027-03-05', '2027-03-07', '架空市A', 'f2'], ['t1', '架空合宿', '2027-01-20', '2027-01-22', '架空市B', ''], ['t2', 'ペンギン遠征', '2027-02-04', '2027-02-08', '架空市A', 'f1']]);
+    assert.deepStrictEqual(t, [['pf_f2', '【架空】カピバラ杯', '2097-03-05', '2097-03-07', '架空市A', 'f2'], ['t1', '架空合宿', '2097-01-20', '2097-01-22', '架空市B', ''], ['t2', 'ペンギン遠征', '2097-02-04', '2097-02-08', '架空市A', 'f1']]);
     await settle(a); const j = await studio(1);
     assert.strictEqual(j.amt.c2, 'f1:180000'); assert.strictEqual(j.costs.filter(c => c.id === 'c2').length, 1); assert.strictEqual(j.counts.costs_total_yen, 210000);
     assert.deepStrictEqual(j.removed.map(r => [r.id, r.reason, r.merged_into]), [['t2', 'merged', 'f1']]); assert.deepStrictEqual(j.events.map(e => e.id), ['t1']);
@@ -185,13 +185,13 @@ async function step(name, f) {
   });
 
   await step('K5. 2台で同じ大会を取り込んでも1件・競合なし。大会の変更は選んだときだけ。中止でも遠征と費用は残る', async () => {
-    F.snap = 's2'; F.events.push(ev('f4', '【架空】アザラシ杯', '2027-05-07', '2027-05-09')); F.events[1].ends_on = '2027-03-08';
+    F.snap = 's2'; F.events.push(ev('f4', '【架空】アザラシ杯', '2097-05-07', '2097-05-09')); F.events[1].ends_on = '2097-03-08';
     await links(b, '#lk-f-go'); // Mac には鍵も値も入れない。同じサーバーにつながっているだけで使える
     for (const p of [a, b]) { await go(p, '#trips'); await p.click('#trip-fencing'); await p.waitForSelector('#fi-body'); await p.waitForSelector('.fi-row[data-id="f4"]'); }
     // a・b とも、相手の結果を受け取る前の画面から同じ大会を作る
     for (const p of [a, b]) { await p.click('.fi-row[data-id="f4"] [data-v="new"]').catch(() => {}); if (!(await p.locator('.fi-row[data-id="f4"] [data-v="new"].on, .fi-row[data-id="f4"] [data-v="new"][aria-pressed="true"]').count())) await p.click('.fi-row[data-id="f4"] [data-v="new"]'); await p.click('.fi-row[data-id="f3"] [data-v="skip"]').catch(() => {}); await p.click('#fi-go'); await p.waitForFunction(() => !document.querySelector('#fi-body')); }
     await settle(a, b, a);
-    for (const p of [a, b]) { assert.strictEqual(await p.evaluate(() => Store.all('trip').filter(t => t.fencingId === 'f4').length), 1); assert.strictEqual((await p.evaluate(() => CloudSync.conflicts().filter(c => c.kind === 'misc' && c.rid !== 'settings').map(c => JSON.stringify([c.kept, c.local, c.remote])).join())), '', '競合の控えができた'); assert.strictEqual(await p.evaluate(() => Store.st.misc.get('pf_f2').end), '2027-03-07', '選んでいないのに変わった'); }
+    for (const p of [a, b]) { assert.strictEqual(await p.evaluate(() => Store.all('trip').filter(t => t.fencingId === 'f4').length), 1); assert.strictEqual((await p.evaluate(() => CloudSync.conflicts().filter(c => c.kind === 'misc' && c.rid !== 'settings').map(c => JSON.stringify([c.kept, c.local, c.remote])).join())), '', '競合の控えができた'); assert.strictEqual(await p.evaluate(() => Store.st.misc.get('pf_f2').end), '2097-03-07', '選んでいないのに変わった'); }
     // 日程を MY FENCING で確認中の大会は、そう出し、本人が選ばない限り作らない
     F.snap = 's2h'; F.on_hold = [{ kind: 'event', id: 'f3', since: '2027-01-02T00:00:00Z' }]; await go(a, '#trips'); await a.click('#trip-fencing'); await a.waitForSelector('.fi-row[data-id="f3"] .fi-hold'); assert.strictEqual(await a.locator('.fi-hold').count(), 1); assert.strictEqual(await a.locator('.fi-row[data-id="f3"] [data-v="skip"].on').count(), 1); F.on_hold = [];
     F.snap = 's3'; F.events = F.events.filter(e => e.id !== 'f1'); F.removed = [{ id: 'f1', reason: 'cancelled', at: '2027-01-02T00:00:00Z' }];
