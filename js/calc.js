@@ -127,7 +127,8 @@ const Calc = (() => {
     return r;
   }
   function projectSummary(proj, txs) {
-    const r = { income: 0, expense: 0, received: 0, unpaid: 0, n: 0, nMissing: 0 };
+    // total は総費用（自分・会社・立替の全部。未払いの請求を含む）、expense は自己負担。予算は総費用と比べる
+    const r = { income: 0, expense: 0, received: 0, unpaid: 0, n: 0, nMissing: 0, nMissingExp: 0, total: 0, company: 0, advance: 0, settled: 0, unsettled: 0, budget: proj.budget > 0 ? proj.budget : 0 };
     for (const t of txs) {
       if (t.projId !== proj.id) continue;
       r.n++; if (isMissing(t)) r.nMissing++;
@@ -135,9 +136,14 @@ const Calc = (() => {
         if (t.incType === 'inkind') continue;
         r.income += t.jpy || 0;
         if (t.payStatus === 'paid') r.received += t.jpy || 0; else r.unpaid += t.jpy || 0;
-      } else r.expense += selfOf(t);
+      } else {
+        r.expense += selfOf(t); r.total += eff(t); r.company += companyOf(t); if (isMissing(t)) r.nMissingExp++;
+        if (isAdv(t)) r.advance += eff(t);
+        r.settled += settledAmt(t); r.unsettled += unsettledOf(t);
+      }
     }
     r.balance = r.income - r.expense;
+    r.budgetLeft = r.budget ? r.budget - r.total : null; r.over = r.budget > 0 && r.total > r.budget;
     return r;
   }
   /* 確定申告用の年間整理（判断はしない。設定された区分どおりに集計するだけ） */

@@ -34,7 +34,7 @@ const Merge = (() => {
       ['keep', '保管のみ', ['keep']],
     ],
     trip: [['name', '名前', ['name']], ['kind', '種類', ['kind']], ['place', '国・都市', ['country', 'city']], ['days', '日程', ['start', 'end']], ['cur', '通貨', ['cur']], ['billDone', '最終精算', ['billDone']], ['fencing', 'MY FENCING の大会', ['fencingId']], ['memo', 'メモ', ['memo']]],
-    proj: [['name', '名前', ['name']], ['type', '種類', ['type']], ['scope', '管理区分', ['scope']], ['memo', 'メモ', ['memo']]],
+    proj: [['name', '名前', ['name']], ['type', '種類', ['type']], ['scope', '管理区分', ['scope']], ['budget', '予算', ['budget']], ['days', '期間', ['start', 'end']], ['memo', 'メモ', ['memo']]],
     sup: [['name', '名前', ['name']], ['contact', '連絡先', ['contact']], ['date', '申込日', ['date']], ['tickets', '金額・枚数・期限', ['amount', 'tickets', 'expiry']], ['pay', '入金', ['payStatus', 'paidDate']], ['memo', 'メモ', ['memo']]],
     use: [['use', '使った日・枚数', ['date', 'count', 'supId']], ['memo', 'メモ', ['memo']]],
     batch: [['title', '題名', ['title', 'target']], ['txs', '含まれる取引と状況', ['txIds', 'filedDate', 'status', 'settledDate', 'amount']]],

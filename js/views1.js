@@ -523,22 +523,39 @@ App.views.trips = root => {
 function openProjForm(proj, onSaved) {
   const S = Store.st.settings, p = proj || { id: uid('p'), _t: 'proj', scope: '個人' };
   const name = inp('pj-name', 'text', p.name || ''), type = pickGrid('pj-type', S.projTypes.map(x => [x, x]), p.type || S.projTypes[0]), scope = pickGrid('pj-scope', S.scopes.map(x => [x, x]), p.scope || '個人');
+  const budget = inp('pj-budget', 'text', p.budget > 0 ? p.budget : '', { inputmode: 'numeric', placeholder: '決めていなければ空欄' }), s = inp('pj-start', 'date', p.start || ''), e = inp('pj-end', 'date', p.end || '');
   const memo = h('textarea', { id: 'pj-memo', class: 'inp', rows: 2 }); memo.value = p.memo || '';
   const foot = [h('button', { type: 'button', class: 'btn primary big', id: 'pj-save', text: '保存', onclick: () => {
     if (!name.value.trim()) { toast('名称を入力してください', 'err'); return; }
-    const saved = Store.put('misc', Object.assign({}, p, { name: name.value.trim(), type: type.value, scope: scope.value, memo: memo.value.trim() })); sh.close(); toast('保存しました', 'ok');
+    if (s.value && e.value && e.value < s.value) { toast('終了日を開始日より後にしてください', 'err'); return; }
+    const bud = num(budget.value); if (budget.value.trim() && !(bud >= 0)) { toast('予算は数字で入力してください', 'err'); return; }
+    // 空欄の項目は書かない（予算・期間を使わないプロジェクトの記録は、前の版と同じ形のまま）
+    const o = Object.assign({}, p, { name: name.value.trim(), type: type.value, scope: scope.value, memo: memo.value.trim() });
+    for (const [k, v] of [['budget', bud > 0 ? Math.round(bud) : null], ['start', s.value], ['end', e.value]]) if (v) o[k] = v; else delete o[k];
+    const saved = Store.put('misc', o); sh.close(); toast('保存しました', 'ok');
     if (onSaved) onSaved(saved);
   } })];
   if (proj) foot.unshift(h('button', { type: 'button', class: 'btn danger-text', text: '削除', onclick: async () => { if (await confirmDlg('このプロジェクトを削除しますか？', { detail: '紐付いた取引は削除されません。プロジェクトはごみ箱に移り、ごみ箱から戻すと取引との紐付けも元どおりになります。', ok: '削除', danger: true })) { Store.trash('misc', p.id); Sheet.closeAll(); } } }));
-  const sh = Sheet.open({ title: proj ? 'プロジェクトの編集' : 'プロジェクトを追加', body: h('div', { class: 'form' }, field('プロジェクト名', name), field('種類', type), field('管理区分', scope, '「個人」以外を選ぶと、このプロジェクトの取引は個人の収支・確定申告集計に含めません'), field('メモ', memo)), footer: foot });
+  const sh = Sheet.open({ title: proj ? 'プロジェクトの編集' : 'プロジェクトを追加', body: h('div', { class: 'form' }, field('プロジェクト名', name), field('種類', type), field('管理区分', scope, '「個人」以外を選ぶと、このプロジェクトの取引は個人の収支・確定申告集計に含めません'), field('予算（円・任意）', budget, 'このプロジェクトの総費用と比べます。会社負担や立替も含みます'), h('div', { class: 'grid2' }, field('開始日（任意）', s), field('終了日（任意）', e)), field('メモ', memo)), footer: foot });
 }
+/* 予算の使い方。総費用（会社負担・立替・未払いの請求を含む）と比べる */
+function projBudget(r) {
+  if (!r.budget) return null;
+  const pct = Math.round(r.total / r.budget * 100);
+  return h('div', { class: 'stack', 'data-over': r.over ? '1' : '0' },
+    h('div', { class: 'pj-bar' + (r.over ? ' over' : ''), role: 'img', 'aria-label': '予算の' + pct + '%を使用' }, h('span', { style: 'width:' + Math.min(100, pct) + '%' })),
+    h('small', { class: r.over ? 'warn-note' : 'muted', text: '予算 ' + yen(r.budget) + ' のうち ' + yen(r.total) + '（' + pct + '%）・' + (r.over ? yen(-r.budgetLeft) + ' 超過' : '残り ' + yen(r.budgetLeft)) + (r.nMissingExp ? '。円換算未確定 ' + r.nMissingExp + '件は含まない' : '') }));
+}
+const projDays = p => (p.start || p.end ? (p.start ? fmtDate(p.start) : '') + ' 〜 ' + (p.end ? fmtDate(p.end) : '') : '');
 function openProjDetail(id) {
   const body = h('div', { class: 'stack' });
   const draw = () => {
     const p = misc(id); clear(body); if (!p || p.del) return;
     const txs = Store.txs().filter(t => t.projId === id).sort(byDateDesc), r = Calc.projectSummary(p, txs);
-    body.append(h('p', { class: 'note', text: [p.type, '管理区分: ' + (p.scope || '個人')].filter(Boolean).join(' / ') + (p.scope && p.scope !== '個人' ? '（個人収支には含めません）' : '') }),
-      h('div', { class: 'stats' }, stat('収入', yen(r.income)), stat('支出', yen(r.expense)), stat('収支', yen(r.balance), { tone: r.balance < 0 ? 'neg' : '' }), stat('入金済み', yen(r.received)), stat('未入金', yen(r.unpaid), { tone: r.unpaid ? 'warn' : '' })), missNote(r.nMissing, 'proj-miss'),
+    body.append(h('p', { class: 'note', text: [p.type, projDays(p), '管理区分: ' + (p.scope || '個人')].filter(Boolean).join(' / ') + (p.scope && p.scope !== '個人' ? '（個人収支には含めません）' : '') }),
+      h('div', { class: 'stats' }, stat('収入', yen(r.income)), stat('支出', yen(r.expense)), stat('収支', yen(r.balance), { tone: r.balance < 0 ? 'neg' : '' }), stat('入金済み', yen(r.received)), stat('未入金', yen(r.unpaid), { tone: r.unpaid ? 'warn' : '' })),
+      r.total !== r.expense || r.budget ? h('div', { class: 'stats', id: 'proj-cost' }, stat('総費用', yen(r.total), { sub: '会社負担・立替を含む' }), stat('会社負担', yen(r.company)), stat('立替', yen(r.advance)), stat('精算済み', yen(r.settled)), stat('未精算', yen(r.unsettled), { tone: r.unsettled ? 'warn' : '' })) : null,
+      projBudget(r), missNote(r.nMissing, 'proj-miss'),
       h('div', { class: 'btn-row' }, btn('収入を追加', { icon: 'inc', cls: 'primary', onclick: () => openTxForm('inc', null, { values: { projId: id } }) }), btn('支出を追加', { icon: 'exp', onclick: () => openTxForm('exp', null, { values: { projId: id } }) }), btn('編集', { onclick: () => openProjForm(p) }),
         btn('Excel出力', { icon: 'down', disabled: !txs.length, onclick: () => IO.saveXlsx('プロジェクト_' + p.name + '.xlsx', { '明細': IO.txRows(txs) }) }),
         btn('選んでまとめて操作', { icon: 'list', id: 'proj-bulk', disabled: !txs.length, onclick: () => openTxSelect('proj', id) }),
@@ -559,7 +576,8 @@ App.views.projects = root => {
       const r = Calc.projectSummary(p, txs);
       return h('button', { type: 'button', class: 'card link-card', 'data-id': p.id, onclick: () => openProjDetail(p.id) },
         h('div', { class: 'card-head' }, h('b', { text: p.name }), pill(p.type || '')),
-        h('div', { class: 'mini-stats' }, h('span', {}, h('small', { text: '収入' }), h('b', { text: yen(r.income) })), h('span', {}, h('small', { text: '支出' }), h('b', { text: yen(r.expense) })), h('span', {}, h('small', { text: '収支' }), h('b', { class: r.balance < 0 ? 'neg' : '', text: yen(r.balance) })), h('span', {}, h('small', { text: '未入金' }), h('b', { class: r.unpaid ? 'warn' : '', text: yen(r.unpaid) }))));
+        projDays(p) ? h('small', { class: 'muted', text: projDays(p) }) : null,
+        h('div', { class: 'mini-stats' }, h('span', {}, h('small', { text: '収入' }), h('b', { text: yen(r.income) })), h('span', {}, h('small', { text: '支出' }), h('b', { text: yen(r.expense) })), h('span', {}, h('small', { text: '収支' }), h('b', { class: r.balance < 0 ? 'neg' : '', text: yen(r.balance) })), h('span', {}, h('small', { text: '未入金' }), h('b', { class: r.unpaid ? 'warn' : '', text: yen(r.unpaid) })), r.unsettled ? h('span', {}, h('small', { text: '未精算' }), h('b', { class: 'warn', text: yen(r.unsettled) })) : null), projBudget(r));
     }))));
   };
   root.append(h('div', { class: 'toolbar' }, btn('プロジェクトを追加', { icon: 'plus', cls: 'primary', id: 'proj-add', onclick: () => openProjForm() })), out);
