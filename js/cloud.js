@@ -547,6 +547,18 @@ const CloudSync = (() => {
     for (const k of Object.keys(c)) { const last = [...hist].reverse().find(e => e.c && e.c[k]); if (last && String(last.c[k][1]) === String(c[k][1])) delete c[k]; }
     return Object.keys(c).length ? Object.assign({}, doc, { hist: hist.concat([{ at: new Date().toISOString(), c }]).slice(-20) }) : doc;
   }
+  /* バックアップの方が新しいデータ d で、この端末のデータ cur を置き換えるときの内容（2026-12-30）。
+     バックアップがこの端末の内容を元にしていると分かるとき・同期を使ったことがないときは、そのまま置き換える（いままでどおり）。
+     分からないときは、同期で両方の端末の直しがぶつかったときと同じく、違う組を conf に残して本人が選べるようにする */
+  function restoreMerge(kind, cur, d) {
+    if (!cur || !d || d.id === 'settings' || !(cur._sync || d._sync || tracking()) || !L.syncable(kind, d) || L.sameBody(cur, d)) return d;
+    const uid = state().uid, rc = L.baseRev(cur, uid), rd = L.baseRev(d, uid), e = outbox.get(L.queueKey(kind, d.id));
+    if (!e && rc != null && rd != null && rd >= rc) return d;
+    const now = new Date().toISOString(), base = e && e.base && e.base.r === rd ? e.base.d : null;
+    const m = Merge.merge3({ kind, base, local: L.strip(cur), remote: L.strip(d), newerLocal: false, now });
+    const o = Object.assign(m.doc, { updated: now }, cur._sync ? { _sync: cur._sync } : {}); if (cur.cloud) o.cloud = cur.cloud;
+    return o;
+  }
   /* 1行を反映（同期的に判定・反映し、保存完了の Promise を返す） */
   function applyRow(row, uid, fromPush) {
     if (!row || !['tx', 'rc', 'misc'].includes(row.kind) || !row.id || !Number.isFinite(+row.rev)) return null;
@@ -864,7 +876,7 @@ const CloudSync = (() => {
 
   return {
     configure, clearConfig, signInSendCode, signInVerify, signInCf, signOut, syncNow, status, start, onChange,
-    fetchImage, missingImages, conflicts, resolveConflict, restoreFrom, logs, deviceId, carry: L.carry,
+    fetchImage, missingImages, conflicts, resolveConflict, restoreFrom, restoreMerge, logs, deviceId, carry: L.carry,
     _outbox: outbox, _logic: L,
   };
 })();

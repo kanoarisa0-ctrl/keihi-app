@@ -1753,6 +1753,22 @@ t('PRIVATE STUDIO の写し: 選択を待っている費用は on_hold に入れ
   assert.deepStrictEqual(c.on_hold.map(x => [x.kind, x.id, x.since]).sort(), [['cost', 't1', 'T1'], ['cost', 't2', 'T2'], ['cost', 't3', 'TB'], ['event', 'b', 'TB']]);
   assert.deepStrictEqual([c.live, c.merged], [['a', 'b', 'c'], []]);
 });
+t('請求を内訳ごとに分けても、自己負担額・精算額・カード請求額・手数料・返金予定額が内訳の数だけ重複しない（CHANGELOG 91）', () => {
+  const B = require('../js/billing.js');
+  const base = { id: 'd', kind: 'exp', cur: 'JPY', rate: 1, date: '2026-10-01', payee: 'テスト協会', amount: 100001, jpy: 100001, burden: 'self', tax: 'review', bill: { stage: 'deposit', refundDue: 5000, breakdown: [{ item: 'A', amount: 60000 }, { item: 'B', amount: 30000 }, { item: 'C', amount: 10000 }] } };
+  const add = (l, f) => l.reduce((n, x) => n + f(x), 0);
+  for (const x of [{}, { selfJpy: 33333 }, { selfJpy: 0, burden: 'adv_company' }, { burden: 'adv_company', settle: { status: 'settled', amount: 77777 } }, { billed: 99999, fee: 101 }]) {
+    const t1 = Object.assign({}, base, x, { conf: { at: 'x', g: { memo: [{ v: { memo: 'z' } }] } } }), l = B.split(t1, i => 'p' + i), why = JSON.stringify(x);
+    for (const f of [Calc.eff, Calc.selfOf, Calc.settledAmt, Calc.unsettledOf, Calc.companyOf, B.refundPending, o => o.fee || 0]) assert.strictEqual(add(l, f), f(t1), why + ' ' + f);
+    assert.deepStrictEqual(l.map(o => !!o.conf), [true, false, false], '選択待ちの印は元の支出だけ');
+  }
+});
+t('カード明細：反映の途中でアプリが終わり、取り込み済みの行の記録だけが残らなかったときも、同じ行を二重に登録しない（CHANGELOG 92）', () => {
+  const line = { idx: 0, row: 1, date: '2026-12-01', payee: 'テスト商店', amount: 1200, foreign: 0, cur: '', fp: 'fpX' };
+  const plan = Fin.buildApply([{ line, status: 'none' }], new Map([[0, 'new']]), () => null, { at: 'x', impId: 'imp', newId: i => 'n' + i });
+  assert.strictEqual(Fin.matchStatement([line], plan.creates, {}, {})[0].status, 'done');
+  assert.notStrictEqual(Fin.matchStatement([line], [Object.assign({}, plan.creates[0], { del: 'x' })], {}, {})[0].status, 'done', '削除した支出の行は、もう一度選べる');
+});
 t('合わせ方：遠征の MY FENCING の大会への結び付けが食い違ったら、本人が選ぶ。選ぶと費用の行の日時も進む（K-46）', () => {
   const T = { id: 'p', _t: 'trip', name: 'A', start: '2026-01-01' }, a = W(T, { fencingId: 'f1', fencingAt: '2026-12-01T00:00:00.000Z' }), b = W(T, { fencingId: 'f2', fencingAt: '2026-12-02T00:00:00.000Z' });
   const m = mg('misc', T, a, b, true); assert.deepStrictEqual(m.flagged, ['fencing']); assert.ok(Merge.held('misc', m.doc));

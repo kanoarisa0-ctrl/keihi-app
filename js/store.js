@@ -327,7 +327,9 @@ const Store = (() => {
     return plan;
   }
   function applyRestore(plan) {
-    for (const [k, d] of [...plan.add, ...plan.update]) putRaw(k, d);
+    for (const [k, d] of plan.add) putRaw(k, d);
+    // 同期を使っている端末では、この端末の直しがバックアップに入っていないことがある（もう一方の端末のバックアップなど）→ 丸ごと置き換えずに合わせる
+    for (const [k, d] of plan.update) putRaw(k, typeof CloudSync !== 'undefined' ? CloudSync.restoreMerge(k, st[k].get(d.id), d) : d);
   }
   async function dailySnapshot() {
     try {

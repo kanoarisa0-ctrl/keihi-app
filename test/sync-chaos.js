@@ -83,7 +83,7 @@ async function run(seed, mods) {
   };
   const devs = [new Device('iphone', net, 0, rand), new Device('mac', net, pick([0, 0, 90000, -90000, 3600000]), rand)];
   for (const d of devs) await d.boot();
-  const edits = [], trace = [], say = s => trace.push(s); let n = 0;
+  const backups = [], edits = [], trace = [], say = s => trace.push(s); let n = 0;
   for (const d of devs) d.onSave = (s, o) => { for (const e of edits) if (!e.saved && e.d === d.name && e.kind === s && e.id === o.id && o[e.f] === e.v) e.saved = true; };
   const kindOf = id => (id[0] === 't' ? 'tx' : 'misc');
   const valueSeen = (doc, f, g) => [doc && doc[f], ...(((doc && doc.conf && doc.conf.g && doc.conf.g[g]) || []).map(a => a.v[f]))].filter(v => v != null);
@@ -99,7 +99,12 @@ async function run(seed, mods) {
       S.put(kind, next); say(d.name + ' ' + id + '.' + f + '=' + v + ' (前 ' + (cur ? cur[f] : '新規') + ')');
       if (rand() < 0.7) await S.written(id);
     } else if (x < 0.75) { const p = d.sync(); say(d.name + ' 同期'); if (rand() < 0.8) await p; }
-    else if (x < 0.83) { d.online = !d.online; say(d.name + (d.online ? ' 通信あり' : ' 通信なし')); }
+    else if (x < 0.79) { // 削除・ごみ箱から戻す
+      const id = 't' + Math.floor(rand() * 4), cur = S.st.tx.get(id); if (!cur) continue;
+      if (cur.del) S.restore('tx', id); else S.trash('tx', id); say(d.name + ' ' + id + (cur.del ? ' 戻す' : ' 削除')); if (rand() < 0.7) await S.written(id);
+    } else if (x < 0.81) { backups.push(clone(d.app.Store.exportAll())); say(d.name + ' バックアップ作成 #' + backups.length); }
+    else if (x < 0.82 && backups.length && mods.lose) { const b = pick(backups), plan = S.planRestore(clone(b)); S.applyRestore(plan); say(d.name + ' 復元 #' + (backups.indexOf(b) + 1) + ' 追加' + plan.add.length + ' 更新' + plan.update.length); if (rand() < 0.7) await S.flush(); }
+    else if (x < 0.86) { d.online = !d.online; say(d.name + (d.online ? ' 通信あり' : ' 通信なし')); }
     else if (x < 0.94) { d.crash(); say(d.name + ' 強制終了'); await d.boot(); }
     else if (x < 0.96 && mods.lose) { // 端末内のデータベースだけが消え、localStorage は残った（この端末のまだ送っていない直しは失われる）
       if ([...d.disk.syncQueue.keys()].length || d.app.CloudSync.status().pending) continue;
