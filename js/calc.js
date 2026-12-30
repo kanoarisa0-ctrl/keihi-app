@@ -21,7 +21,8 @@ const Calc = (() => {
   /* 最終的な自己負担額。selfJpy が明示されていればそれを優先 */
   function selfOf(t) {
     if (t.kind !== 'exp') return 0;
-    if (t.selfJpy != null && t.selfJpy !== '') return +t.selfJpy;
+    // 返金で実際の支払額が自己負担額より少なくなったら、支払額まで（全額返金された支出を、自己負担や申告の経費に残さない。CHANGELOG 101）
+    if (t.selfJpy != null && t.selfJpy !== '') return t.refundJpy > 0 ? Math.min(+t.selfJpy, eff(t)) : +t.selfJpy;
     if (t.burden === 'company') return 0;
     if (isAdv(t)) return (t.settle && t.settle.status === 'settled') ? Math.max(0, eff(t) - settledAmt(t)) : 0;
     return eff(t);
