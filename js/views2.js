@@ -99,7 +99,7 @@ App.views.tickets = root => {
       h('span', { class: 'tx-date', text: shortDate(s.date) }), h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: s.name }), h('span', { class: 'tx-sub', text: '残り ' + states[i].left + '枚 / 発行 ' + states[i].issued + '枚' + (s.expiry ? ' · 期限 ' + fmtDate(s.expiry) : '') })),
       h('span', { class: 'tx-right' }, h('span', { class: 'tx-amt', text: yen(s.amount) }), h('span', { class: 'tx-pills' }, s.payStatus === 'paid' ? pill('入金済み', 'ok') : pill('未入金', 'warn'), states[i].expired ? pill('期限切れ', 'warn') : null))))));
     out.append(section('ホームページとの連携', null, h('div', { class: 'btn-row' }, btn('CSV出力', { icon: 'down', id: 'sup-csv', disabled: !sups.length, onclick: () => IO.saveCsv('応援チケット_' + today() + '.csv', supRows()) }), btn('CSV取り込み', { icon: 'up', onclick: importSupCsv })),
-      h('p', { class: 'note', text: '連携はCSVファイルの受け渡しで行います。支援者の個人情報はこのアプリ内にのみ保存され、公開されません。' })));
+      h('p', { class: 'note', text: '連携はCSVファイルの受け渡しで行います。支援者の個人情報は、この端末' + (CloudSync.status().signedIn ? 'と、ご自身の同期サーバー' : '') + 'にだけ保存され、公開されません。' })));
   };
   root.append(h('div', { class: 'toolbar' }, btn('支援を登録', { icon: 'plus', cls: 'primary', id: 'sup-add', onclick: () => openSupForm() })), out);
   return refresh;
@@ -411,7 +411,7 @@ function cloudSyncSection(refresh) {
   const cs = CloudSync.status();
   const run = (b, f) => async () => { if (b) b.disabled = true; try { await f(); if (b) Drafts.saved(b); } catch (e) { toast((e && e.message) || '失敗しました', 'err'); } finally { if (b) b.disabled = false; refresh(); } };
   const cfDesc = 'Cloudflare の中継サーバー（AI読み取りと同じ。無料枠）';
-  const intro = h('p', { class: 'note', text: '取引・領収書の画像/PDF・各種設定を、' + (cs.backend === 'supabase' ? 'ご自身の Supabase（無料枠）' : 'ご自身の ' + cfDesc) + 'を通じて iPhone と Mac で同じ内容にします。この端末のデータが常に正本で、同期できない間もこれまでどおり使えます。同じデータを両方の端末で変更した場合は新しい方を残し、もう一方も「競合」として残します。' });
+  const intro = h('p', { class: 'note', text: '取引・領収書の画像/PDF・各種設定を、' + (cs.backend === 'supabase' ? 'ご自身の Supabase（無料枠）' : 'ご自身の ' + cfDesc) + 'を通じて iPhone と Mac で同じ内容にします。この端末のデータが常に正本で、同期できない間もこれまでどおり使えます。同じデータを両方の端末で変更した場合は、項目ごとに合わせます。同じ項目を違う内容に変えたときは、「両方の端末で直したデータ」であなたが選びます。' });
   // Cloudflare：本人確認（Face ID / Touch ID）→ 初めての端末は、送る内容を確認してから同期を始める
   const cfLogin = async () => {
     if (typeof AI === 'undefined') throw new Error('本人確認の機能を読み込めませんでした');
@@ -552,7 +552,7 @@ App.views.config = root => {
     if (typeof Links !== 'undefined') out.append(part('links', Links.mount));
     out.append(section('データの保護', null,
       h('p', { class: 'note', id: 'persist-state', text: ps === true ? 'この端末のデータは、ブラウザに自動削除されないよう保護されています。' : ps === false ? 'ブラウザがデータの保護（自動削除の防止）を許可していません。ホーム画面に追加したアプリから使い、定期的に暗号化バックアップを作成してください。' : 'データの保護状態を確認できませんでした。定期的に暗号化バックアップを作成してください。' })));
-    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' }),
+    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + (CloudSync.status().signedIn ? '。データはこの端末のブラウザ内と、ご自身の同期サーバーに保存されます。' : '。すべてのデータはこの端末のブラウザ内にのみ保存されます。') }),
       typeof Updater !== 'undefined' ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', id: 'upd-check', text: '最新版を確認', onclick: async e => {
         const b = e.currentTarget; b.disabled = true;
         try {
