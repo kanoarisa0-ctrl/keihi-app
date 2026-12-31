@@ -195,14 +195,14 @@
 | `_t` | 何 | ID | 主な項目（確認済み） | 作成場所 |
 |---|---|---|---|---|
 | `settings` | 設定（1件だけ） | 固定 `'settings'` | §6 | `Store.saveSettings` |
-| `trip` | 遠征・大会 | `uid('p')`（取り込み時は末尾に連番） | `name, kind('大会'/'合宿'/'その他'), country, city, cur（任意）, start, end, memo, importId?, billDone?`（2026-12-21〜 最終精算を完了にした日。本人が遠征の画面で付け外しする） | `js/views1.js` `openTripForm`、`js/io.js` |
+| `trip` | 遠征・大会 | `uid('p')`（取り込み時は末尾に連番） | `name, kind('大会'/'合宿'/'その他'), country, city, cur（任意）, start, end, memo, importId?, billDone?`（2026-12-21〜 最終精算を完了にした日。本人が遠征の画面で付け外しする）, `fencingId?`（2026-12-24〜 K-44。MY FENCING の大会 ID。`#team` は付けない）, `fencingSeen?`（最後に確認した MY FENCING 側の `{name,start,end,city,country}`。次に読んだとき、変わった項目だけを見せるため）, `fencingAt?`（結び付ける大会を変えた・外した日時）。MY FENCING から作った遠征の ID は `pf_<大会ID>`（2台で別々に取り込んでも1件になる） | `js/views1.js` `openTripForm`、`js/io.js`、`js/fencing.js` |
 | `proj` | プロジェクト | `uid('p')`（取り込み時は `j<n>` 付き） | `name, type（設定 projTypes）, scope（設定 scopes、既定 '個人'）, memo, importId?` | `js/views1.js` `openProjForm`、`js/io.js` |
 | `sup` | 応援チケットの支援者 | `uid('s')` | `name, contact（連絡先・個人情報）, date（申込日）, amount, tickets（発行枚数）, expiry, payStatus, paidDate, memo` | `js/views2.js` `openSupForm`、CSV取り込み |
 | `use` | チケット使用 | `uid('u')` | `supId, date, count, memo` | `js/views2.js` `openSupDetail` |
 | `batch` | 精算申請のまとまり | `uid('b')` | `title, target（'adv_company'/'adv_other'）, txIds[], filedDate, status（'filed'/'settled'）, settledDate?, amount?（精算額、null＝申請額どおり）` | `js/views1.js` `applyBatch`、`js/views3.js`（精算書作成時） |
 | `imp` | Excel/CSV 取り込みの記録 | `uid('m')` | `file, count, at, undone?` | `js/io.js` `commitImport`/`undoImport` |
 | `cardimp` | カード明細取り込みの記録 | `uid('m')` | `file, method, at, matched, created（**新規登録した件数＝数値**。§12 の注意参照）, changes:[{id, before}], fps[], undone?`（v2.8.0〜 `src`（file/chatgpt）・`card`・`lines:[{date,payee,amount,foreign,card4}]`（別形式の同じ明細の重複防止用）。新規件数は `nNew`。v2.10.0〜 `nSkip`＝「対象外（個人の利用など）」にした行の件数。v2.12.0〜 `lines[]` に `fp`（行の指紋）・`cur`・`skip: true`（対象外にした行）・`unskip`（「対象外」から戻した日時。戻した行は重複防止の照合に使わない）。対象外の行は `fps` に入れ、`settings.cardFps` にも記録して次の取り込みで出さない。取り込みの取り消しで戻る） | `js/views3.js` `applyImport` |
-| `stexp` | PRIVATE STUDIO へ書き出した費用の控え（2026-12-22〜、K-41） | `x…_<番号>` | `b`（1回の書き出しの ID）, `at`（書き出し日時）, `n`（書き出しの順番。1から）, `rows:[[費用のID, 遠征のID, 利用日, カテゴリー, 金額, 1?]]`（最後の `1` は対象から外れて 0円で出した行。1件400行まで）。**追記だけ**（書き換えない）。前回から変わった行だけを足し、費用の ID ごとに `n`（同じなら `at`）が新しい行が有効。費用の ID は常に取引の ID。遠征のIDが空の行は、大会・遠征に結び付いていない費用（ファイルでは `event_id:'#free'`）。`at` は前の控えより後（端末の日時が5分を超えて遅れているときは追いかけず、今の日時のまま）。同期・暗号化バックアップの対象。消すと、以後に削除した費用を 0円で書き出せなくなる | `js/studio.js` `StudioExport.run` |
+| `stexp` | PRIVATE STUDIO へ書き出した費用の控え（2026-12-22〜、K-41） | `x…_<番号>` | `b`（1回の書き出しの ID）, `at`（書き出し日時）, `n`（書き出しの順番。1から）, `rows:[[費用のID, 遠征のID, 利用日, カテゴリー, 金額, 1?]]`（最後の `1` は対象から外れて 0円で出した行。1件400行まで。2026-12-24〜 MY FENCING の大会に結び付いた遠征の行は7番目に大会 ID が入り、6番目は `0` か `1`）。**追記だけ**（書き換えない）。前回から変わった行だけを足し、費用の ID ごとに `n`（同じなら `at`）が新しい行が有効。費用の ID は常に取引の ID。遠征のIDが空の行は、大会・遠征に結び付いていない費用（ファイルでは `event_id:'#free'`）。`at` は前の控えより後（端末の日時が5分を超えて遅れているときは追いかけず、今の日時のまま）。同期・暗号化バックアップの対象。消すと、以後に削除した費用を 0円で書き出せなくなる | `js/studio.js` `StudioExport.run` |
 | `conflict` | 同期の競合コピー（**この端末だけ**） | `syncconflict_<kind>_<id>_<乱数>` | `kind, rid, kept('local'/'remote'), local, remote, at` | `js/cloud.js` `saveConflict` |
 
 - すべて `created`/`updated`/`del`/`_sync`（conflict を除く）を持ちうる。プレビューのサンプルには `sample:true`。
