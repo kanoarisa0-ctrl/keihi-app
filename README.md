@@ -3,7 +3,7 @@
 個人の経費・収入・確定申告・遠征費などを管理する、ブラウザだけで完結する財務管理アプリです。
 **外部サービス・アカウント登録は一切不要**。Safari で URL を開いてホーム画面に追加するだけで使い始められます。
 
-> **開発者へ**: 現状と次の作業は [HANDOFF.md](HANDOFF.md)、ルールは [CLAUDE.md](CLAUDE.md)。本番は `main`（v2.14.1）、統合ブランチは `develop`（2026-12-10〜。進め方は [PROGRESS.md](PROGRESS.md)）。
+> **開発者へ**: 現状と次の作業は [HANDOFF.md](HANDOFF.md)、ルールは [CLAUDE.md](CLAUDE.md)。本番は `main`（版と状態は HANDOFF.md 0章）、統合ブランチは `develop`（2026-12-10〜。進め方は [PROGRESS.md](PROGRESS.md)）。
 > 資料: [USER_GUIDE](USER_GUIDE.md)（使い方）／[OPERATIONS](docs/OPERATIONS.md)（毎月・毎年の作業）／[RECOVERY](docs/RECOVERY.md)（困ったとき）／[LEGAL_NOTES](docs/legal/LEGAL_NOTES.md)（領収書の保存・個人情報）／[DATA_SCHEMA](DATA_SCHEMA.md)／[BACKUP_GUIDE](BACKUP_GUIDE.md)／[TEST_GUIDE](TEST_GUIDE.md)／[DEPLOYMENT_GUIDE](DEPLOYMENT_GUIDE.md)／[SECURITY](SECURITY.md)／[CHANGELOG](CHANGELOG.md)
 
 
@@ -44,12 +44,12 @@ iPhone は、すでにホーム画面に追加したアイコンと名前を自�
   ├─ IndexedDB（js/db.js）       … 唯一の保存先。すべての取引・領収書・設定がここに入る
   ├─ Service Worker              … オフラインキャッシュ（js/*, vendor/*, 言語データを事前取得）
   ├─ Tesseract.js（端末内OCR）   … 領収書の文字読み取り。画像は外部に送信されない
-  └─ Supabase（任意・未設定でも動作）… 設定した場合のみ複数端末同期を行う
+  └─ 中継サーバー（Cloudflare。任意・未設定でも動作）… 設定した場合のみ複数端末の同期と AI 読み取りを行う（Supabase は予備）
 ```
 
 重要な設計方針:
 - **Claude や特定の実行環境への依存は一切ない。** 通常の静的Webサーバー（GitHub Pagesなど）だけで動作する。
-- データは常にこの端末の IndexedDB に即座に保存される。Supabase 同期は後からの「追加機能」であり、
+- データは常にこの端末の IndexedDB に即座に保存される。同期は後からの「追加機能」であり、
   設定していなくても、設定した上で同期に失敗しても、ローカルでの利用には影響しない。
 
 ## 構成ファイル
@@ -92,8 +92,8 @@ syncQueue   { autoIncrement }   … 同期（cloud.js）の送信待ち。キー
 ```bash
 npm install
 npm run dev     # http://localhost:8766/keihi-app/ （GitHub Pagesと同じサブディレクトリ構成を再現）
-npm test        # 単体テスト（25件）+ 実ブラウザE2Eテスト（21件）+ AI読み取りE2E（3件）
-npm run test:worker  # AI中継サーバーのテスト（9件、本物のAPIは呼ばない）
+npm test        # 単体テスト + 実ブラウザE2Eテスト（Chromium と WebKit。件数と内容は TEST_GUIDE.md）
+npm run test:worker  # 中継サーバーのテスト（同期を含む。本物のAPIは呼ばない）
 npm run package # 配布用ZIPを作成（node_modules・テスト出力などを除外）
 ```
 
@@ -126,7 +126,7 @@ git push origin main
 （これはあらゆるWebアプリ・ネイティブアプリ共通の制約です）。一度開けば Service Worker が全ファイルを
 キャッシュし、以降は機内モードでも完全に動作します。
 
-### オフラインでできること（実機テスト済み）
+### オフラインでできること（自動テスト済み。実機での撮影は未確認：DEVICE_CHECK.md C5）
 - アプリの起動・画面表示
 - 支出・収入の登録・編集・削除
 - 領収書の撮影・OCR読み取り（日本語・英語、端末内処理）。読み取れなかった場合も画像は必ず保存され、
@@ -153,7 +153,10 @@ git push origin main
   使い、オフライン時・失敗時は自動的に端末内OCRにフォールバックする。設定しない限り画像は一切外部に
   送信されない
 
-### 複数端末同期（任意・Supabase）
+### 複数端末同期（任意）
+**いまの同期先は Cloudflare の中継サーバー**（2026-12-28 から iPhone と Mac で運用中。始め方は `docs/cloudflare/SYNC_SETUP.md`、使い方は USER_GUIDE.md 9-1）。両方の端末の直しは項目ごとに合わせ、食い違ったところは本人が選ぶ（v2.18.0〜）。
+
+以下は予備の Supabase を使う場合の説明（使う予定は無い）：
 「メニュー」→「設定」→「iPhone と Mac の同期」に Supabase プロジェクトのURLと公開用キー（anon key）を設定し、
 メールに届く6桁のコードでログインすると、iPhoneとMacで取引・領収書の画像/PDF・設定を同期できます
 （準備の手順: `docs/supabase/SETUP.md`、サーバー側: `docs/supabase/schema.sql`）。
@@ -180,8 +183,8 @@ git push origin main
 
 ## 既知の制約（未確認・未完成な項目）
 
-- iPhone と Mac の同期（`js/cloud.js`）は、Supabase と同じ規則の偽サーバーと2つのブラウザでの自動テスト
-  （`test/sync-e2e.js`）のみで確認済みです。実際の Supabase プロジェクトと実機での確認はまだです。
+- iPhone と Mac の同期（`js/cloud.js`）は、Cloudflare で運用中です（開始と件数の一致は実機で確認済み）。
+  予備の Supabase は、偽サーバーでの自動テスト（`test/sync-e2e.js`）だけで、実際のプロジェクトでは未確認です。
 - 中国語（簡体字・繁体字）のTesseract言語データは追加できていません。この環境から到達できる唯一の
   入手元（GitHub `tesseract-ocr/tessdata_fast`）はGit LFSで管理されており、この環境のgit読み取り
   専用アクセスではLFS実体を取得できずポインタファイルしか得られませんでした。OCRは日本語・英語のみ
