@@ -15,6 +15,7 @@ node --check js/*.js             # 構文確認（1行の文の途中に // を�
 npm test                         # 全テスト（最初に失敗したファイルで止まる）
 npm run test:worker              # 中継サーバー（worker/ を変えたとき）
 # GitHub Actions「Test」（.github/workflows/test.yml、2026-12-16）：develop・main 宛てのプルリクエストで worker テストと npm test 全件（Chromium と WebKit）を自動で実行。開発環境で WebKit を入れられないときの公開前の確認に使う
+# 手動で動かすとき（workflow_dispatch）、webkit_only に「sendguard-e2e SG_BROWSER」のように書くと、npm test の代わりにその WebKit の試験だけをやり直す。空なら全部（2026-12-31）
 ```
 
 - 1ファイルだけ：`node test/touch-e2e.js` など
