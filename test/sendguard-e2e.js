@@ -17,7 +17,8 @@ async function step(name, f) { try { await f(); results.push(1); console.log('PA
   await new Promise(r => { srv.stdout.on('data', d => { if (/static server/.test(String(d))) r(); }); setTimeout(r, 1500); });
   // WebKit の一時的なコンテキストは IndexedDB に画像を保存できないため、永続のプロフィールを使う（bkread-e2e.js と同じ）
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sendguard-')), ctx = await (WEBKIT ? pw.webkit : pw.chromium).launchPersistentContext(dir, { ...(WEBKIT ? {} : { executablePath: '/opt/pw-browsers/chromium' }), viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo', serviceWorkers: 'block' }), out = [], errors = [];
-  await ctx.route(u => u.hostname !== 'localhost', r => { out.push(r.request().url()); return r.abort(); });
+  // WebKit は端末の中の画像の表示（blob:）もここを通る。外への通信ではないので数えない
+  await ctx.route(u => u.protocol !== 'blob:' && u.hostname !== 'localhost', r => { out.push(r.request().url()); return r.abort(); });
   await ctx.addInitScript(() => {
     window.__shared = [];
     Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
