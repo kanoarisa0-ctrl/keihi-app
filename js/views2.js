@@ -39,6 +39,48 @@ function syncSupportIncome(sup) {
   Store.put('tx', Object.assign({}, base, { kind: 'inc', date: sup.date || today(), amount: sup.amount || 0, cur: 'JPY', rate: 1, jpy: sup.amount || 0, payee: sup.name, cat: cur ? cur.cat || cat : cat,
     payStatus: sup.payStatus || 'unpaid', paidDate: sup.payStatus === 'paid' ? (sup.paidDate || today()) : null, incCls: cur ? cur.incCls || 'misc' : 'misc', desc: cur ? cur.desc : '応援金（応援チケット）' }));
 }
+/* 支援者の個人情報を消す（本人から削除の求めがあったとき）。金額・枚数・日付・入金と収入の記録は残す。
+   ごみ箱からの「完全に削除」では、同期サーバーの内容ともう一方の端末のごみ箱に名前と連絡先が残るため、先に中身を書き換えて同期で行き渡らせる。
+   修正履歴（hist）に元の名前を残さないよう、Store.put ではなく putRaw で書く。what: 'contact' 連絡先とメモ / 'all' 名前も */
+const SupPrivacy = (() => {
+  const ANON = '匿名の支援者';
+  const linked = id => [...Store.st.tx.values()].filter(t => t.supId === id);
+  function plan(sup, what) {
+    const at = nowIso(), old = String(sup.name || '').trim(), all = what === 'all', out = [];
+    const anon = all ? ANON + '（' + String(sup.id).slice(-4) + '）' : sup.name, scrub = v => (all && old && typeof v === 'string' ? v.split(old).join(anon) : v);
+    const s = Object.assign({}, sup, { name: anon, contact: '', memo: '', updated: at, privacyErasedAt: at }); delete s.conf; out.push(['misc', s]);
+    if (all) {
+      for (const t of linked(sup.id)) {
+        const o = Object.assign({}, t, { payee: anon, desc: scrub(t.desc), memo: scrub(t.memo), updated: at }); delete o.conf; delete o.payeeAlt;
+        if (Array.isArray(t.hist)) { o.hist = t.hist.map(e => { const c = Object.assign({}, e.c); delete c.payee; return Object.assign({}, e, { c }); }).filter(e => Object.keys(e.c).length); if (!o.hist.length) delete o.hist; }
+        out.push(['tx', o]);
+      }
+      for (const u of Store.st.misc.values()) if (u._t === 'use' && u.supId === sup.id && old && String(u.memo || '').includes(old)) { const o = Object.assign({}, u, { memo: scrub(u.memo), updated: at }); delete o.conf; out.push(['misc', o]); }
+    }
+    return out;
+  }
+  async function erase(id, what) {
+    const sup = Store.st.misc.get(id); if (!sup) return 0;
+    const rows = plan(sup, what); for (const [k, o] of rows) Store.putRaw(k, o);
+    // この端末の「直しの記録」（合わせる前の内容の控え）にも残っている
+    const ids = new Set(rows.map(r => r[1].id)); for (const l of CloudSync.logs()) if (ids.has(l.rid)) Store.hardDelete('misc', l.id);
+    await Store.flush(); return rows.length;
+  }
+  function open(id) {
+    const s = Store.st.misc.get(id); if (!s) return;
+    const what = seg('spv-what', [['contact', '連絡先とメモ'], ['all', 'お名前も']], 'contact');
+    const sh = Sheet.open({ title: '支援者の個人情報を消す', body: h('div', { class: 'form' },
+      h('p', { class: 'note', text: '支援者から削除の求めがあったときに使います。金額・枚数・日付・入金の記録は残るので、集計は変わりません。「お名前も」を選ぶと、支援者名と、連動した収入の支払元を「匿名の支援者」に書き換えます。' }),
+      h('div', { class: 'field' }, h('span', { class: 'field-label', text: '消すもの' }), what),
+      h('p', { class: 'note warn-note', text: '元に戻せません。税務で保存が必要な記録に名前が要るかを、先に確かめてください。' }),
+      h('p', { class: 'note', text: '同期している場合は、もう一方の端末と同期サーバーにも反映されます（両方が「同期済み」になるまで待ってください）。次の3つには残るので、別に消してください：以前に作ったバックアップと CSV・Excel のファイル／各端末の自動の控え（新しい控えと入れ替わって消えます）／もう一方の端末の「直しの記録」。' })),
+      footer: h('button', { type: 'button', class: 'btn danger-text big', id: 'spv-ok', text: '個人情報を消す', onclick: async () => {
+        if (!(await confirmDlg(what.value === 'all' ? 'お名前・連絡先・メモを消しますか？' : '連絡先とメモを消しますか？', { detail: 'この操作は元に戻せません。', ok: '消す', danger: true }))) return;
+        await erase(id, what.value); sh.close(); toast('個人情報を消しました', 'ok');
+      } }) });
+  }
+  return { ANON, plan, erase, open };
+})();
 function openSupDetail(id) {
   const body = h('div', { class: 'stack' });
   const draw = () => {
@@ -52,7 +94,7 @@ function openSupDetail(id) {
       section('チケットを使用', null, h('div', { class: 'form' }, h('div', { class: 'grid2' }, field('利用日', ud), field('枚数', uc)), field('メモ', um),
         btn('使用を記録', { cls: 'primary', id: 'us-save', disabled: st.left <= 0, onclick: () => { const n = Math.round(num(uc.value)); if (!(n > 0)) return; if (n > st.left) { toast('残り枚数を超えています', 'err'); return; } Store.put('misc', { id: uid('u'), _t: 'use', supId: id, date: ud.value || today(), count: n, memo: um.value.trim() }); toast('記録しました', 'ok'); } }))),
       section('利用履歴', null, uses.length ? h('div', { class: 'tx-list' }, uses.map(u => h('div', { class: 'tx-row static' }, h('span', { class: 'tx-date', text: shortDate(u.date) }), h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: u.memo || 'チケット使用' })), h('span', { class: 'tx-right' }, h('span', { class: 'tx-amt', text: u.count + '枚' }), h('button', { type: 'button', class: 'link danger-text', text: '取消', onclick: async () => { if (await confirmDlg('この利用記録を取り消しますか？', { ok: '取り消す', danger: true })) Store.trash('misc', u.id); } }))))) : h('p', { class: 'note', text: 'まだ利用はありません。' })),
-      h('div', { class: 'btn-row' }, btn('編集', { onclick: () => openSupForm(s) }),
+      h('div', { class: 'btn-row' }, btn('編集', { onclick: () => openSupForm(s) }), btn('個人情報を消す', { cls: 'danger-text', id: 'sup-erase', onclick: () => SupPrivacy.open(id) }),
         linked ? btn('収入の記録を開く', { onclick: () => openTxForm('inc', linked) }) : btn('応援金を収入として記録', { icon: 'inc', onclick: () => openTxForm('inc', null, { values: { supId: id, date: s.paidDate || s.date, amount: s.amount, payee: s.name, cat: '応援金', desc: '応援プロジェクト', payStatus: s.payStatus, paidDate: s.paidDate || null } }) })),
       h('p', { class: 'note', text: '支援の記録は収支に自動計上されません。二重計上を避けるため、収入として計上する場合のみ上のボタンから登録してください。' }));
   };
@@ -599,6 +641,7 @@ App.views.trash = root => {
     out.append(h('p', { class: 'note', text: 'ごみ箱のデータは集計に含まれません。完全に削除するまで保持されます。' }),
       h('div', { class: 'tx-list' }, items.map(it => h('div', { class: 'tx-row static pick-row' + (picked.has(key(it)) ? ' picked' : '') }, h('input', { type: 'checkbox', class: 'chk', 'aria-label': '選択', checked: picked.has(key(it)), onchange: e => { if (e.target.checked) picked.add(key(it)); else picked.delete(key(it)); refresh(); } }), h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: label(it) }), h('span', { class: 'tx-sub', text: '削除日 ' + fmtDate(localDate(it.doc.del)) })),
         h('span', { class: 'row-acts' }, btn('元に戻す', { cls: 'sm', icon: 'undo', onclick: () => { Store.restore(it.kind, it.doc.id); toast('元に戻しました', 'ok'); } }),
+          it.kind === 'misc' && it.doc._t === 'sup' && !(it.doc.privacyErasedAt && String(it.doc.name).startsWith(SupPrivacy.ANON)) ? btn('個人情報を消す', { cls: 'sm danger-text', onclick: () => SupPrivacy.open(it.doc.id) }) : null, // 「完全に削除」だけでは同期サーバーに中身が残る
           btn('完全に削除', { cls: 'sm danger-text', onclick: async () => { if (await confirmDlg('完全に削除しますか？', { detail: 'この操作は取り消せません。', ok: '完全に削除', danger: true })) { await purge(it); } } }))))),
       btn('ごみ箱を空にする', { cls: 'danger-text', id: 'trash-empty', onclick: async () => { if (await confirmDlg('ごみ箱の ' + items.length + '件をすべて完全に削除しますか？', { detail: 'この操作は取り消せません。', ok: 'すべて完全に削除', danger: true })) { for (const it of items) await purge(it); toast('ごみ箱を空にしました'); } } }));
   };

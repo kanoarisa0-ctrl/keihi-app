@@ -28,6 +28,7 @@ const BulkOps = (() => {
           const adv = v === 'adv_company' || v === 'adv_other';
           if (adv && !(t.settle && t.settle.status)) patch.settle = { status: 'unfiled' };
           if (!adv && t.settle) patch.settle = null;
+          if (v !== 'adv_other' && t.claimTo) patch.claimTo = undefined; // 精算先は「その他の立替」だけの項目
         }
       } else if (op === 'method') {
         if (t.kind !== 'exp') { skipped.push({ id: t.id, reason: '収入' }); continue; }

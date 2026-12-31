@@ -858,6 +858,9 @@ t('一括操作（v2.9.0）: カテゴリー・負担区分・支払い方法・
   assert.deepStrictEqual(p.skipped.map(x => x.reason).sort(), ['収入', '申請済み・精算済み'].sort());
   const back = B.plan('burden', [p.updates[0].after], 'self').updates[0];
   assert.strictEqual(back.after.settle, null);
+  // 精算先は「その他の立替」だけの項目。ほかの負担区分に変えると外し、元に戻すと戻る
+  const o = T({ id: 'o', burden: 'adv_other', claimTo: '架空協会', settle: { status: 'unfiled' } }), c = B.plan('burden', [o], 'adv_company').updates[0];
+  assert.ok(!('claimTo' in c.after)); assert.strictEqual(B.undo(c.after, c.before).claimTo, '架空協会');
   // 元に戻す: 変えた項目だけを戻す
   const after = Object.assign({}, p.updates[0].after, { memo: '後で書いたメモ' });
   const u = B.undo(after, p.updates[0].before);

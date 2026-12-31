@@ -604,7 +604,7 @@ const Fin = (() => {
   const FIELDS = [
     ['no', 'No.'], ['date', '利用日'], ['payee', '支払先'], ['desc', '内容'], ['cat', 'カテゴリー'], ['trip', '大会・遠征'], ['proj', 'プロジェクト'],
     ['cur', '通貨', 1], ['amount', '金額（外貨）', 1], ['rate', '為替レート', 1], ['jpy', '日本円換算額', 1], ['billed', 'カード請求額', 1],
-    ['claim', '精算対象額(円)'], ['jpyStatus', '円換算の状態'], ['method', '支払い方法'], ['burden', '負担区分'], ['status', '精算状況'], ['receipt', '領収書ファイル名'], ['receiptN', '領収書枚数'], ['memo', 'メモ'],
+    ['claim', '精算対象額(円)'], ['jpyStatus', '円換算の状態'], ['method', '支払い方法'], ['burden', '負担区分'], ['claimTo', '精算先'], ['status', '精算状況'], ['receipt', '領収書ファイル名'], ['receiptN', '領収書枚数'], ['memo', 'メモ'],
   ];
   const FIELD_LABEL = Object.fromEntries(FIELDS.map(f => [f[0], f[1]]));
   const FX_FIELDS = new Set(FIELDS.filter(f => f[2]).map(f => f[0]));
@@ -646,6 +646,7 @@ const Fin = (() => {
       case 'jpyStatus': return JPY_STATUS_LABEL[jpyStatus(t)];
       case 'method': return t.method || '';
       case 'burden': return (ctx.burdenLabel && ctx.burdenLabel[t.burden]) || '';
+      case 'claimTo': return t.claimTo || '';
       case 'status': return (ctx.settleLabel && ctx.settleLabel[(t.settle && t.settle.status) || 'unfiled']) || '';
       case 'receipt': return it.files.join(' / ');
       case 'receiptN': return it.files.length;

@@ -29,7 +29,7 @@ const Conflicts = (() => {
       } else if (g.id === 'date') { parts.push(fmtDate(d.date)); add('', d.time); }
       else if (g.id === 'cat') parts.push(d.cat || '（未設定）');
       else if (g.id === 'method') { parts.push(d.method || '（未設定）'); if (d.card) add('', ((Store.st.settings.cards || []).find(x => x.id === d.card) || {}).name); }
-      else if (g.id === 'burden') { parts.push(BURDEN_LABEL[d.burden || 'self'] || d.burden); if (d.settle) add('', SETTLE_LABEL[d.settle.status]); if (d.settle && d.settle.amount != null) add('精算額 ', yen(d.settle.amount)); if (d.selfJpy != null) add('自己負担 ', yen(d.selfJpy)); }
+      else if (g.id === 'burden') { parts.push(BURDEN_LABEL[d.burden || 'self'] || d.burden); add('精算先 ', d.claimTo); if (d.settle) add('', SETTLE_LABEL[d.settle.status]); if (d.settle && d.settle.amount != null) add('精算額 ', yen(d.settle.amount)); if (d.selfJpy != null) add('自己負担 ', yen(d.selfJpy)); }
       else if (g.id === 'refund') parts.push(d.refundJpy > 0 ? '返金 ' + yen(d.refundJpy) : d.cardRefundPending ? '返金あり（未反映）' : 'なし');
       else if (g.id === 'pay') { parts.push(d.payStatus === 'unpaid' ? (kindOf === 'inc' ? '未入金' : '未払い') : d.payStatus === 'paid' ? (kindOf === 'inc' ? '入金済み' : '支払済み') : '記録なし'); if (d.dueDate) add('期限・予定 ', fmtDate(d.dueDate)); if (d.paidDate) add('', fmtDate(d.paidDate)); if (d.bill) parts.push('請求書の情報あり'); }
       else if (g.id === 'book') parts.push(d.bookDate ? fmtDate(d.bookDate) : '利用日と同じ');

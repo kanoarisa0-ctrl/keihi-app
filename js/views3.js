@@ -928,7 +928,8 @@ App.views.card = root => {
 function openSettleExport(init) {
   init = init || {};
   const S = Store.st.settings, tpls = Fin.templates(S);
-  const st = { scope: init.scope || 'trip', id: init.id || '', from: '', to: '', burdens: new Set(init.burdens || ['adv_company']), tplId: S.lastSettleTpl && tpls.find(t => t.id === S.lastSettleTpl) ? S.lastSettleTpl : tpls[0].id, mark: false };
+  const st = { scope: init.scope || 'trip', id: init.id || '', from: '', to: '', burdens: new Set(init.burdens || ['adv_company']), tplId: S.lastSettleTpl && tpls.find(t => t.id === S.lastSettleTpl) ? S.lastSettleTpl : tpls[0].id, org: init.org || '', mark: false };
+  const orgs = Calc.claimOrgs(Store.txs());
   const body = h('div', { class: 'form' }), preview = h('div', { class: 'stack', id: 'se-preview' });
   const optsFor = scope => scope === 'trip' ? Store.all('trip').sort((a, b) => (b.start || '').localeCompare(a.start || '')).map(t => [t.id, t.name + (t.start ? '（' + fmtDate(t.start) + '〜）' : '')])
     : scope === 'proj' ? Store.all('proj').map(p => [p.id, p.name]) : Store.all('batch').filter(b => b.status !== 'settled').sort((a, b) => (b.filedDate || '').localeCompare(a.filedDate || '')).map(b => [b.id, b.title + '（' + SETTLE_LABEL[b.status] + '）']);
@@ -937,7 +938,7 @@ function openSettleExport(init) {
     let src = [], own = null, scopeLabel = '';
     if (st.scope === 'batch') { const b = batchById(st.id); if (b) { own = b.id; src = b.txIds.map(id => Store.st.tx.get(id)).filter(t => t && !t.del); scopeLabel = '申請: ' + b.title; } }
     else { const key = st.scope === 'trip' ? 'tripId' : 'projId', m = misc(st.id); src = st.id ? Store.txs().filter(t => t[key] === st.id) : []; scopeLabel = m ? (st.scope === 'trip' ? '遠征: ' : 'プロジェクト: ') + m.name : ''; }
-    const cand = src.filter(t => t.kind === 'exp' && Calc.isAdv(t) && (st.scope === 'batch' || st.burdens.has(t.burden)) && (!st.from || (t.date || '') >= st.from) && (!st.to || (t.date || '') <= st.to));
+    const cand = src.filter(t => t.kind === 'exp' && Calc.isAdv(t) && (st.scope === 'batch' || st.burdens.has(t.burden)) && (st.scope === 'batch' || !st.org || t.burden !== 'adv_other' || t.claimTo === st.org) && (!st.from || (t.date || '') >= st.from) && (!st.to || (t.date || '') <= st.to));
     const ok = [], ng = [];
     for (const t of cand) { const e = Fin.eligibility(t, batchById, own); if (e.ok) ok.push(t); else ng.push({ t, reason: e.reason }); }
     return { ok, ng, scopeLabel, own };
@@ -954,7 +955,8 @@ function openSettleExport(init) {
     const tplPick = pickGrid('se-tpl', tpls.map(t => [t.id, t.name]), st.tplId, { onChange: v => { st.tplId = v; drawPreview(); } });
     body.append(field('まとめ方', scopeSeg), field(st.scope === 'trip' ? '遠征・大会' : st.scope === 'proj' ? 'プロジェクト' : '精算申請', target));
     if (st.scope !== 'batch') body.append(h('div', { class: 'grid2' }, field('期間（開始・任意）', from), field('期間（終了・任意）', to)),
-      h('div', { class: 'field' }, h('span', { class: 'field-label', text: '対象の負担区分' }), chk('adv_company', '会社への立替'), chk('adv_other', 'その他団体への立替')));
+      h('div', { class: 'field' }, h('span', { class: 'field-label', text: '対象の負担区分' }), chk('adv_company', '会社への立替'), chk('adv_other', 'その他団体への立替')),
+      orgs.length ? field('その他団体の精算先', (o => { o.addEventListener('change', () => { st.org = o.value; drawPreview(); }); return o; })(sel('se-org', [['', 'すべて'], ...orgs.map(o => [o, o])], st.org)), '提出先の団体の分だけを出すときに選びます') : null);
     body.append(h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'テンプレート（提出先）' }), tplPick, h('span', { class: 'field-hint' }, 'テンプレートは「設定」で追加・変更できます。 ', h('a', { href: '#config', class: 'link', text: '設定を開く' }))));
     if (st.scope !== 'batch') body.append(h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'se-mark', checked: st.mark, onchange: e => { st.mark = e.target.checked; } }), h('span', { text: '出力した取引をまとめて「申請済み」にする（二重申請の防止）' })));
     body.append(preview);

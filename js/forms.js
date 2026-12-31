@@ -361,7 +361,7 @@ function openTxForm(kind, existing, pre) {
   if (isNew && fCur.value !== 'JPY') autoFetchRate();
 
   /* 支出専用 */
-  let fBurden, fMethod, fSettle, fSelf, fRatio, settleField, fSettleDate, fSettleAmt, settleExtra;
+  let fBurden, fMethod, fSettle, fSelf, fRatio, fOrg, orgField, settleField, fSettleDate, fSettleAmt, settleExtra;
   let fDue, fPaid, fPayStatus, fType, fCls, billBox;
   if (isExp) {
     fMethod = pickGrid('f-method', S.methods.map(m => [m, m]), t.method || '', { priority: methodPriority, noneLabel: null, onChange: v => { touched.add('method'); onMethodChange(v); } });
@@ -377,7 +377,11 @@ function openTxForm(kind, existing, pre) {
     settleExtra = h('div', { class: 'grid2', hidden: !(t.settle && t.settle.status === 'settled') }, field('精算日', fSettleDate), field('精算金額（円）', fSettleAmt));
     fSettle = pickGrid('f-settle', SETTLE, (t.settle && t.settle.status) || 'unfiled', { onChange: v => { settleExtra.hidden = v !== 'settled'; if (v === 'settled' && !fSettleDate.value) fSettleDate.value = today(); } });
     settleField = h('div', { hidden: !Calc.isAdv(t) }, field('精算状況', fSettle), settleExtra);
-    fBurden = seg('f-burden', BURDENS.map(([v, l]) => [v, l.replace('その他団体への立替', '他団体立替').replace('会社への立替', '会社立替')]), t.burden, v => { settleField.hidden = !(v === 'adv_company' || v === 'adv_other'); });
+    // どの団体への立替か（任意）。前に入れた名前はボタンで選べる
+    fOrg = inp('f-claimto', 'text', t.claimTo || '', { placeholder: '例：〇〇協会（空欄でもよい）' });
+    orgField = h('div', { class: 'stack', hidden: t.burden !== 'adv_other' }, field('精算先の団体（任意）', fOrg, '入れておくと、経費精算の画面と精算書を団体ごとに分けられます'),
+      (names => names.length ? h('div', { class: 'btn-row', id: 'f-claimto-names' }, names.slice(0, 6).map(n => btn(n, { cls: 'sm', onclick: () => { fOrg.value = n; fOrg.dispatchEvent(new Event('input', { bubbles: true })); } }))) : null)(Calc.claimOrgs(Store.txs())));
+    fBurden = seg('f-burden', BURDENS.map(([v, l]) => [v, l.replace('その他団体への立替', '他団体立替').replace('会社への立替', '会社立替')]), t.burden, v => { settleField.hidden = !(v === 'adv_company' || v === 'adv_other'); orgField.hidden = v !== 'adv_other'; });
     fSelf = inp('f-self', 'text', t.selfJpy != null ? t.selfJpy : '', { inputmode: 'numeric', placeholder: '自動計算' });
     fRatio = inp('f-ratio', 'number', t.taxRatio == null ? 100 : t.taxRatio, { min: 0, max: 100, inputmode: 'numeric' });
     billBox = billFields(t, existing);
@@ -531,6 +535,7 @@ function openTxForm(kind, existing, pre) {
     h('div', { class: 'grid-date-payee' }, field(isExp ? '利用日' : '発生日', fDate), field(isExp ? '支払先' : '支払元', fPayee)),
     h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'カテゴリー' }), fCat, catHint),
     isExp ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: '負担区分' }), fBurden) : h('div', { class: 'field' }, h('span', { class: 'field-label', text: '入金状況' }), fPayStatus),
+    isExp ? orgField : null,
     isExp ? settleField : null,
     isExp ? h('div', { class: 'field' }, h('span', { class: 'field-label', text: '支払い方法' }), fMethod) : null,
     isExp ? cardField : null,
@@ -627,6 +632,7 @@ function openTxForm(kind, existing, pre) {
       if (fCard && cardField && !cardField.hidden) { if (fCard.value) o.card = fCard.value; else delete o.card; } else if (!isCardMethod(o.method)) delete o.card;
       o.selfJpy = fSelf.value.trim() === '' ? null : num(fSelf.value);
       o.taxRatio = Math.min(100, Math.max(0, num(fRatio.value === '' ? 100 : fRatio.value)));
+      if (o.burden === 'adv_other' && fOrg.value.trim()) o.claimTo = fOrg.value.trim(); else delete o.claimTo;
       if (Calc.isAdv(o)) {
         const prev = (existing && existing.settle) || {};
         o.settle = Object.assign({}, prev, { status: fSettle.value });

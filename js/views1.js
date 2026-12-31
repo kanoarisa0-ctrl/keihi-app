@@ -105,7 +105,7 @@ App.views.home = root => {
 /* ================= 取引一覧 ================= */
 /* ホームの「やること」から開く絞り込み（#tx?f=...）。判定は Calc.txFlag（ホームの件数と同じ定義） */
 const TX_SPECIAL = { review: '要確認（カテゴリー・支払先が未入力／未来の日付）', ratemissing: '為替レート未確定', cardbill: 'カード請求額未確定', unpaid: '未入金', billunpaid: '未払いの請求（予納金・遠征費など）', unfiled: '未申請の立替', unsettled: '精算待ちの立替（申請済み・確認中）' };
-const V = { tx: { picked: new Set(), selecting: false, special: '', q: '', kind: 'all', range: 'period', cat: '', trip: '', proj: '', burden: '', status: '', from: '', to: '', sort: 'date-desc' }, rc: { tab: 'all', q: '', selecting: false, picked: new Set() }, settle: { tab: 'unfiled', target: 'adv_company', picked: new Set() } };
+const V = { tx: { picked: new Set(), selecting: false, special: '', q: '', kind: 'all', range: 'period', cat: '', trip: '', proj: '', burden: '', status: '', from: '', to: '', sort: 'date-desc' }, rc: { tab: 'all', q: '', selecting: false, picked: new Set() }, settle: { tab: 'unfiled', target: 'adv_company', org: '', picked: new Set() } };
 /* 検索用の文字列（取引ごとに作ってとっておく。取引が保存し直されると別のオブジェクトになるので自動的に作り直される） */
 const hayCache = new WeakMap();
 function txHay(t) {
@@ -316,7 +316,8 @@ App.views.receipts = (root, params) => {
 
 /* ================= 会社への経費精算 ================= */
 function settleRows(txs) {
-  return txs.map(t => { const trip = misc(t.tripId); return { '利用日': t.date, '支払先': t.payee || '', '内容': t.desc || '', 'カテゴリー': t.cat || '', '大会・遠征': trip ? trip.name : '', '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': Calc.isMissing(t) ? '' : t.jpy, 'カード請求額': t.billed || '', '精算対象額(円)': Calc.isMissing(t) ? '円換算未確定' : Calc.claimOf(t), '円換算の状態': Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)], '支払い方法': t.method || '', '領収書': (t.receiptIds || []).length ? 'あり' : 'なし', '精算状況': SETTLE_LABEL[(t.settle && t.settle.status) || 'unfiled'], '精算日': (t.settle && t.settle.date) || '', 'メモ': t.memo || '' }; });
+  const org = txs.some(t => t.claimTo); // 精算先を使っていない人の Excel は列を増やさない
+  return txs.map(t => { const trip = misc(t.tripId); return Object.assign(org ? { '精算先': t.claimTo || '' } : {}, { '利用日': t.date, '支払先': t.payee || '', '内容': t.desc || '', 'カテゴリー': t.cat || '', '大会・遠征': trip ? trip.name : '', '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': Calc.isMissing(t) ? '' : t.jpy, 'カード請求額': t.billed || '', '精算対象額(円)': Calc.isMissing(t) ? '円換算未確定' : Calc.claimOf(t), '円換算の状態': Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)], '支払い方法': t.method || '', '領収書': (t.receiptIds || []).length ? 'あり' : 'なし', '精算状況': SETTLE_LABEL[(t.settle && t.settle.status) || 'unfiled'], '精算日': (t.settle && t.settle.date) || '', 'メモ': t.memo || '' }); });
 }
 /* 申請のうち、すでに受け取った合計（一部だけ精算されたとき。残りは未精算のまま） */
 const batchGot = b => sum(b.got || [], g => +g.amount || 0);
@@ -351,7 +352,12 @@ App.views.settle = root => {
   const refresh = () => {
     clear(out);
     const all = Store.txs().filter(t => t.kind === 'exp' && Calc.isAdv(t));
-    const mine = all.filter(t => t.burden === f.target);
+    // その他団体への立替は、精算先（団体名）で絞れる。名前を入れていなければ、いままでと同じ1つの一覧
+    const orgs = f.target === 'adv_other' ? Calc.claimOrgs(all) : [], NONE = '\u0000';
+    if (f.org && f.org !== NONE && !orgs.includes(f.org) || f.target !== 'adv_other') f.org = '';
+    const inOrg = v => !f.org || (v || NONE) === f.org;
+    const mine = all.filter(t => t.burden === f.target && inOrg(t.claimTo));
+    if (orgs.length) out.append(h('div', { class: 'btn-row', id: 'settle-orgs' }, [['', 'すべての精算先'], ...orgs.map(o => [o, o]), [NONE, '精算先なし']].map(([k, l]) => h('button', { type: 'button', class: 'btn sm' + (f.org === k ? ' primary' : ''), 'aria-pressed': String(f.org === k), text: l, onclick: () => { f.org = k; f.picked.clear(); refresh(); } }))));
     const st = t => (t.settle && t.settle.status) || 'unfiled';
     const tot = (k, f) => sum(mine.filter(t => st(t) === k && !Calc.isMissing(t)), f || Calc.claimOf);
     out.append(h('div', { class: 'stats' },
@@ -371,6 +377,8 @@ App.views.settle = root => {
           h('button', { type: 'button', class: 'btn sm', id: 'pick-all', text: f.picked.size === list.length && list.length ? '選択解除' : 'すべて選択', onclick: () => { if (f.picked.size === list.length) f.picked.clear(); else list.forEach(t => f.picked.add(t.id)); refresh(); } }),
           h('span', { class: 'pick-sum', text: !picked.length ? '立替を選んでください' : picked.length + '件 ' + yen(sum(picked, Calc.claimOf)) + (picked.some(Calc.isMissing) ? '（円換算未確定 ' + picked.filter(Calc.isMissing).length + '件を除く）' : '') }),
           h('button', { type: 'button', class: 'btn primary', id: 'pick-file', disabled: !picked.length, text: 'まとめて申請済みにする', onclick: async () => {
+            const to = [...new Set(picked.map(t => t.claimTo || ''))];
+            if (to.length > 1) { toast('精算先が違う立替が混ざっています。上のボタンで精算先を選び、団体ごとに申請してください', 'err'); return; }
             // 円換算が未確定の支出は金額が分からないため申請に含めない（0円で申請しない）
             const miss = picked.filter(Calc.isMissing);
             if (miss.length) {
@@ -378,10 +386,10 @@ App.views.settle = root => {
               if (!ok || miss.length === picked.length) return;
               picked = picked.filter(t => !Calc.isMissing(t));
             }
-            const title = inp('bt-title', 'text', today().slice(0, 7) + ' 経費精算'), d = inp('bt-date', 'date', today());
+            const title = inp('bt-title', 'text', today().slice(0, 7) + ' 経費精算' + (to[0] ? '（' + to[0] + '）' : '')), d = inp('bt-date', 'date', today());
             const s = Sheet.open({ title: '精算申請をまとめる', body: h('div', { class: 'form' }, h('p', { class: 'note', text: picked.length + '件・' + yen(sum(picked, Calc.claimOf)) + ' を1つの申請として記録します。' }), field('申請名', title), field('申請日', d)),
               footer: h('button', { type: 'button', class: 'btn primary big', id: 'bt-ok', text: '申請済みとして記録', onclick: () => {
-                applyBatch({ id: uid('b'), _t: 'batch', title: title.value || '経費精算', target: f.target, txIds: picked.map(t => t.id), filedDate: d.value || today() }, { status: 'filed' });
+                applyBatch(Object.assign({ id: uid('b'), _t: 'batch', title: title.value || '経費精算', target: f.target, txIds: picked.map(t => t.id), filedDate: d.value || today() }, to[0] ? { claimTo: to[0] } : {}), { status: 'filed' });
                 f.picked.clear(); s.close(); f.tab = 'filed'; toast('申請済みにしました', 'ok');
               } }) });
           } }),
@@ -392,7 +400,7 @@ App.views.settle = root => {
         h('input', { type: 'checkbox', class: 'chk', id: 'pick-' + t.id, 'aria-label': '選択', checked: f.picked.has(t.id), onchange: e => { if (e.target.checked) f.picked.add(t.id); else f.picked.delete(t.id); drawBar(); } }), txRow(t))))
         : empty('未申請の立替はありません', '負担区分を「会社への立替」にした支出がここに並びます。'), list.length ? bar : null);
     } else {
-      const batches = Store.all('batch').filter(b => b.target === f.target && b.status === f.tab).sort((a, b) => (b.filedDate || '').localeCompare(a.filedDate || ''));
+      const batches = Store.all('batch').filter(b => b.target === f.target && inOrg(b.claimTo) && b.status === f.tab).sort((a, b) => (b.filedDate || '').localeCompare(a.filedDate || ''));
       const inBatch = new Set(batches.flatMap(b => b.txIds));
       for (const b of batches) {
         const txs = b.txIds.map(id => Store.st.tx.get(id)).filter(t => t && !t.del);
@@ -417,7 +425,7 @@ App.views.settle = root => {
     }
     const open = mine.filter(t => Calc.unsettledOf(t));
     out.append(section('会社提出用の出力', null, h('div', { class: 'btn-row' },
-      btn('精算書を作成（遠征・プロジェクト・申請別）', { icon: 'doc', cls: 'primary', id: 'settle-report', onclick: () => openSettleExport({ scope: 'trip', burdens: [f.target] }) }),
+      btn('精算書を作成（遠征・プロジェクト・申請別）', { icon: 'doc', cls: 'primary', id: 'settle-report', onclick: () => openSettleExport({ scope: 'trip', burdens: [f.target], org: f.org && f.org !== NONE ? f.org : '' }) }),
       btn('未精算分をExcel出力', { icon: 'down', id: 'settle-xlsx', disabled: !open.length, onclick: () => IO.saveXlsx('経費精算_未精算_' + today() + '.xlsx', { '未精算明細': settleRows(open.sort(byDateDesc).reverse()) }) }),
       btn('未精算分をCSV出力', { icon: 'down', disabled: !open.length, onclick: () => IO.saveCsv('経費精算_未精算_' + today() + '.csv', settleRows(open.sort(byDateDesc).reverse())) })),
       h('p', { class: 'note', text: '会社提出用の出力には立替分のみが含まれ、確定申告用データとは別になっています。精算で戻ってきたお金は収入として計上されません。' })));

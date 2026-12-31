@@ -29,7 +29,7 @@ const server = http.createServer((q, r) => { const p = decodeURIComponent(q.url.
     Store.put('misc', { id: 'P', _t: 'proj', name: '架空の活動', type: 'その他', scope: '個人', budget: 100000, start: '2027-02-01' });
     const mk = (id, jpy, o) => Store.put('tx', Object.assign({ id, kind: 'exp', date: '2027-02-01', cur: 'JPY', rate: 1, amount: jpy, jpy, cat: '交通費', payee: '架空商店' + id, burden: 'adv_company', settle: { status: 'unfiled' }, tripId: 'T', projId: 'P', tax: 'yes', receiptIds: [] }, o));
     mk('a', 10000, { selfJpy: 3000 }); mk('b', 5000); mk('c', 20000, { selfJpy: 5000, bill: { doc: 'invoice', stage: 'deposit', event: '架空オープン', breakdown: [{ item: '宿泊費', amount: 12000 }, { item: '参加費', amount: 8000 }] } });
-    mk('s', 4000, { burden: 'self', settle: null }); mk('k', 6000, { burden: 'company', settle: null }); mk('o', 2000, { burden: 'adv_other' });
+    mk('s', 4000, { burden: 'self', settle: null }); mk('k', 6000, { burden: 'company', settle: null }); mk('o', 2000, { burden: 'adv_other', claimTo: '架空協会' });
     await Store.flush();
   });
   /* 同じ金額を、別々の画面の計算から集める */
@@ -81,9 +81,10 @@ const server = http.createServer((q, r) => { const p = decodeURIComponent(q.url.
     const nums = await all(), before = await strip();
     root = prev; await boot(); assert.strictEqual(await page.evaluate(() => typeof Calc.claimOf), 'undefined', '前の版になっていない'); assert.strictEqual(await strip(), before);
     await page.evaluate(() => openTxForm('exp', Store.st.tx.get('n'))); await page.waitForSelector('#tx-save'); await page.fill('#f-payee', '前の版で直した'); await page.click('#tx-save'); await page.waitForFunction(() => Store.st.tx.get('n').payee === '前の版で直した');
+    await page.evaluate(() => { Sheet.closeAll(true); openTxForm('exp', Store.st.tx.get('o')); }); await page.waitForSelector('#tx-save'); await page.fill('#f-payee', '前の版で直した2'); await page.click('#tx-save'); await page.waitForFunction(() => Store.st.tx.get('o').payee === '前の版で直した2');
     await page.evaluate(() => { Sheet.closeAll(true); openProjForm(Store.st.misc.get('P')); }); await page.fill('#pj-memo', '前の版のメモ'); await page.click('#pj-save'); await page.evaluate(() => Store.flush());
     root = NEW; await boot(); assert.strictEqual(await page.evaluate(() => Store.st.misc.get('P').memo), '前の版のメモ');
-    const s = await page.evaluate(() => [Store.st.tx.get('n').settle, Store.st.misc.get('P').budget]); assert.strictEqual(s[1], 100000); assert.deepStrictEqual([s[0].net, s[0].got, s[0].status], [true, 2000, 'filed']);
+    const s = await page.evaluate(() => [Store.st.tx.get('n').settle, Store.st.misc.get('P').budget]); assert.strictEqual(s[1], 100000); assert.strictEqual(await page.evaluate(() => Store.st.tx.get('o').claimTo), '架空協会'); assert.deepStrictEqual([s[0].net, s[0].got, s[0].status], [true, 2000, 'filed']);
     assert.deepStrictEqual(await all(), nums); assert.deepStrictEqual(errors, []);
   });
   await browser.close(); server.close(); if (prev) fs.rmSync(prev, { recursive: true, force: true });

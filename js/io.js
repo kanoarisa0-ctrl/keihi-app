@@ -7,9 +7,10 @@ const IO = (() => {
     catch (e) { if (e && e.code === 'declined') return false; toast('保存できませんでした（' + ((e && (e.message || e.code)) || '不明') + '）', 'err'); return false; }
   }
   function txRows(txs) {
+    const org = txs.some(t => t.claimTo); // 精算先（団体名）を使っているときだけ列を足す
     return txs.map(t => {
       const trip = misc(t.tripId), proj = misc(t.projId), isExp = t.kind === 'exp', miss = Calc.isMissing(t); // 円換算未確定は 0 ではなく空欄
-      return {
+      return Object.assign({
         '種別': isExp ? '支出' : '収入', '日付': t.date, '支払先/支払元': t.payee || '', '内容': t.desc || '', 'カテゴリー': t.cat || '',
         '通貨': t.cur, '金額': t.amount, '為替レート': t.cur === 'JPY' ? '' : t.rate, '日本円換算額': miss ? '' : t.jpy, '円換算の状態': Fin.JPY_STATUS_LABEL[Fin.jpyStatus(t)], 'カード請求額': isExp ? (t.billed || '') : '', '手数料': isExp ? (t.fee || '') : '', '返金額': isExp ? (t.refundJpy || '') : '', '実際の支払額': isExp ? (miss ? '' : Calc.eff(t)) : '',
         '支払い方法': isExp ? (t.method || '') : '', '使ったカード': isExp && t.card ? Fin.cardLabel(Fin.cards(Store.st.settings).find(c => c.id === t.card)) : '', '負担区分': isExp ? (BURDEN_LABEL[t.burden] || '') : '', '自己負担額': isExp ? (miss ? '' : Calc.selfOf(t)) : '',
@@ -19,7 +20,7 @@ const IO = (() => {
         '支払状況': isExp ? (t.payStatus === 'unpaid' ? '未払い' : '支払済み') : '', '支払期限': isExp ? (t.dueDate || '') : '', '支払日': isExp ? (t.paidDate || '') : '', '経費計上日': t.bookDate || '', '請求の段階': isExp && t.bill ? Billing.STAGE_LABEL[t.bill.stage] || '' : '',
         '所得区分': isExp ? '' : (INC_CLS_LABEL[t.incCls] || ''), '大会・遠征': trip ? trip.name : '', 'プロジェクト': proj ? proj.name : '', '管理区分': t.scope ? t.scope : proj ? (proj.scope || '個人') : '個人',
         '確定申告': TAX_LABEL[t.tax || 'review'], '経費算入割合(%)': isExp ? (t.taxRatio == null ? 100 : t.taxRatio) : '', '領収書枚数': (t.receiptIds || []).length, 'メモ': t.memo || '', 'ID': t.id,
-      };
+      }, org ? { '精算先': t.claimTo || '' } : {});
     });
   }
   function toSheet(rows) {

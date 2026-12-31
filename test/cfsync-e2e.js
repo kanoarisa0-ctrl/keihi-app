@@ -471,6 +471,27 @@ async function step(name, f) {
     S.down = 1; await a.click('#cs-devices'); await a.waitForSelector('#ai-device-list .warn-note'); S.down = 0; await evalp(a, () => Sheet.closeAll(true));
   });
 
+  await step('C24. 支援者の個人情報を消すと、同期サーバーともう一方の端末からも消え、金額・枚数・収入の集計は変わらない', async () => {
+    const NAME = '架空 応援太郎', MAIL = 'taro@example.invalid';
+    await evalp(a, async ([n, m]) => {
+      const s = Store.put('misc', { id: 'sup-c24', _t: 'sup', name: n, contact: m, date: '2026-11-20', amount: 20000, tickets: 2, payStatus: 'paid', paidDate: '2026-11-21', memo: n + 'さんからの伝言' }); syncSupportIncome(s);
+      Store.put('misc', { id: 'use-c24', _t: 'use', supId: s.id, date: '2026-11-25', count: 1, memo: '練習会 ' + n }); await Store.flush();
+      const t = Store.txs().find(t => t.supId === s.id); Store.put('tx', { ...t, payee: '別の名前' }); Store.put('tx', { ...Store.st.tx.get(t.id), payee: n }); await Store.flush(); // 修正履歴にも名前が残っている状態
+    }, [NAME, MAIL]);
+    await sync(a); await idle(a); await sync(b); await idle(b);
+    const all = p => evalp(p, () => JSON.stringify([[...Store.st.tx.values()], [...Store.st.misc.values()]])), srv = () => JSON.stringify(serverRows()), num = p => evalp(p, () => { const l = Store.txs(); return [l.filter(t => t.supId === 'sup-c24').map(t => [t.jpy, t.payStatus]), Calc.ticketState(Store.st.misc.get('sup-c24'), Store.all('use'), '2026-12-01'), l.length]; });
+    for (const x of [await all(b), srv()]) assert.ok(x.includes(NAME) && x.includes(MAIL)); const before = await num(a);
+    // 連絡先とメモだけ → 名前は残る
+    await evalp(a, () => { location.hash = '#tickets'; }); await a.click('[data-id="sup-c24"]'); await a.click('#sup-erase'); await a.click('#spv-ok'); await a.click('#dlg-ok'); await a.waitForFunction(() => Store.st.misc.get('sup-c24').contact === '');
+    assert.strictEqual(await evalp(a, () => Store.st.misc.get('sup-c24').name), NAME); await evalp(a, () => Sheet.closeAll(true)); await sync(a); await idle(a); assert.ok(!srv().includes(MAIL) && srv().includes(NAME));
+    // ごみ箱に入れた後でも、名前まで消せる
+    await evalp(a, () => { Store.trash('misc', 'sup-c24'); location.hash = '#trash'; }); await a.locator('.tx-row', { hasText: NAME }).locator('button', { hasText: '個人情報を消す' }).click(); await a.click('#spv-what [data-v="all"]'); await a.click('#spv-ok'); await a.click('#dlg-ok');
+    await a.waitForFunction(() => /匿名の支援者/.test(Store.st.misc.get('sup-c24').name)); await evalp(a, async () => { Sheet.closeAll(true); Store.restore('misc', 'sup-c24'); await Store.flush(); });
+    await sync(a); await idle(a); await sync(b); await idle(b); await sync(a); await idle(a);
+    for (const [w, x] of [['この端末', await all(a)], ['もう一方の端末', await all(b)], ['サーバー', srv()]]) assert.ok(!x.includes(NAME) && !x.includes(MAIL), w + 'に個人情報が残った');
+    assert.deepStrictEqual(await num(a), before); assert.deepStrictEqual(await num(b), before);
+  });
+
   await step('C22. 同期サーバーを作り直したとき（中身も登録も消えた）：つなぎ直すと、両方の端末の内容と画像が新しいサーバーに揃う。重複せず、後から足した端末でも画像が見える', async () => {
     await saveImg(a, 'rc-c22a', 'png'); await saveImg(b, 'rc-c22b', 'pdf'); await putTx(a, { id: 'tx-c22', amount: 2200, payee: '作り直しの店' });
     for (const p of [a, b, a]) { await sync(p); await idle(p); }

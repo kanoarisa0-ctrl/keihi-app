@@ -17,7 +17,7 @@ const Merge = (() => {
       ['desc', '内容', ['desc']],
       ['cat', 'カテゴリー', ['cat']],
       ['method', '支払方法', ['method', 'card']],
-      ['burden', '負担・精算', ['burden', 'selfJpy', 'settle']],
+      ['burden', '負担・精算', ['burden', 'selfJpy', 'settle', 'claimTo']],
       ['refund', '返金', ['refunds', 'refundJpy', 'cardRefundPending']],
       ['pay', '支払い・入金・請求', ['payStatus', 'dueDate', 'paidDate', 'paidVia', 'bill']],
       ['book', '経費計上日', ['bookDate']],
@@ -37,7 +37,7 @@ const Merge = (() => {
     proj: [['name', '名前', ['name']], ['type', '種類', ['type']], ['scope', '管理区分', ['scope']], ['budget', '予算', ['budget']], ['days', '期間', ['start', 'end']], ['memo', 'メモ', ['memo']]],
     sup: [['name', '名前', ['name']], ['contact', '連絡先', ['contact']], ['date', '申込日', ['date']], ['tickets', '金額・枚数・期限', ['amount', 'tickets', 'expiry']], ['pay', '入金', ['payStatus', 'paidDate']], ['memo', 'メモ', ['memo']]],
     use: [['use', '使った日・枚数', ['date', 'count', 'supId']], ['memo', 'メモ', ['memo']]],
-    batch: [['title', '題名', ['title', 'target']], ['txs', '含まれる取引と状況', ['txIds', 'filedDate', 'status', 'settledDate', 'amount', 'got']]],
+    batch: [['title', '題名', ['title', 'target', 'claimTo']], ['txs', '含まれる取引と状況', ['txIds', 'filedDate', 'status', 'settledDate', 'amount', 'got']]],
   };
   const SETTINGS = { expCats: '支出カテゴリー', incCats: '収入カテゴリー', currencies: '通貨', methods: '支払い方法', projTypes: 'プロジェクトの種類', scopes: '管理区分', ticket: '応援チケットのルール', company: '所属企業名',
     cards: '登録カード', settleTemplates: '精算書のテンプレート', accountMap: '勘定科目の対応' };   // ここに無い設定（学習・レート・印など）は入力の補助なので、本人に選ばせない

@@ -22,6 +22,8 @@ const Calc = (() => {
      settle.net の無い申請済み・精算済み（この扱いより前の申請）は、提出した額を変えないため支払額のまま */
   const isNet = t => !t.settle || !t.settle.status || t.settle.status === 'unfiled' || t.settle.net === true;
   const claimOf = t => isAdv(t) && isNet(t) && t.selfJpy > 0 ? Math.max(0, eff(t) - t.selfJpy) : eff(t);
+  /* その他団体への立替の精算先（団体名、claimTo）。使った名前を、新しく使った順に */
+  const claimOrgs = txs => [...new Set(txs.filter(t => t.kind === 'exp' && t.burden === 'adv_other' && t.claimTo).sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(t => t.claimTo))];
   const isNetClaim = t => isAdv(t) && isNet(t) && t.selfJpy > 0;
   const settledAmt = t => (isAdv(t) && t.settle && t.settle.status === 'settled')
     ? (t.settle.amount != null ? t.settle.amount : claimOf(t)) : gotOf(t);
@@ -243,6 +245,6 @@ const Calc = (() => {
     }
     return r;
   }
-  return { isAdv, isUnpaidExp, bookDateOf, isMissing, isProvisional, isCardPay, overpaid, eff, selfOf, companyOf, claimOf, isNetClaim, settledAmt, gotOf, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
+  return { isAdv, isUnpaidExp, bookDateOf, isMissing, isProvisional, isCardPay, overpaid, eff, selfOf, companyOf, claimOf, isNetClaim, claimOrgs, settledAmt, gotOf, unsettledOf, taxAmt, isPersonal, summary, outstanding, txFlag, todoCounts, TX_FLAGS: Object.keys(TX_FLAGS), monthly, byCategory, tripSummary, projectSummary, taxReport, findDuplicates, ticketState, ticketsFor, prorate };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;
