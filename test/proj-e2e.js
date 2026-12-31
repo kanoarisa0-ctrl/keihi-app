@@ -5,6 +5,7 @@
    P4. 予算を超えると知らせる。円換算未確定は 0円にせず件数を出す
    P5. 終了日が開始日より前・数字でない予算は保存しない。空欄に戻すと項目ごと消える
    P6. Excel の「プロジェクト別」に出る。横にはみ出さない
+   P7. 予算の画面で、総費用のほかに自己負担額・会社負担額をそれぞれ確認できる。その他団体への立替があっても、内訳の合計が総費用と一致する（2026-12-31 本人の決定）
    実行: node test/proj-e2e.js（ポート PROJ_E2E_PORT、既定 8941。PROJ_BROWSER=webkit） */
 const pw = require('playwright'), { spawn } = require('child_process'), path = require('path'), assert = require('assert');
 const WEBKIT = process.env.PROJ_BROWSER === 'webkit', PORT = +process.env.PROJ_E2E_PORT || 8941, BASE = `http://localhost:${PORT}/keihi-app/`;
@@ -53,6 +54,17 @@ async function step(name, f) { try { await f(); results.push(1); console.log('PA
     const row = await page.evaluate(() => IO.yearWorkbook ? IO.yearWorkbook(2027)['プロジェクト別'][0] : null); if (row) assert.deepStrictEqual([row['予算'], row['総費用'], row['開始日']], [5000000, 220000, '2027-02-01']);
     await detail(); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.sheet *')].every(e => e.getBoundingClientRect().right <= innerWidth + 1)));
     assert.deepStrictEqual(errors, []);
+  });
+  await step('P7. 総費用・自己負担額・会社負担額をそれぞれ確認でき、内訳の合計が総費用と一致する（一覧・詳細・Excel）', async () => {
+    await put([{ id: 'a', amount: 30000, jpy: 30000, del: '2027-02-01T00:00:00Z' }, { id: 'd', amount: 1, jpy: 1, del: '2027-02-01T00:00:00Z' }, { id: 'e', amount: 1, jpy: 1, del: '2027-02-01T00:00:00Z' },
+      { id: 'b', amount: 50000, jpy: 50000, burden: 'adv_company', selfJpy: 8000, settle: { status: 'unfiled' } }, { id: 'g', amount: 9000, jpy: 9000, burden: 'adv_other', settle: { status: 'unfiled' } }, { id: 'h', amount: 7000, jpy: 7000 }]);
+    // b: 自己 8,000・会社 42,000 ／ c: 会社 20,000 ／ g: その他団体 9,000 ／ h: 自己 7,000
+    const r = await page.evaluate(() => Calc.projectSummary(Store.all('proj')[0], Store.txs())); assert.deepStrictEqual([r.total, r.expense, r.company, r.other, r.unsettled], [86000, 15000, 62000, 9000, 51000]); assert.strictEqual(r.expense + r.company + r.other, r.total);
+    await edit({ budget: '100000', start: '', end: '' }); await page.evaluate(() => Sheet.closeAll(true)); await page.waitForFunction(() => /予算 ¥100,000/.test(document.querySelector('.link-card').textContent));
+    const card = (await page.locator('.link-card').first().innerText()).replace(/\s+/g, ' '), want = /予算 ¥100,000 のうち ¥86,000（86%）・残り ¥14,000 内訳：自己負担 ¥15,000・会社負担 ¥62,000・その他（団体への立替など） ¥9,000/; assert.ok(want.test(card), card);
+    const s = await detail(); assert.ok(/総費用 ¥86,000.*自己負担額 ¥15,000.*会社負担額 ¥62,000.*その他 ¥9,000/.test(s) && /残り ¥14,000 総費用/.test(s), s);
+    const row = await page.evaluate(() => IO.yearWorkbook ? IO.yearWorkbook(2027)['プロジェクト別'][0] : null); if (row) assert.deepStrictEqual([row['総費用'], row['自己負担額'], row['会社負担額'], row['予算の残り']], [86000, 15000, 62000, 14000]);
+    if (process.env.SHOT) await page.waitForTimeout(4000), await page.screenshot({ path: process.env.SHOT }); assert.deepStrictEqual(errors, []);
   });
   await browser.close(); srv.kill();
   const ok = results.filter(Boolean).length; console.log('\n' + ok + '/' + results.length + ' PASS'); process.exit(ok === results.length ? 0 : 1);

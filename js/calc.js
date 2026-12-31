@@ -154,6 +154,7 @@ const Calc = (() => {
       }
     }
     r.balance = r.income - r.expense;
+    r.other = Math.max(0, r.total - r.expense - r.company); // 自己負担にも会社負担にも入らない分（その他団体への立替など）
     r.budgetLeft = r.budget ? r.budget - r.total : null; r.over = r.budget > 0 && r.total > r.budget;
     return r;
   }

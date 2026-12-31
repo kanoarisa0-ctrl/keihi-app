@@ -449,6 +449,28 @@ async function step(name, f) {
     assert.strictEqual((await tx(b, 'tx-c21')).amount, 2100);
   });
 
+  await step('C23. 登録端末の管理を同期の欄から開ける（AI の読み取り方法を変えなくてよい）。削除した端末だけが止まり、データは残る', async () => {
+    const mode = () => evalp(a, () => AI.cfg().mode); const before = await mode(); assert.notStrictEqual(before, 'api', '読み取り方法が Claude API では確かめられない');
+    const count = await evalp(a, () => [Store.st.tx.size, Store.st.rc.size]);
+    // なくした端末（パスキーで登録・ログイン中）を中継サーバーに用意する
+    const now = Date.now(), tok = 'lost-device-token-0123456789', hash = async t => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t))).toString('base64url');
+    const gc = g.core; await gc.load(); gc.s.creds.push({ id: 'lostlostlost-1', name: 'なくした iPhone', createdAt: now }, { id: 'keepkeepkeep-1', name: '手元の Mac', createdAt: now });
+    gc.s.sessions[await hash(tok)] = { created: now, expires: now + 864e5, via: 'passkey', credId: 'lostlostlost-1' }; await gc.save();
+    const pull = () => fetch(PROXY + '/v1/sync/pull?after=0', { headers: { origin: 'http://localhost:' + PORT, authorization: 'Bearer ' + tok } }).then(r => r.status);
+    assert.strictEqual(await pull(), 200, 'なくした端末が、削除の前に読めるはず');
+    await a.goto(BASE + '#home'); await a.goto(BASE + '#config'); await a.waitForSelector('#cs-devices'); assert.strictEqual(await a.locator('#ai-devices').count(), 0);
+    if (process.env.SHOT) await a.locator('#cs-devices').scrollIntoViewIfNeeded().then(() => a.screenshot({ path: process.env.SHOT }));
+    await a.click('#cs-devices'); await a.waitForSelector('#ai-device-list .tx-row');
+    const row = a.locator('#ai-device-list .tx-row', { hasText: 'なくした iPhone' }); assert.strictEqual(await a.locator('#ai-device-list .tx-row').count(), 2);
+    await row.locator('button').click(); await a.waitForSelector('#dlg-ok'); assert.ok(/同期が止まります/.test(await a.textContent('.dlg'))); await a.click('#dlg-ok');
+    await row.waitFor({ state: 'detached' }); assert.strictEqual(await a.locator('#ai-device-list .tx-row').count(), 1);
+    assert.strictEqual(await pull(), 401, '削除した端末がまだ読める');
+    await evalp(a, () => Sheet.closeAll(true)); await sync(a); await idle(a); assert.strictEqual((await status(a)).signedIn, true, '手元の端末まで止まった');
+    assert.strictEqual(await mode(), before); assert.deepStrictEqual(await evalp(a, () => [Store.st.tx.size, Store.st.rc.size]), count, 'データが変わった');
+    // 通信できないときは一覧を出さずに知らせる（消えたように見せない）
+    S.down = 1; await a.click('#cs-devices'); await a.waitForSelector('#ai-device-list .warn-note'); S.down = 0; await evalp(a, () => Sheet.closeAll(true));
+  });
+
   await step('C22. 同期サーバーを作り直したとき（中身も登録も消えた）：つなぎ直すと、両方の端末の内容と画像が新しいサーバーに揃う。重複せず、後から足した端末でも画像が見える', async () => {
     await saveImg(a, 'rc-c22a', 'png'); await saveImg(b, 'rc-c22b', 'pdf'); await putTx(a, { id: 'tx-c22', amount: 2200, payee: '作り直しの店' });
     for (const p of [a, b, a]) { await sync(p); await idle(p); }

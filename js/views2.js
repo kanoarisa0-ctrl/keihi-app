@@ -475,7 +475,9 @@ function cloudSyncSection(refresh) {
   now.onclick = run(now, async () => { const r = await CloudSync.syncNow(); if (r && r.lastError) toast(r.lastError, 'err'); else toast('同期しました', 'ok'); });
   const out = btn('ログアウト', { cls: 'sm', id: 'cs-signout' });
   out.onclick = run(out, async () => { if (await confirmDlg('ログアウトしますか？', { detail: 'この端末のデータは消えません。未送信の変更は、次にログインしたときに送信します。', ok: 'ログアウト' })) await CloudSync.signOut(); });
-  kids.push(h('div', { class: 'btn-row' }, now, out));
+  // なくした端末をここから止められるようにする（AI 読み取りの設定と同じ画面。K-48）。Supabase 版には登録端末が無い
+  const dev = cs.backend === 'cf' && typeof AI !== 'undefined' ? btn('登録端末の管理', { cls: 'sm', id: 'cs-devices', onclick: () => AI.openDevices() }) : null;
+  kids.push(h('div', { class: 'btn-row' }, now, dev, out));
   const cfl = CloudSync.conflicts();
   if (cfl.length) {
     kids.push(h('p', { class: 'note', text: '同じ項目が両方の端末で違う内容に直されていました。いまは新しい方を仮に使っています。「違いを見て選ぶ」で、項目ごとに使う方を選んでください。' }));

@@ -260,11 +260,11 @@ const AI = (() => {
       devs.forEach(d => list.append(h('div', { class: 'tx-row static' },
         h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: d.name || '端末' }), h('span', { class: 'tx-sub', text: '登録 ' + fmtDate(localDate(new Date(d.createdAt).toISOString())) + (d.lastUsed ? ' / 最終利用 ' + fmtDate(localDate(new Date(d.lastUsed).toISOString())) : '') })),
         btn('削除', { cls: 'sm danger-text', onclick: async () => {
-          if (!(await confirmDlg('この端末（' + (d.name || '端末') + '）を削除しますか？', { detail: 'この端末のパスキーとログインは使えなくなります。保存データには影響しません。', ok: '削除する', danger: true }))) return;
+          if (!(await confirmDlg('この端末（' + (d.name || '端末') + '）を削除しますか？', { detail: 'この端末のパスキーとログインは使えなくなり、AI 読み取りと同期が止まります。同じパスキーを使うほかの端末（iCloud キーチェーンで共有した iPhone と Mac など）も一緒に止まります。もう一度使うには、登録コードでの登録が必要です。保存データには影響しません。', ok: '削除する', danger: true }))) return;
           try { const j = await call('/v1/auth/revoke', { deviceId: d.id }); draw(j.devices || []); toast('削除しました', 'ok'); } catch (e) { toast(e.message, 'err'); }
         } }))));
     };
-    Sheet.open({ title: '登録端末の管理', body: h('div', { class: 'stack' }, h('p', { class: 'note', text: '紛失・買い替えた端末はここで削除してください。iCloud キーチェーンで同期されたパスキー（iPhone と Mac）は1台として表示されることがあります。' }), list) });
+    Sheet.open({ title: '登録端末の管理', body: h('div', { class: 'stack' }, h('p', { class: 'note', text: '紛失・買い替えた端末はここで削除してください。削除すると、その端末からの AI 読み取りと同期が止まります（その端末に保存済みのデータは、ここからは消せません）。iCloud キーチェーンで同期されたパスキー（iPhone と Mac）は1台として表示されることがあります。' }), list) });
     try { draw((await call('/v1/auth/devices')).devices || []); } catch (e) { clear(list).append(h('p', { class: 'note warn-note', text: e.message })); }
   }
   async function logoutAll() {
@@ -1531,5 +1531,5 @@ const AI = (() => {
     return section('領収書の読み取り方法（AI）', null, box);
   }
 
-  return { failedRcs, openFailed, requeue, aiFailed, importWithConfirm, docInfo, call, ctx, imageFor, labeledFile, blobToB64, ensureGptConsent, spentNote, readStatement, resumeRun, isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
+  return { failedRcs, openFailed, requeue, aiFailed, importWithConfirm, docInfo, call, ctx, imageFor, labeledFile, blobToB64, ensureGptConsent, spentNote, readStatement, resumeRun, isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, openDevices, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
 })();

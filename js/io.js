@@ -54,7 +54,7 @@ const IO = (() => {
       'カテゴリー別支出': Calc.byCategory(all, 'exp', String(year)).map(c => ({ 'カテゴリー': c.name, '支払額': c.total, '自己負担額': c.self, '件数': c.n })),
       'カテゴリー別収入': Calc.byCategory(all, 'inc', String(year)).map(c => ({ 'カテゴリー': c.name, '金額': c.total, '件数': c.n })),
       '遠征別': Store.all('trip').map(tr => { const r = Calc.tripSummary(tr, all); return { '大会・合宿名': tr.name, '国': tr.country || '', '都市': tr.city || '', '開始日': tr.start || '', '終了日': tr.end || '', '総費用': r.total, '自己負担額': r.self, '会社負担額': r.company, '立替額': r.advance, '精算済み': r.settled, '未精算': r.unsettled, '円換算未確定(件)': r.nMissing || 0 }; }),
-      'プロジェクト別': Store.all('proj').map(p => { const r = Calc.projectSummary(p, all); return { 'プロジェクト': p.name, '種類': p.type || '', '管理区分': p.scope || '個人', '開始日': p.start || '', '終了日': p.end || '', '収入': r.income, '支出': r.expense, '収支': r.balance, '円換算未確定(件)': r.nMissing, '入金済み': r.received, '未入金': r.unpaid, '総費用': r.total, '立替額': r.advance, '精算済み': r.settled, '未精算': r.unsettled, '予算': r.budget || '', '予算の残り': r.budgetLeft == null ? '' : r.budgetLeft }; }),
+      'プロジェクト別': Store.all('proj').map(p => { const r = Calc.projectSummary(p, all); return { 'プロジェクト': p.name, '種類': p.type || '', '管理区分': p.scope || '個人', '開始日': p.start || '', '終了日': p.end || '', '収入': r.income, '支出': r.expense, '収支': r.balance, '円換算未確定(件)': r.nMissing, '入金済み': r.received, '未入金': r.unpaid, '総費用': r.total, '自己負担額': r.expense, '会社負担額': r.company, '立替額': r.advance, '精算済み': r.settled, '未精算': r.unsettled, '予算': r.budget || '', '予算の残り': r.budgetLeft == null ? '' : r.budgetLeft }; }),
     };
   }
   /* 領収書のファイル名（確定申告用Excelの「ファイル名」列と領収書ZIPの中身で同じ名前にする） */
