@@ -5,19 +5,22 @@
      1) 両方の端末とサーバーの内容が同じ
      2) 端末に保存し終えた直しが、黙って消えていない（いまの値か、本人が選ぶ値（conf）のどちらかに残っている。本人が見た後で直した値は除く）
    を確かめる。ブラウザは使わない（IndexedDB と localStorage は代役）。
-   実行: node test/sync-chaos.js（CHAOS_SEEDS=回数、CHAOS_SEED=1つだけ再現） */
+   版の混在（2026-12-31、v2.20.0 の公開の予行）：公開中の v2.19.0 と今の版が混ざったまま、公開中の中継サーバーのコードで同じことを繰り返す。
+   途中で片方ずつ更新・前の版へ戻す・サーバーだけ更新する。前の版で直っていない不具合（保存の途中の終了・データベースの消失・復元。CHANGELOG 92〜94）は、前の版の端末では起こさない。
+   実行: node test/sync-chaos.js（CHAOS_SEEDS=回数、CHAOS_MIX_SEEDS=混在の回数、CHAOS_SEED=1つだけ再現、CHAOS_SEED と CHAOS_MIX=1 で混在の1つだけ） */
 'use strict';
-const fs = require('fs'), path = require('path'), vm = require('vm');
-const ROOT = path.join(__dirname, '..'), JS = f => fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
-const SRC = ['core.js', 'calc.js', 'billing.js', 'finance.js', 'merge.js', 'store.js', 'cloud.js', 'backup.js'].map(f => JS(f).replace(/^'use strict';/m, '')).join('\n;\n');
-const SCRIPT = new vm.Script('(function(){' + SRC + '\n;return { DB, Store, CloudSync, SyncLogic, Merge, Backup };})()', { filename: 'app.js' });
+const fs = require('fs'), path = require('path'), vm = require('vm'), os = require('os'), { execSync } = require('child_process'), { pathToFileURL } = require('url');
+const ROOT = path.join(__dirname, '..');
+const FILES = ['core.js', 'calc.js', 'billing.js', 'finance.js', 'merge.js', 'store.js', 'cloud.js', 'backup.js'];
+const load = dir => new vm.Script('(function(){' + FILES.map(f => fs.readFileSync(path.join(dir, 'js', f), 'utf8').replace(/^'use strict';/m, '')).join('\n;\n') + '\n;return { DB, Store, CloudSync, SyncLogic, Merge, Backup, APP_VERSION };})()', { filename: 'app.js' });
+const SCRIPT = load(ROOT), OLD_APP = '0c7f8c6', OLD_WORKER = '7bd30a9'; // 公開中の v2.19.0 と、公開中の中継サーバー
 const rng = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const STORES = ['misc', 'tx', 'rc', 'images', 'snaps', 'syncQueue'];
 const clone = v => (v === undefined ? undefined : structuredClone(v));
 
 /* 1台の端末。disk と ls は強制終了しても残る。書き込みはストアごとの順番で確定する（IndexedDB と同じ。別のストアの順番は決まっていない） */
 class Device {
-  constructor(name, net, skew, rand) { Object.assign(this, { name, net, skew, rand, online: true, disk: Object.fromEntries(STORES.map(s => [s, new Map()])), ls: new Map() }); }
+  constructor(name, net, skew, rand) { Object.assign(this, { name, net, skew, rand, script: SCRIPT, online: true, disk: Object.fromEntries(STORES.map(s => [s, new Map()])), ls: new Map() }); }
   save(s, o) { this.disk[s].set(o.id, o); if (this.onSave) this.onSave(s, o); }
   async boot() {
     const d = this, life = this.life = { dead: false }, pend = this.pend = [];
@@ -43,7 +46,7 @@ class Device {
       fetch: async (u, o) => { const r = await d.net(d, u, o); if (life.dead) return new Promise(() => {}); return r; },
     };
     g.window = g; g.addEventListener = () => {}; vm.createContext(g);
-    this.app = SCRIPT.runInContext(g);
+    this.app = this.script.runInContext(g);
     await this.app.Store.init();
     if (!this.ls.has('kh_cloud_cfg')) this.app.CloudSync.configure({ type: 'cf', url: 'http://localhost' });
     this.app.CloudSync.start();
@@ -65,7 +68,8 @@ const LAB = process.env.CHAOS_KEEP_GOING;
 
 async function run(seed, mods) {
   const rand = rng(seed), pick = a => a[Math.floor(rand() * a.length)], { SyncStore, sqliteStorage } = mods, shots = [];
-  const servers = new Map(), sv = n => { if (!servers.has(n)) servers.set(n, new SyncStore({ storage: sqliteStorage().storage }, {})); return servers.get(n); };
+  const servers = new Map(), disks = new Map(), sv = n => { if (!disks.has(n)) disks.set(n, sqliteStorage().storage); if (!servers.has(n)) servers.set(n, new Server({ storage: disks.get(n) }, {})); return servers.get(n); };
+  let Server = mods.old ? mods.old.SyncStore : SyncStore;
   let calm = false;
   const net = async (d, url, o) => {
     await new Promise(r => setImmediate(r));
@@ -90,6 +94,8 @@ async function run(seed, mods) {
     return r;
   };
   const devs = [new Device('iphone', net, 0, rand), new Device('mac', net, pick([0, 0, 90000, -90000, 3600000]), rand)];
+  if (mods.old) { const x = rand(); if (x < 0.7) devs[0].script = mods.old.script; if (x > 0.4) devs[1].script = mods.old.script; }
+  const isOld = d => !!mods.old && d.script === mods.old.script;
   for (const d of devs) await d.boot();
   const backups = [], edits = [], trace = [], say = s => trace.push(s); let n = 0;
   for (const d of devs) d.onSave = (s, o) => { if (s === 'rc') { const x = shots.find(y => y.id === o.id); if (x) x.saved = true; } for (const e of edits) if (!e.saved && e.d === d.name && e.kind === s && e.id === o.id && o[e.f] === e.v) e.saved = true; };
@@ -98,6 +104,11 @@ async function run(seed, mods) {
   const steps = 25 + Math.floor(rand() * 40);
   for (let i = 0; i < steps; i++) {
     const d = pick(devs), S = d.app.Store, x = rand();
+    if (mods.old && rand() < 0.06) { // 更新・前の版へ戻す（アプリの開き直し）。まれに中継サーバーだけを入れ替える（保存先はそのまま）
+      if (rand() < 0.25) { Server = Server === SyncStore ? mods.old.SyncStore : SyncStore; servers.clear(); say('サーバーを入れ替え'); continue; }
+      if (d.lost) continue; // データベースが消えた直後に前の版で開くと、受け取り直さない（不具合 93 そのもの）
+      d.commitAll(); await S.flush(); d.crash(); d.script = isOld(d) ? SCRIPT : mods.old.script; await d.boot(); say(d.name + ' を v' + d.app.APP_VERSION + ' に'); continue;
+    }
     if (x < 0.05) { // 領収書の撮影：画像を保存し終えてから、領収書のデータを保存する（アプリと同じ順番）
       const id = 'r' + ++n, text = '画像' + id + '-' + seed, blob = new Blob([text], { type: 'image/jpeg' }), life = d.life;
       const p = d.app.DB.put('images', { id, blob, mime: 'image/jpeg', size: blob.size }).then(() => { if (life.dead) return; shots.push({ d: d.name, id, text }); S.put('rc', { id, mime: 'image/jpeg', name: id }); return S.written(id); });
@@ -115,19 +126,20 @@ async function run(seed, mods) {
       const id = 't' + Math.floor(rand() * 4), cur = S.st.tx.get(id); if (!cur) continue;
       if (cur.del) S.restore('tx', id); else S.trash('tx', id); say(d.name + ' ' + id + (cur.del ? ' 戻す' : ' 削除')); if (rand() < 0.7) await S.written(id);
     } else if (x < 0.81) { backups.push(clone(d.app.Store.exportAll())); say(d.name + ' バックアップ作成 #' + backups.length); }
-    else if (x < 0.82 && backups.length && mods.lose) { const b = pick(backups), plan = S.planRestore(clone(b)); S.applyRestore(plan); say(d.name + ' 復元 #' + (backups.indexOf(b) + 1) + ' 追加' + plan.add.length + ' 更新' + plan.update.length); if (rand() < 0.7) await S.flush(); }
+    else if (x < 0.82 && backups.length && mods.lose && !isOld(d)) { const b = pick(backups), plan = S.planRestore(clone(b)); S.applyRestore(plan); say(d.name + ' 復元 #' + (backups.indexOf(b) + 1) + ' 追加' + plan.add.length + ' 更新' + plan.update.length); if (rand() < 0.7) await S.flush(); }
     else if (x < 0.86) { d.online = !d.online; say(d.name + (d.online ? ' 通信あり' : ' 通信なし')); }
-    else if (x < 0.94) { d.crash(); say(d.name + ' 強制終了'); await d.boot(); }
-    else if (x < 0.96 && mods.lose) { // 端末内のデータベースだけが消え、localStorage は残った（この端末のまだ送っていない直しは失われる）
+    else if (x < 0.94) { if (isOld(d)) { await S.flush(); d.commitAll(); } d.crash(); say(d.name + ' 強制終了'); await d.boot(); }
+    else if (x < 0.96 && mods.lose && !isOld(d)) { // 端末内のデータベースだけが消え、localStorage は残った（この端末のまだ送っていない直しは失われる）
       if ([...d.disk.syncQueue.keys()].length || d.app.CloudSync.status().pending) continue;
-      d.crash(); for (const s of STORES) d.disk[s].clear(); say(d.name + ' データベース消失'); await d.boot();
+      d.crash(); d.lost = true; for (const s of STORES) d.disk[s].clear(); say(d.name + ' データベース消失'); await d.boot();
     } else await new Promise(r => setTimeout(r, 2));
   }
   calm = true;
+  const finish = async images => {
   for (const d of devs) { d.online = true; await d.sync(); }
   for (let k = 0; k < 6; k++) for (const d of devs) { await d.sync(); await d.app.Store.flush(); for (const rc of [...d.app.Store.st.rc.values()]) await d.app.CloudSync.fetchImage(rc); }
   const bad = [];
-  const rows = new Map(sv('owner').sql.exec('SELECT kind, id, data FROM records').toArray().map(r => [r.kind + ':' + r.id, JSON.parse(r.data)]));
+  const rows = new Map((sv('owner'), disks.get('owner')).sql.exec('SELECT kind, id, data FROM records').toArray().map(r => [r.kind + ':' + r.id, JSON.parse(r.data)]));
   const body = x => { if (!x) return 'なし'; const o = Object.assign({}, x); for (const k of ['_sync', 'cloud', 'updated', 'created', 'hist']) delete o[k]; return d0.app.SyncLogic.stable(o); }, d0 = devs[0];
   const ids = new Set(edits.map(e => e.kind + ':' + e.id));
   for (const d of devs) if (d.app.CloudSync.status().pending) bad.push(d.name + ' に送信待ちが残った: ' + d.app.CloudSync.status().lastError);
@@ -144,14 +156,20 @@ async function run(seed, mods) {
       bad.push('消えた直し ' + e.d + ' ' + e.id + '.' + e.f + '=' + e.v);
     }
   }
-  for (const x of shots) { // 撮影した領収書は、どちらの端末にも画像が揃い、中身が元のまま（領収書のデータを保存する前に終わったものは除く）
+  if (images) for (const x of shots) { // 撮影した領収書は、どちらの端末にも画像が揃い、中身が元のまま（領収書のデータを保存する前に終わったものは除く）
     if (!devs.some(d => d.disk.rc.has(x.id))) { if (x.saved) bad.push('消えた領収書 ' + x.id); continue; }
     for (const d of devs) {
       const rc = d.disk.rc.get(x.id), im = d.disk.images.get(x.id);
       if (!rc) bad.push(d.name + ' に領収書が無い ' + x.id); else if (!im) bad.push(d.name + ' に画像が無い ' + x.id + ' ' + JSON.stringify(rc.cloud || null)); else if (await im.blob.text() !== x.text) bad.push('画像の中身が違う ' + x.id);
     }
   }
-  return { bad, trace };
+  return bad;
+  };
+  if (!mods.old) return { bad: await finish(true), trace };
+  // 混在のまま同期し終えたとき（画像は除く：前の版の端末が画像を送らない不具合 98 が残る）→ 両方を今の版に更新したとき（画像も揃う）
+  const bad = await finish(false); if (bad.length) return { bad: ['混在のまま', ...bad], trace };
+  for (const d of devs) if (isOld(d)) { await d.app.Store.flush(); d.crash(); d.script = SCRIPT; await d.boot(); say(d.name + ' を最後に更新'); }
+  const end = await finish(true); return { bad: end.length ? ['両方を更新した後', ...end] : [], trace };
 }
 
 /* サーバーの1行の中身が読めなくなったとき：端末のデータを空にしない。次にその支出を直したとき、サーバーの行も元に戻る */
@@ -197,19 +215,59 @@ async function noImage({ SyncStore, sqliteStorage }) {
   return bad;
 }
 
+/* 端末のデータベースだけが消え、同期より先に古いバックアップを復元しても、バックアップより後の分が届く（CHANGELOG 104） */
+async function restoreFirst({ SyncStore, sqliteStorage }) {
+  const s = new SyncStore({ storage: sqliteStorage().storage }, {}), h = { 'x-uid': 'U' }, T = { kind: 'exp', date: '2026-12-01', cur: 'JPY', rate: 1, amount: 100, jpy: 100 };
+  const net = async (d, url, o) => {
+    if (!d.online) throw new TypeError('offline');
+    const u = new URL(url), p = u.pathname;
+    if (p === '/v1/sync/me') return Response.json({ uid: 'U', usage: {} });
+    return p === '/v1/sync/pull' ? s.fetch(new Request('https://s/pull' + u.search, { headers: h })) : s.fetch(new Request('https://s/push', { method: 'POST', headers: h, body: o.body }));
+  };
+  const [a, b] = [new Device('iphone', net, 0, rng(1)), new Device('mac', net, 0, rng(2))], put = async (d, t) => { d.app.Store.put('tx', Object.assign({}, T, d.app.Store.st.tx.get(t.id), t)); await d.app.Store.flush(); await d.sync(); await d.app.Store.flush(); };
+  await a.boot(); await b.boot(); await put(a, { id: 't1' }); await b.sync(); const old = clone(a.app.Store.exportAll());
+  await put(b, { id: 't2' }); await put(b, { id: 't1', memo: '後の直し' }); await a.sync(); await a.app.Store.flush();
+  a.crash(); for (const x of STORES) a.disk[x].clear(); a.online = false; await a.boot();
+  a.app.Store.applyRestore(a.app.Store.planRestore(clone(old))); await a.app.Store.flush(); a.online = true; await a.sync(); await a.app.Store.flush();
+  const bad = [], t1 = a.disk.tx.get('t1') || {};
+  if (!a.disk.tx.has('t2')) bad.push('バックアップより後の支出が届かないまま、同期が終わった');
+  // バックアップの内容が、その端末だけの直しなのかは分からないので、食い違いは本人が選ぶ形で残ってよい（黙って消えないこと）
+  if (t1.memo !== '後の直し' && !JSON.stringify(t1.conf || '').includes('後の直し')) bad.push('バックアップより後の直しが届かない');
+  if (a.app.CloudSync.status().pending) bad.push('送信待ちが残った');
+  return bad;
+}
+
+/* 公開中のアプリと中継サーバーを git の履歴から取り出す（履歴の無い環境では null） */
+function previous() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'keihi-chaos-'));
+  try { for (const [c, w] of [[OLD_WORKER, 'worker js'], [OLD_APP, 'js']]) execSync(`git archive ${c} ${w} | tar -x -C "${d}"`, { cwd: ROOT, stdio: 'pipe', shell: '/bin/bash' }); return fs.existsSync(path.join(d, 'js', 'merge.js')) ? d : null; }
+  catch (e) { return null; }
+}
+
 (async () => {
   process.removeAllListeners('warning');
   let ended = false; process.on('exit', () => { if (!ended) { console.log('FAIL 同期の荒らし試験: 途中で止まった（終わらない処理がある）'); process.exitCode = 1; } });
   const { SyncStore, shardOf } = await import('../worker/src/sync.js'), { sqliteStorage } = await import('../worker/test/sqlite-do.js');
-  const one = process.env.CHAOS_SEED, n = +process.env.CHAOS_SEEDS || 300;
+  const one = process.env.CHAOS_SEED, n = +process.env.CHAOS_SEEDS || 300, mixN = +process.env.CHAOS_MIX_SEEDS || 200;
+  const old = previous();
   if (!one) { const bad = await brokenRow({ SyncStore, sqliteStorage }); console.log(bad.length ? 'FAIL サーバーの行が壊れたとき\n  ' + bad.join('\n  ') : 'PASS サーバーの行が壊れたとき、端末のデータを空にせず、直すと元に戻る'); if (bad.length) { ended = true; process.exit(1); } }
   if (!one) { const bad = await noImage({ SyncStore, sqliteStorage }); console.log(bad.length ? 'FAIL 送れる画像が無い領収書\n  ' + bad.join('\n  ') : 'PASS 送れる画像が無い領収書を送り続けず、画像が戻ったら送る'); if (bad.length) { ended = true; process.exit(1); } }
-  let ng = 0; const kinds = {};
-  for (let s = one ? +one : 1; s <= (one ? +one : n); s++) {
-    const r = await run(s, { SyncStore, sqliteStorage, shardOf, lose: !process.env.CHAOS_NO_LOSE });
-    if (one) console.log(r.trace.join('\n'));
-    if (r.bad.length) { ng++; const k = r.bad[0].split(' ')[0]; kinds[k] = (kinds[k] || 0) + 1; if (ng <= 5 || one) console.log('NG seed ' + s + '\n  ' + r.bad.join('\n  ')); if (!LAB && ng >= 5) break; }
+  if (!one) { const bad = await restoreFirst({ SyncStore, sqliteStorage }); console.log(bad.length ? 'FAIL 同期より先の復元\n  ' + bad.join('\n  ') : 'PASS データベースが消えた端末で、同期より先に古いバックアップを復元しても、後の分が届く'); if (bad.length) { ended = true; process.exit(1); } }
+  let failed = false; const from = +process.env.CHAOS_FROM || 1; // 種の始まり。分けて同時に回すとき
+  for (const [label, total, prev] of [['同期の荒らし試験', n, null], ['版の混在の荒らし試験（v2.19.0 と今の版、公開中のサーバー）', mixN, old]]) {
+    if (one && !!prev !== !!process.env.CHAOS_MIX) continue;
+    if (label[0] === '版' && !prev) { console.log('（git の履歴から前の版を取り出せないため、版の混在の試験を省略します）'); continue; }
+    const mods = { SyncStore, sqliteStorage, shardOf, lose: !process.env.CHAOS_NO_LOSE };
+    if (prev) mods.old = { script: load(prev), SyncStore: (await import(pathToFileURL(path.join(prev, 'worker', 'src', 'sync.js')).href)).SyncStore };
+    let ng = 0; const kinds = {};
+    for (let s = one ? +one : from; s <= (one ? +one : from + total - 1); s++) {
+      const r = await run(s, mods);
+      if (one) console.log(r.trace.join('\n'));
+      if (r.bad.length) { ng++; const k = r.bad[0].split(' ')[0]; kinds[k] = (kinds[k] || 0) + 1; if (ng <= 5 || one) console.log('NG seed ' + s + '\n  ' + r.bad.join('\n  ')); if (!LAB && ng >= 5) break; }
+    }
+    console.log(ng ? 'FAIL ' + label + ': ' + ng + '回で食い違い ' + JSON.stringify(kinds) : 'PASS ' + label + ' ' + (one ? 1 : total) + '回');
+    if (ng) failed = true;
   }
-  console.log(ng ? 'FAIL 同期の荒らし試験: ' + ng + '回で食い違い ' + JSON.stringify(kinds) : 'PASS 同期の荒らし試験 ' + (one ? 1 : n) + '回');
-  ended = true; process.exit(ng ? 1 : 0);
+  if (old) fs.rmSync(old, { recursive: true, force: true });
+  ended = true; process.exit(failed ? 1 : 0);
 })();

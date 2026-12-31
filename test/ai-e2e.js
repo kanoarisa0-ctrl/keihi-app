@@ -228,6 +228,16 @@ async function closeSheets(page) { await page.evaluate(() => Sheet.closeAll()); 
     await page.waitForFunction(() => Store.txs().length === 3, null, { timeout: 15000 });
     assert.strictEqual(await page.evaluate(() => AI.pending().length), 0);
 
+    // すべての端末をログアウト：サーバーに届かないときは「解除しました」と言わず、もう一度押せる。届いたら前のセッションは使えない（CHANGELOG 103）
+    const out = async () => { await closeSheets(page); await page.evaluate(() => { window.__out = AI.logoutAll(); }); await page.waitForSelector('#dlg-ok'); await page.click('#dlg-ok'); await page.evaluate(() => window.__out); };
+    const token = await page.evaluate(() => AI.cfg().session.token);
+    await ctx.setOffline(true); await out(); await ctx.setOffline(false);
+    assert.ok(await page.getByText('ほかの端末のログインは解除していません').count(), '失敗したことが出ない');
+    assert.strictEqual(await page.evaluate(() => (AI.cfg().session || {}).token), token, '失敗したのに、この端末のログインだけ消えた');
+    await out(); assert.strictEqual(await page.evaluate(() => AI.cfg().session), null);
+    await page.evaluate(t => AI.setCfg({ session: { token: t, exp: Date.now() + 1e9 } }), token); await out();
+    assert.ok(await page.getByText('ほかの端末は解除していません').count(), '前のセッションがまだ使えるか、期限切れの説明が出ない');
+
     // ログアウト → 次の読み取りでは Face ID で本人確認してから読み取る
     await page.evaluate(() => AI.setCfg({ session: null }));
     const f4 = await makePng(ctx, 'API after logout 4,400', 'api_d.png');

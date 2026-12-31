@@ -21,7 +21,9 @@ MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホ�
 
 ## 2. 公開の手順（毎回）
 
-> **2026-12-22〜：`develop` には公開保留の PRIVATE STUDIO 用の書き出し（K-41）が入っている。公開条件がそろうまで `develop` を `main` に反映しない。** 本番の修正だけを公開するときは、`main` から `release/vX.Y.Z` を作る（PROGRESS.md 3章 5a）。その場合、下の 1 と 5 の `develop` は `release/vX.Y.Z` に読み替え、公開後に `main` を `develop` に取り込む。K-41 を公開するときの手順・確認・戻し方は docs/RELEASE_STUDIO_EXPORT.md
+> **いま（2026-12-31）：`develop` に公開を保留している機能は無い。1/19 以降の v2.20.0 は、本人の承認の後に PR #49（`develop` → `main`）で公開する**（本人の手順は docs/WITHOUT_CLAUDE.md 3章）。本番だけを急いで直すときは、下の段落の `release/vX.Y.Z` の方法を使う。
+>
+> **（経緯。K-41 は 2026-12-23 に v2.17.0 で公開済みなので、この制限は終わった）** **2026-12-22〜：`develop` には公開保留の PRIVATE STUDIO 用の書き出し（K-41）が入っている。公開条件がそろうまで `develop` を `main` に反映しない。** 本番の修正だけを公開するときは、`main` から `release/vX.Y.Z` を作る（PROGRESS.md 3章 5a）。その場合、下の 1 と 5 の `develop` は `release/vX.Y.Z` に読み替え、公開後に `main` を `develop` に取り込む。K-41 を公開するときの手順・確認・戻し方は docs/RELEASE_STUDIO_EXPORT.md
 
 1. 作業用ブランチ（`develop` から作成）で変更 → `develop` 宛てのプルリクエスト → `develop` に集める（2026-12-10〜、PROGRESS.md 3章）。公開する内容は `develop` で `node --check js/*.js` → `npm test`（全ファイル合格）。`worker/` を変えたら `npm run test:worker`
 2. 版数を上げる（機能追加時）：`js/core.js` の `APP_VERSION`、`service-worker.js` の `APP_VERSION`、`package.json` の `version` を**同じ値**に（単体テストで検査）
@@ -35,7 +37,7 @@ MY FINANCE を公開・更新する方法、利用者の端末（iPhone のホ�
    ```
 6. GitHub の Actions タブで「Deploy to GitHub Pages」が成功したことを確認
 7. 公開URLを開き、起動と版数（メニュー → 設定 →「このアプリについて」）を確認
-8. 公開した版にタグを付ける：`git tag v2.4.0 && git push origin v2.4.0`（戻すときの目印）
+8. HANDOFF.md 0章に、版・日時・PR の番号・マージコミットを書く（戻すときの目印。タグは使っていない）
 
 ## 3. 利用者の端末への更新の届き方（PWA）
 
@@ -78,7 +80,8 @@ GitHub Actions が使えない場合の一時対応：リポジトリの Setting
 
 | サービス | 用途 | 設定場所 | 手順 | 費用 |
 |---|---|---|---|---|
-| Supabase | iPhone と Mac の同期（画像・PDF含む） | アプリの設定画面（URL・公開キーを端末に保存） | `docs/supabase/SETUP.md` | 無料プラン |
+| **Cloudflare（いま使っている同期先。2026-12-28〜）** | iPhone と Mac の同期（画像・PDF含む）。中継サーバーと同じ場所 | アプリの設定画面（URL を端末に保存）、サーバーの設定は Cloudflare | `docs/cloudflare/SYNC_SETUP.md` | 無料プラン |
+| Supabase（予備。使っていない） | iPhone と Mac の同期（画像・PDF含む） | アプリの設定画面（URL・公開キーを端末に保存） | `docs/supabase/SETUP.md` | 無料プラン |
 | Cloudflare Workers | Claude API の中継サーバー（APIキーはここだけに保存）。2026-12-14 から同期サーバー（Durable Object `SyncStore`）も同じ所に置く | `worker/`（`wrangler secret` または Cloudflare の画面の Secret）。公開は Mac の `npx wrangler deploy` か、`deploy/worker` ブランチへの push で GitHub Actions（`.github/workflows/deploy-worker.yml`、リポジトリのシークレット `CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`。2026-12-14〜） | `worker/README.md` | 無料プラン |
 | Anthropic（Claude API） | 領収書のAI読み取り | Cloudflare の暗号化シークレット | `worker/README.md` | 1枚 約0.1〜0.2円、月上限1ドル（上位プランのAPIクレジット利用可） |
 | OCR.space | 予備の読み取り（任意） | アプリの設定画面 | — | 無料枠 |
