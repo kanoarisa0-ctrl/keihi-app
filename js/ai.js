@@ -269,7 +269,12 @@ const AI = (() => {
   }
   async function logoutAll() {
     if (!(await confirmDlg('すべての端末のAI読み取りのログインを解除しますか？', { detail: '保存データには影響しません。次に使うときにもう一度本人確認が必要になります。', ok: '解除する' }))) return;
-    try { await call('/v1/auth/logout-all', {}); } catch (e) { /* 期限切れでも端末側は解除する */ }
+    // 失敗を「解除しました」と出さない（なくした端末のログインが残っているのに、本人が済んだと思ってしまう。2026-12-31）
+    try { await call('/v1/auth/logout-all', {}); }
+    catch (e) {
+      if (e.code === 'login_required') return toast('この端末の本人確認の期限が切れていたため、ほかの端末は解除していません。本人確認をしてから、もう一度押してください', 'err');
+      return toast('ほかの端末のログインは解除していません。' + e.message, 'err'); // この端末のログインは残し、もう一度押せるようにする
+    }
     setCfg({ session: null }); toast('ログインを解除しました', 'ok');
   }
 

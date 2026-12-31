@@ -327,6 +327,8 @@ const Store = (() => {
     return plan;
   }
   function applyRestore(plan) {
+    // 戻すデータには同期の印（rev）が付いている。端末に無かったものを戻すときは、受信位置が先に進んだままだと、バックアップより後の分が二度と届かない → 最初から受け取り直す（2026-12-31）
+    if (plan.add.length && typeof CloudSync !== 'undefined') CloudSync.rewind();
     for (const [k, d] of plan.add) putRaw(k, d);
     // 同期を使っている端末では、この端末の直しがバックアップに入っていないことがある（もう一方の端末のバックアップなど）→ 丸ごと置き換えずに合わせる
     for (const [k, d] of plan.update) putRaw(k, typeof CloudSync !== 'undefined' ? CloudSync.restoreMerge(k, st[k].get(d.id), d) : d);
