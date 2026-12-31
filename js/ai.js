@@ -48,13 +48,15 @@ const AI = (() => {
   }
   /* AIでまだ読み取っていない（かつ取引に登録されていない）領収書 */
   function pending() {
-    return Store.rcs().filter(rc => !rc.txId && !rc.shot && !(rc.ai && rc.ai.at) && ['new', 'review'].includes(Receipts.status(rc)))
+    const k = SendGuard.index(); // 会社のものは、読み取りの対象に数えない
+    return Store.rcs().filter(rc => !rc.txId && !rc.shot && k(rc) !== 'company' && !(rc.ai && rc.ai.at) && ['new', 'review'].includes(Receipts.status(rc)))
       .sort((a, b) => String(a.created || a.id).localeCompare(String(b.created || b.id)));
   }
   /* 手入力で登録済みの取引に付いている、AIでまだ読み取っていない領収書のうち、支払先などが空いているもの（後からAIで補完できる） */
   function fillCandidates() {
+    const k = SendGuard.index();
     return Store.rcs().filter(rc => {
-      if (!rc.txId || (rc.ai && rc.ai.at)) return false;
+      if (!rc.txId || (rc.ai && rc.ai.at) || k(rc) === 'company') return false;
       const t = Store.st.tx.get(rc.txId);
       return !!(t && !t.del && t.kind === 'exp' && (!t.payee || !t.cat || !t.date || !(t.amount > 0)));
     }).sort((a, b) => String(a.created || a.id).localeCompare(String(b.created || b.id)));
@@ -131,6 +133,8 @@ const AI = (() => {
   // 「小さめ」だけ、1枚が maxKB を超えるときに画質を minQ まで下げる
   const IMG_SIZES = { std: { side: 1600, q: 0.85 }, small: { side: 1280, q: 0.78, minQ: 0.7, maxKB: 240 } };
   async function imageFor(rc, size) {
+    // 外部へ渡す画像はすべてここを通る。個人のものと確かめていない画像は渡さない
+    if (!rc || !SendGuard.allowed(rc.id)) throw new Error('個人のものと確かめていないため、外部の AI へ送りません');
     const z = IMG_SIZES[size] || IMG_SIZES.std;
     const blob = Receipts.blobs.get(rc.id) || await Store.imageBlob(rc);
     if (!blob) throw new Error('画像を読み込めません');
@@ -280,7 +284,9 @@ const AI = (() => {
     const out = { done: 0, failed: 0, notReceipt: 0, errors: [], costUsd: 0, spentUsd: null, budgetUsd: null };
     // 同じ領収書を同時に2回送らない（撮影直後の自動読み取り中に「AI自動読み取り」を押した場合など。二重の費用を防ぐ）
     out.busy = rcIds.filter(id => inflight.has(id)).length;
-    const ids = rcIds.filter(id => Store.st.rc.get(id) && !inflight.has(id));
+    const ids = SendGuard.split(rcIds).ok.filter(id => !inflight.has(id)); // 会社のもの・未確認は送らない
+    out.held = rcIds.length - out.busy - ids.length;
+    if (out.held && !ids.length) out.errors.push('個人のものと確かめていないため送りませんでした');
     ids.forEach(id => inflight.add(id));
     try { await readChunks(ids, opts, out); } finally { ids.forEach(id => inflight.delete(id)); }
     return out;
@@ -322,6 +328,7 @@ const AI = (() => {
     const rel = typeof holdUpdate === 'function' ? holdUpdate() : () => {};
     const out = { ok: false, lines: [], card_last4: null, costUsd: 0, spentUsd: null, budgetUsd: null, overlap: 0, error: null, code: null };
     try {
+      if (!o.cleared) { out.error = '送る前の確認が済んでいません'; return out; }
       const jobs = (o.images || []).map(f => ({ img: f })).concat(AiPrompt.splitStatementText(o.text).map(t => ({ text: t })));
       if (!jobs.length) { out.error = '読み取る明細がありません'; return out; }
       const imgPages = [], textLines = [];
@@ -349,9 +356,11 @@ const AI = (() => {
   const spentNote = r => r && r.spentUsd != null && r.budgetUsd ? '。今月の利用額 $' + Number(r.spentUsd).toFixed(3) + '／上限 $' + r.budgetUsd + (r.spentUsd >= r.budgetUsd * 0.8 ? '（上限が近づいています）' : '') : '';
   /* オンライン復帰時などに、本人の確認を取ってから未処理分をまとめて読み取る */
   async function readPendingWithConsent(ids) {
-    const list = Array.isArray(ids) ? ids.map(id => Store.st.rc.get(id)).filter(rc => rc && !rc.del) : pending();
+    let list = Array.isArray(ids) ? ids.map(id => Store.st.rc.get(id)).filter(rc => rc && !rc.del) : pending();
     if (!list.length) { toast('未処理の領収書はありません'); return; }
     if (!online()) { toast('オフラインです。通信が回復してから読み取れます（画像は端末に保存されています）', 'warn'); return; }
+    list = (await SendGuard.clear(list.map(rc => rc.id))).map(id => Store.st.rc.get(id));
+    if (!list.length) return;
     if (!loggedIn()) { const ok = await openLogin(); if (!ok) return; }
     const est = AiPrompt.estimate((cfg().lastModel) || 'claude-haiku-5-5');
     const ok = await confirmDlg('未処理の領収書 ' + list.length + ' 件を AI（Claude）で読み取りますか？', {
@@ -373,6 +382,7 @@ const AI = (() => {
       return { done: 0 };
     }
     if (!online()) { toast('オフラインです。通信が回復してから読み取れます（画像は保存されています）', 'warn'); return { done: 0 }; }
+    if (!(await SendGuard.clear([rcId])).length) return { done: 0 };
     if (!loggedIn()) { const ok = await openLogin(); if (!ok) return { done: 0 }; }
     if (isReading(rcId)) { toast('AIで読み取り中です。結果はこの画面に入力されます'); return { done: 0, busy: true }; }
     toast('AIで読み取っています…');
@@ -386,11 +396,13 @@ const AI = (() => {
   function openPicker(opts) {
     opts = opts || {};
     const un = pending(), fl = fillCandidates(), fd = failedRcs(), c = cfg();
+    const kd = SendGuard.index(), all = un.concat(fl, fd), okOf = l => l.filter(r => kd(r) === 'ok');
     if (!un.length && !fl.length && !fd.length) { toast('AIで読み取る領収書はありません', 'ok'); return; }
-    const sel = new Set(opts.ids || un.concat(fl).map(r => r.id));
+    const sel = new Set(okOf(un.concat(fl)).filter(r => !opts.ids || opts.ids.includes(r.id)).map(r => r.id)); // 個人のものと確かめた画像だけを、はじめから選ぶ
     const countEl = h('span'), gptEl = h('span');
     const est = AiPrompt.estimate(c.lastModel || 'claude-haiku-5-5');
-    const costEl = h('p', { class: 'note', id: 'ai-pick-cost' });
+    const costEl = h('p', { class: 'note', id: 'ai-pick-cost' }), newEl = h('p', { class: 'note warn-note', id: 'ai-pick-new' });
+    const nCom = Store.rcs().filter(rc => !rc.keep && !(rc.ai && rc.ai.at) && kd(rc) === 'company').length;
     const upd = () => {
       const n = sel.size;
       countEl.textContent = 'Claudeで読み取る（' + n + '枚）';
@@ -399,12 +411,13 @@ const AI = (() => {
       costEl.textContent = '';
       if (est && n) costEl.textContent += ' Claude の費用の目安: 約' + Math.max(1, Math.round(est.perReceiptJpy * n)) + '円（月の上限を超える分は自動で止まります）';
       claudeBtn.disabled = gptBtn.disabled = !n;
+      const nu = all.filter(r => sel.has(r.id) && kd(r) !== 'ok').length; newEl.textContent = nu ? '選んだうちの ' + nu + '枚には「個人のもの」の印が付きます。' : '';
     };
-    const row = (rc, t) => h('label', { class: 'pick-row', 'data-rc': rc.id },
+    const row = (rc, t) => kd(rc) === 'company' ? null : h('label', { class: 'pick-row', 'data-rc': rc.id },
       h('input', { type: 'checkbox', class: 'ai-pick-chk', checked: sel.has(rc.id), onchange: e => { if (e.target.checked) sel.add(rc.id); else sel.delete(rc.id); upd(); } }),
       Receipts.thumb(rc),
       h('span', { class: 'tx-main' },
-        h('span', { class: 'tx-payee', text: t ? (t.payee || '支払先なし') + (t.amount > 0 ? ' ' + money(t.amount, t.cur) : '') : '未登録の領収書' }),
+        h('span', { class: 'tx-payee', text: t ? (t.payee || '支払先なし') + (t.amount > 0 ? ' ' + money(t.amount, t.cur) : '') : '未登録の領収書' }), kd(rc) === 'ok' ? pill('個人のもの', 'ok') : pill('未確認', 'warn'),
         h('span', { class: 'tx-sub', text: (t ? '登録済み ' + (t.date ? fmtDate(t.date) : '') + '・空欄を補完' : '撮影 ' + fmtDate(localDate(rc.created || nowIso()))) + (rc.aiErr ? ' · 前回の読み取り失敗: ' + rc.aiErr : '') })));
     const listBox = h('div', { class: 'stack', id: 'ai-picker' });
     const draw = () => {
@@ -415,17 +428,18 @@ const AI = (() => {
     };
     const claudeBtn = btn('', { cls: 'primary big', id: 'ai-pick-claude', icon: 'spark', onclick: async () => {
       if (!apiConfigured()) { if (await confirmDlg('Claude API はまだ設定されていません', { detail: '設定画面で中継サーバーのURLと送信への同意を設定すると使えます。今は「ChatGPTに送る」も使えます。', ok: '設定を開く' })) { s.close(); location.hash = 'config'; } return; }
-      s.close(); requeue([...sel]); await readPendingWithConsent([...sel]);
+      s.close(); SendGuard.mark([...sel], 'personal'); requeue([...sel]); await readPendingWithConsent([...sel]);
     } });
     claudeBtn.append(countEl);
-    const gptBtn = btn('', { cls: 'big', id: 'ai-pick-gpt', onclick: () => { s.close(); startRun([...sel]); } });
+    const gptBtn = btn('', { cls: 'big', id: 'ai-pick-gpt', onclick: () => { s.close(); SendGuard.mark([...sel], 'personal'); startRun([...sel]); } });
     gptBtn.append(gptEl);
     const body = h('div', { class: 'stack' },
       h('p', { class: 'note', text: '読み取る領収書を選んでください。画像はあなたが選んだ方法でだけ送信されます。' }),
+      h('p', { class: 'note warn-note', id: 'ai-pick-warn', text: '「未確認」の画像は、はじめは選ばれていません。会社へ請求する領収書や、会社名・取引先・同僚の名前が写った画像は選ばないでください。' }),
       h('div', { class: 'btn-row' },
-        btn('すべて選択', { cls: 'sm', id: 'ai-pick-all', onclick: () => { un.concat(fl, fd).forEach(r => sel.add(r.id)); draw(); upd(); } }),
+        btn('個人のものをすべて選択', { cls: 'sm', id: 'ai-pick-all', onclick: () => { okOf(all).forEach(r => sel.add(r.id)); draw(); upd(); } }),
         btn('選択を解除', { cls: 'sm', id: 'ai-pick-none', onclick: () => { sel.clear(); draw(); upd(); } })),
-      listBox, costEl);
+      listBox, nCom ? h('p', { class: 'note', id: 'ai-pick-company', text: '会社の領収書 ' + nCom + '枚は、ここに出ません（送りません）。印は領収書の「画像」の画面で変えられます。' }) : null, newEl, costEl);
     const s = Sheet.open({ title: 'AIでまとめて読み取る', body, footer: h('div', { class: 'btn-row' }, gptBtn, claudeBtn), wide: true });
     draw(); upd();
   }
@@ -456,6 +470,7 @@ const AI = (() => {
   async function startChatgpt(rcIds) {
     if (!rcIds || rcIds.length !== 1) return startRun(rcIds);
     if (!(await ensureGptConsent())) return;
+    if (!(await SendGuard.clear(rcIds)).length) return;
     requeue(rcIds);
     const ids = rcIds;
     const batchId = newBatchId(), labels = ids.map((_, i) => 'R' + (i + 1));
@@ -469,7 +484,7 @@ const AI = (() => {
     const fill = ids.filter(id => { const rc = Store.st.rc.get(id); return rc && rc.txId; });
     const list = batches(); list.push({ id: batchId, created: nowIso(), items: ids.map((id, i) => ({ label: labels[i], rcId: id })), fill: fill.length ? fill : undefined, imported: false }); saveBatches(list);
     redrawBanner();
-    openSendSheet({ batchId, files, prompt, count: ids.length, more: 0 });
+    openSendSheet({ batchId, files, prompt, count: ids.length, more: 0, rcIds: ids });
   }
 
   /* ---- ChatGPT 一括読み取り（枚数の上限なし。選んだ領収書を少しずつのバッチに分けて順番に送る）----
@@ -487,10 +502,10 @@ const AI = (() => {
   const photoSaved = b => !!b.sent && !!b.via && b.via !== 'share';
   const sentNow = b => !!b.sent && !(gptVia() === 'share' && photoSaved(b));
   function runState(run) {
-    const st = { total: run.rcIds.length, queued: [], waiting: [], read: [], registered: [], gone: [], skipped: [] };
+    const st = { total: run.rcIds.length, held: [], queued: [], waiting: [], read: [], registered: [], gone: [], skipped: [] };
     const open = openBatches(run), cur = open[0] || null, where = new Map();
     for (const b of open) for (const x of b.items) if (!where.has(x.rcId)) where.set(x.rcId, b);
-    const fill = new Set(run.fill || []);
+    const fill = new Set(run.fill || []), k = SendGuard.index();
     for (const id of run.rcIds) {
       const rc = Store.st.rc.get(id);
       const tx = rc && rc.txId && Store.st.tx.get(rc.txId);
@@ -499,9 +514,10 @@ const AI = (() => {
       else if (aiFailed(rc)) st.skipped.push(id); // 読み取り失敗（未登録の件数には数えない。再読み取り・修正された回答の取り込みができる）
       else if (rc.ai && rc.ai.at) st.read.push(id);
       else if (where.has(id) && sentNow(where.get(id))) st.waiting.push(id);
+      else if (k(rc) !== 'ok') st.held.push(id); // 会社のもの・未確認。送らない
       else st.queued.push(id);
     }
-    st.remaining = st.total - st.registered.length - st.gone.length - st.skipped.length;
+    st.remaining = st.total - st.registered.length - st.gone.length - st.skipped.length - st.held.length;
     st.cur = cur; st.open = open;
     st.free = st.queued.filter(id => !where.has(id)); // どのバッチにもまだ入っていない領収書
     // バッチの領収書がすべて別の方法で登録・削除された場合は、そのバッチを片付けて次へ進めるようにする
@@ -516,7 +532,10 @@ const AI = (() => {
   }
   async function startRun(rcIds) {
     if (!(await ensureGptConsent())) return;
-    const ids = rcIds || pending().map(r => r.id);
+    const want = rcIds || pending().map(r => r.id);
+    if (!want.length && !getRun()) { toast('未処理の領収書はありません'); return; }
+    const ids = await SendGuard.clear(want);
+    if (!ids.length && want.length) return;
     requeue(ids); // 読み取りに失敗した領収書を選んだ場合は、送信待ちに戻して読み取り直す
     let run = getRun();
     if (run) { // 実行中の一括読み取りがあれば、新しく選んだ分を後ろに加える（同じ領収書は重ねない）
@@ -554,6 +573,12 @@ const AI = (() => {
     return true;
   }
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(resumeRun, 400); });
+  /* 送る準備ができた後に「会社のもの」「未確認」になった画像の写しを捨て、まだ送っていない回は作り直す */
+  function dropHeld() {
+    const k = SendGuard.index(), bad = b => b.items.some(x => k(Store.st.rc.get(x.rcId)) !== 'ok'), list = batches(); let n = 0;
+    for (const b of list) if (!b.imported && !b.discarded && bad(b)) { runFiles.delete(b.id); if (b.run && !b.sent) { b.discarded = nowIso(); n++; } }
+    if (n) saveBatches(list);
+  }
   function endRun() {
     const run = getRun(); if (!run) return;
     discardUnsent(run);
@@ -652,7 +677,7 @@ const AI = (() => {
   let preparing = null, runSheet = null;
   async function prepareFiles(b) {
     const size = cfg().gptSize === 'small' ? 'small' : 'std';
-    const items = b.items.filter(x => { const rc = Store.st.rc.get(x.rcId); return rc && !rc.del; });
+    const k = SendGuard.index(), items = b.items.filter(x => { const rc = Store.st.rc.get(x.rcId); return rc && !rc.del && k(rc) === 'ok'; });
     const files = [];
     for (const it of items) files.push(await labeledFile(Store.st.rc.get(it.rcId), it.label, b.id, size));
     const prompt = AiPrompt.chatgptPrompt(Object.assign({ batchId: b.id, labels: items.map(x => x.label) }, ctx()));
@@ -714,6 +739,7 @@ const AI = (() => {
     const draw = () => {
       if (runSheet !== s) return;
       const run = getRun(); if (!run) { s.close(); return; }
+      dropHeld();
       const st = runState(run);
       clear(box);
       const stat = (k, l, v, cls) => h('div', { class: 'prog-item' + (cls ? ' ' + cls : ''), 'data-k': k }, h('b', { text: String(v) }), h('span', { text: l }));
@@ -730,6 +756,10 @@ const AI = (() => {
           notKept.forEach(id => { const rc = Store.st.rc.get(id); if (rc && !rc.del && !rc.txId) Store.put('rc', Object.assign({}, rc, { keep: nowIso() })); });
           toast(notKept.length + '枚を「保管のみ」にしました', 'ok'); draw();
         } }) : null));
+      const unk = SendGuard.split(st.held).unknown;
+      if (st.held.length) box.append(h('p', { class: 'note warn-note', id: 'gpt-held', text: '送らない画像: ' + st.held.length + '枚（会社のもの ' + (st.held.length - unk.length) + '枚・未確認 ' + unk.length + '枚）' }),
+        unk.length ? btn('未確認の画像を確かめる（' + unk.length + '枚）', { cls: 'sm', id: 'gpt-held-ask', onclick: async () => { await SendGuard.clear(unk); draw(); kick(); } }) : null);
+      if (st.remaining === 0 && unk.length) return; // 確かめるまで終わりにしない
       if (st.remaining === 0) {
         box.append(h('p', { class: 'ok-note', id: 'gpt-run-done', text: 'すべての領収書の読み取りと登録が終わりました。' + (st.skipped.length ? '（読み取りに失敗した ' + st.skipped.length + '枚は「読み取り失敗」から読み取り直せます）' : '') }));
         endRun();
@@ -919,7 +949,8 @@ const AI = (() => {
   }
 
   /* 共有シートは「ボタンを押した直後」でないと開けない（iOSの制約）ため、準備完了後にこの画面で1回押してもらう */
-  function openSendSheet({ batchId, files, prompt, count, more }) {
+  function openSendSheet({ batchId, files, prompt, count, more, rcIds }) {
+    const still = () => { if (rcIds.every(SendGuard.allowed)) return true; toast('会社のものと印が付いたため、送りません', 'warn'); s.close(); return false; };
     const canShareFiles = typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files }); } catch (e) { return false; } })();
     const copyPrompt = () => navigator.clipboard && navigator.clipboard.writeText(prompt).then(() => true, () => false);
     const body = h('div', { class: 'stack', id: 'gpt-send' },
@@ -930,7 +961,7 @@ const AI = (() => {
         h('li', { text: '回答の「コピー」を押してこのアプリに戻る → 「回答を取り込む」' })),
       canShareFiles
         ? btn('ChatGPTに送る（' + count + '枚）', { cls: 'primary big', id: 'gpt-share', icon: 'spark', onclick: async () => {
-            copyPrompt();
+            if (!still()) return; copyPrompt();
             try { await navigator.share({ files, text: prompt, title: '領収書 ' + batchId }); toast('ChatGPT の回答をコピーしたら、このアプリに戻って取り込んでください', 'ok'); s.close(); openImport(); }
             catch (e) { if (e && e.name !== 'AbortError') { toast('共有できませんでした（' + e.message + '）。下の方法で送ってください', 'warn'); fallback.hidden = false; } }
           } })
@@ -940,7 +971,7 @@ const AI = (() => {
     fallback.append(
       h('p', { class: 'note', text: 'この端末では共有メニューを使えないため、画像を保存して ChatGPT に添付してください。' }),
       h('div', { class: 'btn-row' },
-        btn('画像を保存（' + count + '枚）', { cls: 'sm', id: 'gpt-download', onclick: () => files.forEach((f, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(f), download: batchId + '_' + f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)) }),
+        btn('画像を保存（' + count + '枚）', { cls: 'sm', id: 'gpt-download', onclick: () => still() && files.forEach((f, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(f), download: batchId + '_' + f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)) }),
         btn('指示文をコピー', { cls: 'sm', id: 'gpt-copy', onclick: async () => toast((await copyPrompt()) ? '指示文をコピーしました' : 'コピーできませんでした。下の指示文を選択してコピーしてください', 'ok') }),
         h('a', { class: 'btn sm', href: 'https://chatgpt.com/', target: '_blank', rel: 'noopener', text: 'ChatGPTを開く' })),
       h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'gpt-prompt', text: prompt })));
@@ -1531,5 +1562,5 @@ const AI = (() => {
     return section('領収書の読み取り方法（AI）', null, box);
   }
 
-  return { failedRcs, openFailed, requeue, aiFailed, importWithConfirm, docInfo, call, ctx, imageFor, labeledFile, blobToB64, ensureGptConsent, spentNote, readStatement, resumeRun, isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, openDevices, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
+  return { dropHeld, failedRcs, openFailed, requeue, aiFailed, importWithConfirm, docInfo, call, ctx, imageFor, labeledFile, blobToB64, ensureGptConsent, spentNote, readStatement, resumeRun, isReading, waitingBatches, batchInfo, discardBatches, resendBatches, ITEM_LABEL, deviceOcrAuto, fillCandidates, readyForFill, fillPlan, recordAccuracy, accuracyStats, openPicker, readOne, startRun, openGptRun, getRun, runState, saveBatches, shareDiag, shareLog, cfg, setCfg, apiConfigured, loggedIn, openLogin, openRegister, openDevices, logoutAll, shouldAutoRead, pending, readyForReview, applyItem, readWithApi, readPendingWithConsent, startChatgpt, openImport, importChatgpt, openReview, banners, receiptActions, settingsSection, status, MODES };
 })();

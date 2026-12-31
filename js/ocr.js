@@ -346,9 +346,9 @@ const Ocr = (() => {
     return { text, fields: parse(text), via: 'ocrspace' };
   }
   /* オンライン高精度OCRが有効・設定済み・オンラインならまずそちらを試み、失敗や未設定時は端末内OCRにフォールバックする */
-  async function recognizeBest(blob) {
+  async function recognizeBest(blob, mayOnline) {
     const { enabled, apiKey } = getOnlineConfig();
-    if (enabled && apiKey && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+    if (mayOnline && enabled && apiKey && typeof navigator !== 'undefined' && navigator.onLine !== false) {
       try { return await withTimeout(recognizeOnline(blob, apiKey), 20000, 'オンラインOCRがタイムアウトしました。'); }
       catch (e) { console.warn('[OCR] オンライン読み取りに失敗。端末内OCRに切り替えます', e); }
     }

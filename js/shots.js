@@ -12,7 +12,8 @@ const Shots = (() => {
   const newId = () => 'M' + today().replace(/-/g, '').slice(2) + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
   const alive = id => { const rc = Store.st.rc.get(id); return rc && !rc.del; };
   const ensure = () => { let s = load(); if (!s) { s = { id: newId(), created: nowIso(), rcIds: [], res: {}, batches: [], done: [], stmtDone: [] }; save(s); } return s; };
-  const unread = s => s.rcIds.filter(id => alive(id) && !s.res[id]);
+  const held = s => SendGuard.split(s.rcIds).company.filter(id => !s.res[id]); // 会社のもの（外部の AI へ送らない）
+  const unread = s => { const no = new Set(held(s)); return s.rcIds.filter(id => alive(id) && !s.res[id] && !no.has(id)); };
   const waiting = s => s.batches.filter(b => !b.imported && !b.discarded);
   /* 読み取り結果を画像（領収書のデータ）にも残す。まとめ取り込みを終えた後も、元の画像と一緒に読み取り結果・修正の記録を確認できる */
   const keepRes = (id, im) => { const rc = Store.st.rc.get(id); if (!rc || !im) return; Store.put('rc', Object.assign({}, rc, { shotRes: { at: im.at || nowIso(), via: im.via || '', docType: im.docType, service: im.service || null, card4: im.card4 || null, entries: im.entries || [] } })); };
@@ -36,8 +37,8 @@ const Shots = (() => {
   /* ---- 2a. Claude API で読み取る（1回1枚。上限・本人確認は中継サーバー） ---- */
   async function readApi() {
     const s = load(); if (!s) return;
-    const ids = unread(s);
-    if (!ids.length) return;
+    const ids = await SendGuard.clear(unread(s));
+    if (!ids.length) { open(); return; }
     if (!AI.loggedIn()) { AI.openLogin(); return; }
     const est = AiPrompt.estimate((AI.cfg().model) || 'claude-haiku-5-5') || AiPrompt.estimate('claude-haiku-5-5');
     if (!(await confirmDlg(ids.length + '枚を Claude で読み取りますか？', { detail: '画像（決済の内容・カード番号の下4桁を含む）を中継サーバー経由で Claude API に送ります。費用の目安は1枚 約' + (est ? Math.ceil(est.perReceiptJpyHigh * 1.5 * 10) / 10 : 0.3) + '円まで（今月の上限に達すると止まり、残りは画像のまま残ります）。', ok: '読み取る' }))) return;
@@ -72,7 +73,9 @@ const Shots = (() => {
     const s = load(); if (!s) return;
     if (!(await AI.ensureGptConsent())) return;
     const inBatch = new Set(waiting(s).flatMap(b => b.rcIds));
-    const ids = unread(s).filter(id => !inBatch.has(id)).slice(0, chunk());
+    const free = unread(s).filter(id => !inBatch.has(id));
+    const ids = (free.length ? await SendGuard.clear(free) : []).slice(0, chunk());
+    if (free.length && !ids.length) { open(); return; }
     if (!ids.length) { toast('送る画像はありません（回答待ちの画像は「回答を取り込む」から）', 'warn'); return; }
     const batchId = newId(), labels = ids.map((_, i) => 'R' + (i + 1));
     toast('ChatGPT 用の画像を準備しています…');
@@ -137,6 +140,7 @@ const Shots = (() => {
       const ids = s.rcIds.filter(alive), nRead = ids.filter(id => s.res[id]).length, un = unread(s), w = waiting(s);
       const inW = new Set(w.flatMap(b => b.rcIds));
       body.append(h('p', { id: 'shots-status', text: '画像 ' + ids.length + '枚（読み取り済み ' + nRead + '枚' + (inW.size ? '・ChatGPT の回答待ち ' + inW.size + '枚' : '') + (un.length - inW.size > 0 ? '・未読み取り ' + (un.length - inW.size) + '枚' : '') + '）' }),
+        held(s).length ? h('p', { class: 'note', id: 'shots-held', text: '会社の画像 ' + held(s).length + '枚は、外部の AI へ送りません。「終える」と「領収書」の未処理に残るので、そこから手入力してください。' }) : null,
         h('div', { class: 'shot-thumbs' }, ids.slice(0, 60).map(id => { const rc = Store.st.rc.get(id); const r = s.res[id]; return h('button', { type: 'button', class: 'cm-rcbtn', title: r ? ShotCore.DOC_LABEL[r.docType] : '未読み取り', onclick: () => Receipts.view(rc) }, Receipts.thumb(rc)); })),
         h('div', { class: 'stack' },
           un.length && apiReady() ? btn('Claude で読み取る（' + un.length + '枚）', { cls: 'primary', id: 'shots-api', icon: 'spark', onclick: () => { mainSheet.close(); readApi(); } }) : null,

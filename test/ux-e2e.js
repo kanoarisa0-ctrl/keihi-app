@@ -16,6 +16,7 @@ async function step(name, f) {
   await new Promise(r => { srv.stdout.on('data', d => { if (/static server/.test(String(d))) r(); }); setTimeout(r, 1500); });
   const dir = path.join(OUT, 'profile-ux'); fs.rmSync(dir, { recursive: true, force: true });
   let ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   let page = await ctx.newPage();
   await page.goto(BASE, { waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])');
   const openExp = async () => { await page.evaluate(() => openTxForm('exp')); await page.waitForSelector('#f-amount'); };
@@ -32,6 +33,7 @@ async function step(name, f) {
     await page.waitForTimeout(500); // 下書きの保存（300ms）を待つ
     await ctx.close(); // 異常終了相当
     ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+    await require('./send-ok')(ctx);
     page = await ctx.newPage();
     await page.goto(BASE, { waitUntil: 'networkidle' }); await page.waitForSelector('#app:not([hidden])');
     await openExp();

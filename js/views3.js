@@ -82,6 +82,7 @@ App.views.card = root => {
         h('span', { class: 'row-acts' },
           btn('明細を取り込む', { cls: 'sm primary', id: 'cc-imp-' + c.id, onclick: () => { if (CardUI.imp) { CardUI.f = { card: c.id }; CardUI.tab = null; CardUI.tabFixed = false; drawOver(); goTo('#cm-over'); toast('取り込み途中の明細があります。先に照合を済ませるか、「やめる」を押してから取り込んでください', 'warn'); return; } openCardImport(c.id); } }),
           btn('照合状況', { cls: 'sm', id: 'cc-over-' + c.id, onclick: () => { CardUI.f = { card: c.id }; CardUI.tab = null; CardUI.tabFixed = false; if (CardUI.picked) CardUI.picked.clear(); drawOver(); goTo('#cm-over'); } }),
+          btn(c.send === 'company' ? '会社のカード ✓' : '会社のカードにする', { cls: 'sm', id: 'cc-company-' + c.id, onclick: () => { const on = c.send !== 'company'; Store.saveSettings({ cards: (Store.st.settings.cards || []).map(x => x.id === c.id ? Object.assign({}, x, { send: on ? 'company' : undefined }) : x) }); toast(on ? '会社のカードにしました。明細を外部の AI へ送りません' : '会社のカードの印を外しました', 'ok'); drawCards(); } }),
           h('button', { type: 'button', class: 'btn sm danger-text', text: '削除', onclick: async () => {
           if (!(await confirmDlg('「' + c.name + '」を一覧から外しますか？', { detail: '登録済みの取引はそのまま残ります。', ok: '外す' }))) return;
           Store.saveSettings({ cards: (Store.st.settings.cards || []).map(x => x.id === c.id ? Object.assign({}, x, { del: nowIso() }) : x) }); drawCards(); drawImport();
@@ -792,6 +793,7 @@ App.views.card = root => {
   // 明細の読み取り依頼の記録は GptQueue（js/gptq.js）が管理する（ホームの「ChatGPT回答待ち」と共通）
   async function openStatementAi(items, m) {
     if (!items.length) { toast('読み取る明細がありません', 'warn'); return; }
+    if (!(await SendGuard.statement(m.card))) return;
     toast('明細を準備しています…');
     const imgs = items.filter(x => x.kind === 'image').map(x => x.file), texts = items.filter(x => x.kind === 'text').map(x => x.text), pdfs = items.filter(x => x.kind === 'pdf');
     let inkBad = false;
@@ -821,7 +823,7 @@ App.views.card = root => {
         if (!(await confirmDlg('カード明細を AI（Claude）で読み取りますか？', { detail: '明細（' + what + '）を中継サーバー経由で Anthropic へ送信します。費用の目安: 約' + Math.max(1, Math.round(units * 0.3)) + '円（月の上限を超える場合は自動で止まります）。読み取った行は、反映する前に確認できます。', ok: '読み取る' }))) return;
         b.disabled = true;
         try {
-          const r = await AI.readStatement({ images: imgs, text, card: cardName, onProgress: (i, n) => toast('明細を読み取り中… ' + (i + 1) + ' / ' + n) });
+          const r = await AI.readStatement({ cleared: true, images: imgs, text, card: cardName, onProgress: (i, n) => toast('明細を読み取り中… ' + (i + 1) + ' / ' + n) });
           if (!r.ok) { toast('読み取れませんでした: ' + (r.error || '不明なエラー') + '（ChatGPT でも読み取れます）', 'err'); return; }
           if (!r.lines.length) { toast('明細の行が見つかりませんでした（ChatGPT でも読み取れます）', 'warn'); return; }
           const e = importStatementText(JSON.stringify({ batch: id, kind: 'card_statement', card_last4: r.card_last4, lines: r.lines }), m, () => s.close());

@@ -123,7 +123,7 @@
 
 ---
 
-## 次の版の候補（別ブランチ `claude/project-thread-nnbtut`・未公開。v2.20.0 には含めない）— 2026-12-31 — 立替の申請額・予算・一部精算・精算先・登録端末・支援者の個人情報
+## 次の版の候補（別ブランチ `claude/project-thread-nnbtut`・未公開。v2.20.0 には含めない）— 2026-12-31 — 立替の申請額・予算・一部精算・精算先・登録端末・支援者の個人情報・会社の領収書の誤送信の防止
 - 内容、データの形、公開前にすることは docs/NEXT_FEATURES.md
 - 資料：税理士に相談する論点（docs/legal/TAX_ADVISOR_BRIEF.md）、会社と専門家への確認文（docs/legal/QUESTIONS_TO_SEND.md）
 

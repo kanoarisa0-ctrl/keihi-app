@@ -275,7 +275,7 @@ App.views.receipts = (root, params) => {
     // 先頭60件だけ描画し、残りはスクロールに合わせて60件ずつ追加する（サムネイルも画面に近づいてから読み込む）
     // データ更新で描き直すときは、すでに表示していた件数までは描く（スクロール位置が飛ばないように）
     const key = f.tab + '|' + f.q; if (key !== shownKey) { shownKey = key; shown = 0; }
-    const grid = h('div', { class: 'rc-grid' });
+    const grid = h('div', { class: 'rc-grid' }), sg = SendGuard.index();
     out.append(grid);
     const more = lazyList(grid, list, ({ r, s, t }, i) => {
       if (i >= shown) shown = i + 1;
@@ -289,7 +289,7 @@ App.views.receipts = (root, params) => {
           Receipts.thumb(r, 'lg'),
           h('span', { class: 'rc-info' }, h('span', { class: 'rc-title', text: title }), h('span', { class: 'rc-amt', text: amount }), h('span', { class: 'rc-date', text: date ? fmtDate(date) : '日付未読取' }),
             pill(RC_STATUS[s], s === 'new' || s === 'review' || s === 'wait' ? 'warn' : s === 'keep' ? '' : 'ok'),
-            r.ocrErr && !r.ocr ? pill('読み取り失敗', 'warn') : null)),
+            r.ocrErr && !r.ocr ? pill('読み取り失敗', 'warn') : null, sg(r) === 'company' ? pill('会社・AIへ送らない', '') : null)),
         h('div', { class: 'rc-card-acts' },
           h('button', { type: 'button', class: 'link', text: '画像', onclick: () => Receipts.view(r) }),
           !r.ocr && r.ocrErr ? h('button', { type: 'button', class: 'link', text: '再読み取り', title: r.ocrErr || '', onclick: async () => { toast('読み取り直しています…'); await Receipts.runOcr(r.id, { device: true }); toast('完了しました', 'ok'); refresh(); } }) : null,

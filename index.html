@@ -200,6 +200,10 @@ button.stat:hover{border-color:var(--line-2)}
 .stat-l{font-size:.75rem;color:var(--ink2);font-weight:600}
 .stat-v{font-size:clamp(1rem,4.6vw,1.25rem);font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
 .stat-v.txt{white-space:normal;font-size:1rem;overflow-wrap:anywhere} /* 金額でない文字の値（保存先など）は折り返して全部見せる */
+.pick-row .pill{align-self:flex-start}
+.sg-row{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg)}
+.sg-row.picked{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.sg-pick{display:flex;gap:12px;align-items:center;width:100%;min-height:44px;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:0}
 .tx-payee.wrap{display:block;-webkit-line-clamp:unset}
 /* 日本語の改行: 行頭の「ー」「ょ」などを避け、最後の行に1文字だけ残る折り返しを減らす */
 body{line-break:strict;text-wrap:pretty}
@@ -608,6 +612,7 @@ details.cm-hidden{border-top:1px solid var(--line)} details.cm-hidden>summary{pa
   <script src="./js/finance.js"></script>
   <script src="./js/views3.js"></script>
   <script src="./js/shotcore.js"></script>
+  <script src="./js/sendguard.js"></script>
   <script src="./js/ai.js"></script>
   <script src="./js/backup.js"></script>
   <script src="./js/clip.js"></script>

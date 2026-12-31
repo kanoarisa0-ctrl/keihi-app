@@ -58,6 +58,7 @@ const curBatch = page => page.evaluate(() => { const r = AI.getRun(); return r &
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = WEBKIT ? await webkit.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
     : await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   // 共有メニューの代役: 共有された枚数・指示文の有無を記録し、__shareMode='abort' のときは「キャンセル」と同じ AbortError を返す
   await ctx.addInitScript(() => {
     window.__shared = []; window.__opened = [];

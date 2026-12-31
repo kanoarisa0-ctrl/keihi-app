@@ -65,7 +65,8 @@ const Receipts = {
       // 順番待ちの間に（通信回復後のまとめ読み取り等で）AIが読み取り済みになっていれば、二重に送らず・上書きもしない
       if (rc0.ai && rc0.ai.at) return;
       // AI（Claude API）が設定済み・オンライン・本人の同意済みなら先にAIで読み取る
-      if (!opts.device && typeof AI !== 'undefined' && AI.shouldAutoRead()) {
+      const may = SendGuard.allowed(id); // 個人のものと確かめていない画像は、自動でも送らない
+      if (may && !opts.device && typeof AI !== 'undefined' && AI.shouldAutoRead()) {
         try { const r = await AI.readWithApi([id]); if (r.done || r.busy) return; } catch (e) { console.warn('[Receipts] AI読み取りに失敗', e); }
       }
       // 端末内OCRは任意の補助機能。初期設定では自動実行しない（画像は保存済みで「未処理」に残り、後でAIでまとめて読み取れる）
@@ -74,7 +75,7 @@ const Receipts = {
       try {
         const blob = Receipts.blobs.get(id) || await Store.imageBlob(rc0);
         if (!blob) throw new Error('画像を取得できません');
-        const r = await Ocr.recognizeBest(blob);
+        const r = await Ocr.recognizeBest(blob, may);
         patch = { ocr: { text: (r.text || '').slice(0, 3000), fields: r.fields, via: r.via, at: nowIso() }, ocrErr: null };
       } catch (e) {
         console.error('OCR', e);
@@ -144,6 +145,7 @@ const Receipts = {
     else if ((rc.mime || '').includes('pdf')) body.appendChild(h('p', {}, h('a', { href: url, target: '_blank', rel: 'noopener', class: 'btn', text: 'PDFを開く' })));
     else body.appendChild(h('img', { src: url, alt: '領収書画像', class: 'viewer-img' }));
     if (rc.ocr && rc.ocr.text) body.appendChild(h('details', { class: 'ocr-text' }, h('summary', { text: '読み取ったテキスト' }), h('pre', { text: rc.ocr.text })));
+    if (Store.st.rc.get(rc.id)) body.appendChild(SendGuard.control(rc.id));
     if (rc.shotRes && Array.isArray(rc.shotRes.entries)) body.appendChild(Receipts.shotResView(rc.shotRes));
     Sheet.open({ title: rc.name || '領収書', body, wide: true });
   },
@@ -458,6 +460,7 @@ function openTxForm(kind, existing, pre) {
   const QUICK_NOTE = '金額・通貨・利用日・カテゴリー・負担区分だけで登録できます（支払先などは任意。後でAIでまとめて補完できます）。';
   /* 領収書をAIで読み取る（入力画面から直接）。結果はこの画面の空欄にだけ入る（入力済みの項目は変えない） */
   async function readVia(kind, rid) {
+    if (fBurden && (fBurden.value === 'company' || fBurden.value === 'adv_company')) { toast('会社負担・会社への立替の領収書は、外部の AI へ送りません。手入力か端末内OCR をお使いください', 'warn'); return; }
     keepEntered();
     Receipts.onOcr(rid, applyOcr);
     if (kind === 'gpt') { ocrState.textContent = 'ChatGPT に送ります。回答をコピーして戻り「コピーした回答を取り込む」を押すと、この画面に入力されます。'; await AI.startChatgpt([rid]); }
@@ -516,11 +519,12 @@ function openTxForm(kind, existing, pre) {
     drawRc();
   }
   drawRc();
-  function autoReading() { return typeof AI !== 'undefined' && (AI.shouldAutoRead() || AI.deviceOcrAuto()); }
+  const autoApi = () => AI.shouldAutoRead() && SendGuard.allowed(t.receiptIds[0]);
+  function autoReading() { return typeof AI !== 'undefined' && (autoApi() || AI.deviceOcrAuto()); }
   if (pre.fromReceipt) {
     const rc = Store.st.rc.get(pre.fromReceipt.id) || pre.fromReceipt;
     if (rc.ocr || rc.ocrErr) applyOcr(rc);
-    else if (autoReading()) { ocrState.textContent = '読み取り中…（先に手入力しても構いません）'; if (AI.shouldAutoRead()) { chosen = 'api'; drawChoice(); } Receipts.onOcr(rc.id, r => { applyOcr(r); drawChoice(); }); }
+    else if (autoReading()) { ocrState.textContent = '読み取り中…（先に手入力しても構いません）'; if (autoApi()) { chosen = 'api'; drawChoice(); } Receipts.onOcr(rc.id, r => { applyOcr(r); drawChoice(); }); }
     else { applyOcr(rc); Receipts.onOcr(rc.id, applyOcr); }
   }
 

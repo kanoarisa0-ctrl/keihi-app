@@ -54,6 +54,7 @@ const rcAnswer = (batch, labels) => JSON.stringify({ batch, kind: 'receipts', re
   const dir = path.join(OUT, 'profile-route');
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   await ctx.addInitScript(() => {
     window.open = () => null;
     let clip = ''; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { clip = String(t); }, readText: async () => clip }, configurable: true });

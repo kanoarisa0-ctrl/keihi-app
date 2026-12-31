@@ -37,6 +37,7 @@ async function run(viewport, tag) {
   const dir = path.join(OUT, 'profile-paste-' + tag + (WEBKIT ? '-webkit' : ''));
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = await (WEBKIT ? pw.webkit : pw.chromium).launchPersistentContext(dir, Object.assign({ viewport }, WEBKIT ? {} : { executablePath: '/opt/pw-browsers/chromium' }));
+  await require('./send-ok')(ctx);
   await ctx.addInitScript(() => {
     window.open = () => null; navigator.canShare = () => true; window.__shared = []; navigator.share = async d => { window.__shared.push({ files: (d.files || []).map(f => f.name + ':' + f.type), text: d.text || '' }); };
     // クリップボード: テストから中身を決める（__clip = {images:[{b64,type}], text} / __clipDeny で拒否）

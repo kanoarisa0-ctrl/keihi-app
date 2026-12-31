@@ -53,6 +53,7 @@ const STATEMENT = {
   fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive: true });
   await startServer();
   const ctx = await chromium.launchPersistentContext(path.join(OUT, 'profile'), { viewport: { width: 1280, height: 800 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   // 為替レートの取得は失敗させる（「レートが分からなくても登録できる」の確認）
   await ctx.route(url => url.hostname.includes('frankfurter'), r => r.abort('failed'));
   const page = await ctx.newPage();

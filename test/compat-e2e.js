@@ -28,6 +28,7 @@ const files = (root, port) => new Promise(ok => { const s = http.createServer((q
     P('misc', { id: 'T', _t: 'trip', name: '架空オープン', start: '2027-02-01', end: '2027-02-05', fencingId: 'fx-1' });
     P('misc', Object.assign({ id: 'P', _t: 'proj', name: '架空の活動', type: 'その他', scope: '個人' }, use ? { budget: 90000, start: '2027-01-01', end: '2027-12-31' } : {}));
     P('misc', { id: 'S', _t: 'sup', name: '架空 応援太郎', contact: 'x@example.invalid', date: '2027-01-10', amount: 20000, tickets: 2, payStatus: 'paid', paidDate: '2027-01-11', memo: '' });
+    P('rc', { id: 'rr', status: 'new', name: '架空.png', txId: null, ...(use ? { send: 'company' } : {}) });
     P('misc', { id: 'U', _t: 'use', supId: 'S', date: '2027-01-20', count: 1, memo: '' });
     P('misc', { id: 'B', _t: 'batch', title: '申請1', target: 'adv_company', txIds: ['f'], filedDate: '2027-02-10', status: 'filed', ...(use ? { got: [{ date: '2027-02-12', amount: 1000 }] } : {}) });
     const t = (id, jpy, o) => P('tx', Object.assign({ id, kind: 'exp', date: '2027-02-02', cur: 'JPY', rate: 1, amount: jpy, jpy, cat: '交通費', payee: '架空商店' + id, burden: 'self', tax: 'target', receiptIds: [] }, o));
@@ -67,9 +68,10 @@ const files = (root, port) => new Promise(ok => { const s = http.createServer((q
     let before;
     await step(`Z3. この版と ${ver} が混ざって同期しても（サーバーは本番のまま）、前の版で直した後に新しい項目が消えない`, async () => {
       await connect(a); await seed(a, true); await sync(a); await connect(b); await sync(b); before = await state(a); assert.strictEqual(before.n, 13);
+      await b.evaluate(async () => { Store.put('rc', { ...Store.st.rc.get('rr'), keep: nowIso() }); await Store.flush(); });
       for (const id of ['f', 'o', 'u']) await edit(b, id, '前の版で直した' + id);
       await b.evaluate(() => { Sheet.closeAll(true); openProjForm(Store.st.misc.get('P')); }); await b.fill('#pj-memo', '前の版のメモ'); await b.click('#pj-save'); await b.evaluate(() => Store.flush());
-      await sync(b); await sync(a); assert.deepStrictEqual(await state(a), before); assert.strictEqual(await a.evaluate(() => Store.st.tx.get('o').payee + Store.st.misc.get('P').memo), '前の版で直したo前の版のメモ');
+      await sync(b); await sync(a); assert.deepStrictEqual(await state(a), before); assert.deepStrictEqual(await a.evaluate(() => [Store.st.rc.get('rr').send, !!Store.st.rc.get('rr').keep, SendGuard.kind('rr')]), ['company', true, 'company']); assert.strictEqual(await a.evaluate(() => Store.st.tx.get('o').payee + Store.st.misc.get('P').memo), '前の版で直したo前の版のメモ');
     });
     await step(`Z4. この版と ${ver} で同時に直しても、金額・受け取り・取引が消えない`, async () => {
       // この版で受け取りを足し、精算先を直す。同じときに、前の版で支払先を直す。先に送るのはこの版、合わせるのは前の版

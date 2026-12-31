@@ -40,6 +40,7 @@ async function main() {
   const dir = path.join(OUT, 'profile-billing' + (WEBKIT ? '-webkit' : ''));
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = await (WEBKIT ? pw.webkit : pw.chromium).launchPersistentContext(dir, Object.assign({ viewport: { width: 390, height: 844 } }, WEBKIT ? {} : { executablePath: '/opt/pw-browsers/chromium' }));
+  await require('./send-ok')(ctx);
   await ctx.addInitScript(() => { window.open = () => null; navigator.canShare = () => true; navigator.share = async () => {}; });
   const page = await ctx.newPage();
   const errors = [];

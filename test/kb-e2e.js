@@ -40,6 +40,7 @@ const KB = 336, PAN = 140; // iPhone の日本語キーボードの高さ（目�
   const dir = path.join(OUT, 'profile-kb-' + tag);
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = await (WEBKIT ? pw.webkit : pw.chromium).launchPersistentContext(dir, Object.assign({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: DARK ? 'dark' : 'light' }, WEBKIT ? {} : { executablePath: '/opt/pw-browsers/chromium' }));
+  await require('./send-ok')(ctx);
   await ctx.addInitScript(() => {
     // visualViewport の代役（キーボードの表示を再現する）
     const ev = new EventTarget(), st = { h: null, top: 0 };

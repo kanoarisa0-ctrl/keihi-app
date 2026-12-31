@@ -26,6 +26,7 @@ function webkitAvailable() { try { return fs.existsSync(pw.webkit.executablePath
     // Service Worker は止める（WebKit では Service Worker 経由の通信を差し替えられないため。オフライン起動・キャッシュは real-e2e で確認）
     const devOpts = Object.assign({}, pw.devices['iPhone 13']); delete devOpts.defaultBrowserType;
     const ctx = await browser.newContext({ ...devOpts, serviceWorkers: 'block' });
+    await require('./send-ok')(ctx);
     let fxCalls = 0, fxDown = false;
     // 為替APIは本物の代わりに固定レートを返す（ネットワーク遮断時は失敗させる）。Service Worker 経由の通信も捕まえるため ctx.route
     await ctx.route(/api\.frankfurter\.app/, route => { if (fxDown) return route.abort('internetdisconnected'); fxCalls++; const cur = (route.request().url().match(/from=([A-Z]{3})/) || [])[1]; route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ amount: 1, base: cur, date: '2026-11-20', rates: { JPY: { USD: 150, EUR: 160, GBP: 190 }[cur] || 100 } }) }); });

@@ -395,9 +395,9 @@ const Assist = {
     Sheet.open({ title: 'メール文面の下書き', body: h('div', { class: 'stack' }, h('p', { class: 'note', text: 'このアプリからメールは送信されません。内容を確認・修正のうえ、ご自身のメールアプリに貼り付けてください。' }), Assist.copyBox('', text)) });
   },
   prompt(kind) {
-    const y = App.year(), txs = Store.txs(), P = Store.st.misc, S = Store.st.settings;
+    const y = App.year(), txs = Store.txs().filter(t => !SendGuard.isCompanyTx(t)), P = Store.st.misc, S = Store.st.settings; // 会社負担・会社への立替は、外部の AI に渡す集計に入れない
     const s = Calc.summary(txs, P, S.expCats, y), cats = Calc.byCategory(txs.filter(t => Calc.isPersonal(t, P)), 'exp', y), m = Calc.monthly(txs, P, +y);
-    const data = '【' + y + '年の集計（単位: 円）】\n収入: ' + s.income + '\n支出（自己負担）: ' + s.expense + '\n支払総額: ' + s.paid + '\n競技活動費: ' + s.sport + '\n会社負担: ' + s.company + '\n\n【カテゴリー別支出】\n' + cats.map(c => c.name + ': ' + c.total + '（自己負担 ' + c.self + '）').join('\n') + '\n\n【月別】\n' + m.map(r => r.m + '月 収入' + r.income + ' / 支出' + r.expense).join('\n');
+    const data = '【' + y + '年の集計（単位: 円）】\n収入: ' + s.income + '\n支出（自己負担）: ' + s.expense + '\n支払総額: ' + s.paid + '\n競技活動費: ' + s.sport + '\n\n【カテゴリー別支出】\n' + cats.map(c => c.name + ': ' + c.total + '（自己負担 ' + c.self + '）').join('\n') + '\n\n【月別】\n' + m.map(r => r.m + '月 収入' + r.income + ' / 支出' + r.expense).join('\n');
     const ask = { trend: 'あなたは家計と個人事業の収支に詳しいアドバイザーです。以下は現役アスリート（会社員・副業あり）の年間収支の集計です。支出の傾向、見直せそうな点、来年に向けた資金計画上の注意点を、箇条書きで簡潔に教えてください。', tax: '以下は副業（雑所得として申告予定）を持つ会社員アスリートの年間収支の集計です。確定申告の準備として、一般的に確認しておくべき点や、税理士に相談するときに整理しておくとよい質問のリストを作ってください。税務判断の断定はせず、確認事項として挙げてください。', sponsor: '以下は現役フェンシング選手の年間の競技活動費の集計です。スポンサーや支援者に活動費の使途を報告する文章（300字程度、丁寧な文体）を作ってください。個別の店舗名などは含めず、費目ごとの概要で説明してください。' }[kind];
     return ask + '\n\n' + data;
   },
@@ -414,7 +414,7 @@ App.views.assist = root => {
     out.append(section('経費精算メールの下書き', null, h('p', { class: 'note' }, '「経費精算」画面の各申請にある「メール文面」から作成できます。 ', h('a', { href: '#settle', class: 'link', text: '経費精算を開く' }))));
     const kindSel = sel('pr-kind', [['trend', '支出傾向の分析を依頼する'], ['tax', '確定申告の確認事項を整理してもらう'], ['sponsor', '支援者向けの活動費報告文を作ってもらう']], 'trend');
     const box = h('div'); const drawP = () => clear(box).append(Assist.copyBox('', Assist.prompt(kindSel.value))); kindSel.addEventListener('change', drawP); drawP();
-    out.append(section('外部AIに渡す指示文', null, h('p', { class: 'note', text: App.year() + '年の集計値（合計のみ。支払先名や支援者情報は含みません）を使った指示文です。コピーしてご自身で貼り付けた場合にのみ、外部へ渡ります。' }), field('目的', kindSel), box));
+    out.append(section('外部AIに渡す指示文', null, h('p', { class: 'note', text: App.year() + '年の集計値（合計のみ。支払先名・支援者情報と、会社負担・会社への立替は含みません）を使った指示文です。コピーしてご自身で貼り付けた場合にのみ、外部へ渡ります。' }), field('目的', kindSel), box));
   };
   root.append(periodSwitch(refresh), out);
   return refresh;

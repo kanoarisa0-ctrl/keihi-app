@@ -37,6 +37,7 @@ const closeSheets = page => page.evaluate(() => Sheet.closeAll());
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = WEBKIT ? await webkit.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
     : await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   // 為替レート: 香港ドルだけ答える（ほかの通貨は取得できない）。WebKit では Service Worker 経由の通信を ctx.route で捕まえられないため、ページの fetch で代役にする
   await ctx.addInitScript(() => {
     const orig = window.fetch.bind(window);
@@ -79,7 +80,7 @@ const closeSheets = page => page.evaluate(() => Sheet.closeAll());
 
   await step('B1. 一覧: 円換算未確定は「¥0」ではなく「円換算未確定」、外貨の金額を表示し、長い店名は2行まで表示（横にはみ出さない）', async () => {
     await page.goto(BASE + '#tx'); await page.waitForSelector('.tx-row[data-id="h1"]');
-    const r = await page.$eval('.tx-row[data-id="h1"]', el => ({ right: el.querySelector('.tx-right').textContent, payeeH: el.querySelector('.tx-payee').getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el.querySelector('.tx-payee')).lineHeight) || 20, clamp: getComputedStyle(el.querySelector('.tx-payee')).webkitLineClamp, pills: el.querySelector('.tx-main .tx-pills') ? el.querySelector('.tx-main .tx-pills').textContent : '' }));
+    const r = await page.evaluate(el0 => { const el = document.querySelector(el0); /* 探すのと測るのを同時に（間に描き直しが入ると、外れた要素を測ってしまう） */ return { right: el.querySelector('.tx-right').textContent, payeeH: el.querySelector('.tx-payee').getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el.querySelector('.tx-payee')).lineHeight) || 20, clamp: getComputedStyle(el.querySelector('.tx-payee')).webkitLineClamp, pills: el.querySelector('.tx-main .tx-pills') ? el.querySelector('.tx-main .tx-pills').textContent : '' }; }, '.tx-row[data-id="h1"]');
     assert.ok(/円換算未確定/.test(r.right), r.right); assert.ok(!/¥0|￥0/.test(r.right), '¥0 と表示: ' + r.right);
     assert.ok(/55\.50|55\.5/.test(r.right) && /HKD/.test(r.right), '外貨の金額がない: ' + r.right);
     assert.strictEqual(String(r.clamp), '2');

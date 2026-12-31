@@ -242,7 +242,8 @@ const Bulk = typeof window === 'undefined' ? null : (() => {
   async function gpt(txs, rcs) {
     if (typeof AI === 'undefined') return;
     const ok = await confirmDlg('領収書 ' + rcs.ids.length + '枚を ChatGPT で読み取りますか？', { detail: '取引 ' + (txs.length - rcs.none.length) + '件に付いた領収書の画像を、あなたの操作で ChatGPT に送ります。読み取り結果は今の取引の空欄だけを補完し、新しい取引は作りません。手入力済みの項目と違う結果は、確認画面にまとめて表示します。カード請求額は変えません。' + (rcs.none.length ? '（領収書の無い ' + rcs.none.length + '件は対象外）' : ''), ok: '読み取りへ進む' });
-    if (ok) { prepReread(rcs.ids); AI.startRun(rcs.ids); }
+    const ids = ok ? await SendGuard.clear(rcs.ids) : [];
+    if (ids.length) { prepReread(ids); AI.startRun(ids); }
   }
   /* 読み取り済み・補完済みの領収書も、選んだときは読み取り直せるようにする（前回の結果の「補完済み」の印だけを外す。取引は変えない） */
   function prepReread(ids) {
@@ -272,9 +273,11 @@ const Bulk = typeof window === 'undefined' ? null : (() => {
       h('div', { class: 'bulk-acts' },
         act('rcb-gpt', 'spark', 'ChatGPTで読み取る', '未登録は読み取り後にまとめて登録、登録済みは空欄だけ補完（新しい取引は作りません）', async () => {
           if (!(await confirmDlg('領収書 ' + rcs.length + '枚を ChatGPT で読み取りますか？', { detail: 'あなたの操作で画像を ChatGPT に送ります。登録済みの領収書は、今の取引の空欄だけを補完し、手入力の値・カード請求額は変えません。', ok: '読み取りへ進む' }))) return;
-          prepReread(reg.map(rc => rc.id)); AI.startRun(rcs.map(rc => rc.id));
+          const ids = await SendGuard.clear(rcs.map(rc => rc.id)); if (!ids.length) return;
+          prepReread(reg.map(rc => rc.id).filter(id => ids.includes(id))); AI.startRun(ids);
         }),
         api ? act('rcb-api', 'spark', 'AI（Claude）で読み取る', '未登録 ' + unreg.length + '枚', () => AI.readPendingWithConsent(unreg.map(rc => rc.id)), !unreg.length) : null,
+        act('rcb-company', 'alert', '「会社のもの」にする', rcs.length + '枚を、外部の AI へ送れないようにします', () => { SendGuard.mark(rcs.map(rc => rc.id), 'company'); toast(rcs.length + '枚に「会社のもの」の印を付けました（外部の AI へ送りません）', 'ok'); changed(); }),
         act('rcb-tx', 'list', '登録済みの取引をまとめて操作', txIds.length ? txIds.length + '件（カテゴリー・負担区分・遠征・為替レート・カード照合など）' : '登録済みの取引がありません', () => openActions(txIds, { onDone: opts.onDone }), !txIds.length),
         // 領収書ではない画像（写真・メモなど）は「保管のみ」にして、未処理の件数・読み取りの対象から外す（画像は消さない）
         unreg.some(rc => !rc.keep) ? act('rcb-keep', 'check', '経費にしない（保管のみ）', unreg.filter(rc => !rc.keep).length + '枚を「保管のみ」にします（画像は残ります）', () => setKeep(unreg.filter(rc => !rc.keep), true))

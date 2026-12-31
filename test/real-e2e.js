@@ -54,6 +54,7 @@ function makeReceiptPng(dir) {
   const profileDir1 = path.join(OUT, 'profile-main');
   fs.rmSync(profileDir1, { recursive: true, force: true });
   const ctx = await chromium.launchPersistentContext(profileDir1, { viewport: { width: 420, height: 800 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   const page = await ctx.newPage();
   page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
   page.on('pageerror', e => consoleErrors.push('PAGEERROR: ' + e.message));
@@ -534,6 +535,7 @@ function makeReceiptPng(dir) {
   const ctxF = await chromium.launchPersistentContext(profileDir6, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
   const pageF = await ctxF.newPage();
   let ocrSpaceMode = 'success';
+  await require('./send-ok')(ctxF);
   await ctxF.route(url => url.hostname.includes('ocr.space'), route => {
     if (ocrSpaceMode === 'fail') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ IsErroredOnProcessing: true, ErrorMessage: ['test failure'] }) });
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ IsErroredOnProcessing: false, ParsedResults: [{ ParsedText: 'オンラインOCRテスト店\n2026年05月01日\n合計 ¥777' }] }) });

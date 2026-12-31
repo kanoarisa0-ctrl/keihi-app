@@ -837,6 +837,17 @@ t('為替レートで照合: 逆算レートを参考レート（手数料込み
   // 参考レートが目安表だけでも、大きく外れる候補は隠す
   assert.ok(Fin.scoreCandidate(line, txs[1], {}).off);
 });
+t('会社の領収書を外部の AI へ送らない: 判定（会社・個人・未確認）。未判定は送らない側に倒す', () => {
+  const G = require('../js/sendguard.js'), T = (id, burden, rcs, o) => Object.assign({ id, kind: 'exp', burden, receiptIds: rcs }, o);
+  const txs = [T('t1', 'company', ['a']), T('t2', 'adv_company', ['b']), T('t3', 'self', ['c']), T('t4', 'company', ['d'], { del: 'x' }), T('t5', 'adv_company', [], { bill: { rcIds: ['e'] } })];
+  const com = G.companyRcs(txs), k = rc => G.judge(rc, com, id => txs.find(t => t.id === id));
+  assert.deepStrictEqual([...com].sort(), ['a', 'b', 'e']);
+  assert.strictEqual(k({ id: 'a', send: 'personal' }), 'company');            // 個人の印があっても、会社の取引に付いていれば送らない
+  assert.strictEqual(k({ id: 'x', txId: 't2', send: 'personal' }), 'company'); // 取引の側の一覧に無くても、領収書の側の結び付きで分かる
+  assert.strictEqual(k({ id: 'c' }), 'unknown');                               // 自己負担は初期値なので、個人の印の代わりにしない
+  assert.strictEqual(k({ id: 'n' }), 'unknown'); assert.strictEqual(k(null), 'unknown'); assert.strictEqual(k({ id: 'n', send: 'おかしな値' }), 'unknown');
+  assert.strictEqual(k({ id: 'd', send: 'personal' }), 'ok'); assert.strictEqual(k({ id: 'n', send: 'company' }), 'company');
+});
 t('一括操作（v2.9.0）: カテゴリー・負担区分・支払い方法・遠征の一括変更、元に戻す、為替レートの対象、領収書、集計', () => {
   global.Fin = Fin; global.Calc = Calc;
   const B = require('../js/bulk.js');

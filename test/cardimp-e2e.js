@@ -64,6 +64,7 @@ const STATEMENT = {
   const dir = path.join(OUT, WEBKIT ? 'profile-webkit' : 'profile');
   const ctx = WEBKIT ? await webkit.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
     : await chromium.launchPersistentContext(dir, { viewport: { width: 1280, height: 860 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   await ctx.route(url => url.hostname.includes('frankfurter'), r => r.abort('failed'));
   const page = await ctx.newPage();
   const errors = [];

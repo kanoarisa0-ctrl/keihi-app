@@ -66,6 +66,7 @@ const answerFor = (b, idxOf) => JSON.stringify({ batch: b.id, receipts: b.items.
   const dir = path.join(OUT, 'profile-scenario');
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   // 為替レート: EUR・HKD は取れる。HUF は取れない（→ カード払いは円換算未確定のまま）
   await ctx.addInitScript(() => {
     const orig = window.fetch.bind(window);

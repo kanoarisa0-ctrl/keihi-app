@@ -32,6 +32,7 @@ const Merge = (() => {
       ['link', '結び付いた取引', ['txId', 'txIds']],
       ['read', '読み取り結果', ['status', 'ocr', 'ocrErr', 'ai', 'aiPrev', 'aiErr', 'shot', 'shotRes'], true],
       ['keep', '保管のみ', ['keep']],
+      ['send', '外部の AI へ送ってよいか', ['send']],
     ],
     trip: [['name', '名前', ['name']], ['kind', '種類', ['kind']], ['place', '国・都市', ['country', 'city']], ['days', '日程', ['start', 'end']], ['cur', '通貨', ['cur']], ['billDone', '最終精算', ['billDone']], ['fencing', 'MY FENCING の大会', ['fencingId']], ['memo', 'メモ', ['memo']]],
     proj: [['name', '名前', ['name']], ['type', '種類', ['type']], ['scope', '管理区分', ['scope']], ['budget', '予算', ['budget']], ['days', '期間', ['start', 'end']], ['memo', 'メモ', ['memo']]],

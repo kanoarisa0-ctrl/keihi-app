@@ -31,6 +31,7 @@ async function launch(name) {
   const dir = path.join(OUT, 'profile-' + name);
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 420, height: 860 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   const page = await ctx.newPage();
   page.on('pageerror', e => console.log('    [pageerror]', e.message));
   await page.goto(BASE, { waitUntil: 'networkidle' });

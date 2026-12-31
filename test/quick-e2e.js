@@ -39,6 +39,7 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
   const dir = path.join(OUT, 'profile-quick');
   fs.rmSync(dir, { recursive: true, force: true });
   const ctx = await chromium.launchPersistentContext(dir, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium' });
+  await require('./send-ok')(ctx);
   let fxDown = true; // 為替APIは「取得できない」状態から始める
   await ctx.route(/frankfurter/, route => fxDown ? route.abort() : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ amount: 1, base: 'EUR', date: '2026-11-27', rates: { JPY: 160 } }) }));
   const page = await ctx.newPage();
@@ -69,11 +70,11 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
     await tap(page, 'f-cur', 'EUR');
     await page.fill('#f-date', '2026-11-27');
     await tap(page, 'f-cat', '交通費');
-    await page.locator('#f-burden button', { hasText: '会社立替' }).click();
+    await page.locator('#f-burden button', { hasText: '他団体立替' }).click();
     await page.click('#tx-save');
     await page.waitForFunction(() => Store.txs().length === 1, null, { timeout: 10000 });
     const t = await page.evaluate(() => { const t = Store.txs()[0]; return { amount: t.amount, cur: t.cur, date: t.date, cat: t.cat, burden: t.burden, payee: t.payee, rateMissing: !!t.rateMissing, rc: Store.st.rc.get(t.receiptIds[0]).txId === t.id }; });
-    assert.deepStrictEqual(t, { amount: 28.5, cur: 'EUR', date: '2026-11-27', cat: '交通費', burden: 'adv_company', payee: '', rateMissing: true, rc: true });
+    assert.deepStrictEqual(t, { amount: 28.5, cur: 'EUR', date: '2026-11-27', cat: '交通費', burden: 'adv_other', payee: '', rateMissing: true, rc: true });
   });
 
   await step('Q2. 金額も入力せずに「画像だけ保存」できる（取引は作らず、領収書は「未処理」に残る）', async () => {
@@ -120,7 +121,7 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
     await page.waitForFunction(() => Store.txs().length === 2, null, { timeout: 15000 });
     const r = await page.evaluate(ids => { const t1 = Store.st.tx.get(Store.st.rc.get(ids.linked).txId), t2 = Store.st.tx.get(Store.st.rc.get(ids.free).txId);
       return { t1: [t1.amount, t1.cur, t1.payee, t1.method, t1.desc, t1.time, t1.date, t1.burden], t2: t2 && [t2.amount, t2.cur, t2.payee, t2.date, t2.cat, t2.method] }; }, ids);
-    assert.deepStrictEqual(r.t1, [28.5, 'EUR', 'Café de Flore', 'クレジットカード', '昼食', '12:10', '2026-11-27', 'adv_company'], '補完の結果が違う（手入力の値が変わった等）');
+    assert.deepStrictEqual(r.t1, [28.5, 'EUR', 'Café de Flore', 'クレジットカード', '昼食', '12:10', '2026-11-27', 'adv_other'], '補完の結果が違う（手入力の値が変わった等）');
     assert.deepStrictEqual(r.t2, [1280, 'HKD', '翠華餐廳', '2026-11-28', '食費', ''], '新規登録の内容が違う（支払い方法は推測しない）');
     // 同じ回答をもう一度取り込んでも二重登録しない
     await page.evaluate(() => Sheet.closeAll());

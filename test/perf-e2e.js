@@ -39,6 +39,7 @@ async function todoCount(page, id) { const el = await page.$('#todo-' + id); ret
   const profile = path.join(OUT, 'profile');
   fs.rmSync(profile, { recursive: true, force: true });
   const ctx = await chromium.launchPersistentContext(profile, { viewport: { width: 390, height: 844 }, executablePath: '/opt/pw-browsers/chromium', acceptDownloads: true });
+  await require('./send-ok')(ctx);
   // 起動時間の計測: #app が表示された時刻（ナビゲーション開始からの ms）を記録する
   await ctx.addInitScript(() => {
     const tick = () => {
