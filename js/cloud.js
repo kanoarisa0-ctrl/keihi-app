@@ -527,6 +527,8 @@ const CloudSync = (() => {
     // 縮小画像しか無い・読み出せない画像は送れない。鍵があるだけで入れると、同期のたびに同じ領収書を送り続ける
     for (const d of moved) if (keys.has(String(d.id))) { const r = await localImage(d.id); if (r && r.blob && !outbox.has(L.queueKey('rc', d.id))) enqueue('rc', d.id, false); }
   }
+  /* 次の同期で、サーバーの全件を最初から受け取り直す（同じ版のものは飛ばすので、内容は変わらない） */
+  function rewind() { if (+state().cursor > 0) setState({ cursor: 0 }); }
   let purgedSet = null;
   const purged = () => purgedSet || (purgedSet = new Set(ls.get(K_PURGED) || []));
   function isPurged(kind, id) { return purged().has(L.queueKey(kind, id)); }
@@ -596,6 +598,7 @@ const CloudSync = (() => {
       for (const row of rows) { const p = applyRow(row, uid); if (p) ps.push(p); if (+row.rev > max) max = +row.rev; }
       await Promise.all(ps); // この端末への保存が終わってから受信位置を進める
       if (state().uid !== uid) return; // 途中でアカウントが変わった
+      if (+(state().cursor || 0) !== cursor) continue; // 途中で受信位置を戻した（rewind）→ 先へ進めず、戻した所から
       setState({ cursor: max });
       if (rows.length < backend.pageSize()) return;
     }
@@ -882,7 +885,7 @@ const CloudSync = (() => {
 
   return {
     configure, clearConfig, signInSendCode, signInVerify, signInCf, signOut, syncNow, status, start, onChange,
-    fetchImage, missingImages, conflicts, resolveConflict, restoreFrom, restoreMerge, logs, deviceId, carry: L.carry,
+    fetchImage, missingImages, conflicts, resolveConflict, restoreFrom, restoreMerge, rewind, logs, deviceId, carry: L.carry,
     _outbox: outbox, _logic: L,
   };
 })();
