@@ -9,14 +9,14 @@
    G7. カード明細：会社のカードは送れない。個人のカードも毎回確かめる。外部 AI 用の集計に会社の分が入らない
    G8. 2台で違う印を付けたら、選ぶまで送らない。印は再起動の後も残る
    実行: node test/sendguard-e2e.js（SG_E2E_PORT、既定 8971。SG_BROWSER=webkit） */
-const pw = require('playwright'), { spawn } = require('child_process'), path = require('path'), assert = require('assert');
+const pw = require('playwright'), { spawn } = require('child_process'), path = require('path'), fs = require('fs'), os = require('os'), assert = require('assert');
 const WEBKIT = process.env.SG_BROWSER === 'webkit', PORT = +process.env.SG_E2E_PORT || 8971, BASE = `http://localhost:${PORT}/keihi-app/`, results = [];
 async function step(name, f) { try { await f(); results.push(1); console.log('PASS', name); } catch (e) { results.push(0); console.log('FAIL', name, '\n    ', String(e.stack).split('\n').slice(0, 10).join('\n     ')); } }
 (async () => {
   const srv = spawn(process.execPath, [path.join(__dirname, 'real-server.js'), String(PORT), '/keihi-app'], { stdio: 'pipe' });
   await new Promise(r => { srv.stdout.on('data', d => { if (/static server/.test(String(d))) r(); }); setTimeout(r, 1500); });
-  const browser = await (WEBKIT ? pw.webkit : pw.chromium).launch(WEBKIT ? {} : { executablePath: '/opt/pw-browsers/chromium' });
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo', serviceWorkers: 'block' }), out = [], errors = [];
+  // WebKit の一時的なコンテキストは IndexedDB に画像を保存できないため、永続のプロフィールを使う（bkread-e2e.js と同じ）
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sendguard-')), ctx = await (WEBKIT ? pw.webkit : pw.chromium).launchPersistentContext(dir, { ...(WEBKIT ? {} : { executablePath: '/opt/pw-browsers/chromium' }), viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo', serviceWorkers: 'block' }), out = [], errors = [];
   await ctx.route(u => u.hostname !== 'localhost', r => { out.push(r.request().url()); return r.abort(); });
   await ctx.addInitScript(() => {
     window.__shared = [];
@@ -93,6 +93,6 @@ async function step(name, f) { try { await f(); results.push(1); console.log('PA
     await ev(() => Receipts.view(Store.st.rc.get('r3'))); await page.click('#sg-mark [data-v="personal"]'); assert.strictEqual(await send('r3'), 'personal'); await page.click('#sg-mark [data-v=""]'); assert.strictEqual(await send('r3'), undefined); await closeAll(); await ev(() => Receipts.view(Store.st.rc.get('c3'))); await page.waitForSelector('#sg-bytx');
     assert.deepStrictEqual(errors, []);
   });
-  await browser.close(); srv.kill();
+  await ctx.close(); srv.kill(); fs.rmSync(dir, { recursive: true, force: true });
   const ok = results.filter(Boolean).length; console.log('\n' + ok + '/' + results.length + ' PASS'); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error('FATAL', e); process.exit(1); });

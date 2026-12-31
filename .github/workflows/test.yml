@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [develop, main]
   workflow_dispatch:
+    inputs:
+      webkit_only:
+        description: 失敗した WebKit の試験だけをやり直す（test/ の *-e2e.js の名前と環境変数。例 sendguard-e2e SG_BROWSER）。空なら全部
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -34,7 +39,12 @@ jobs:
       - name: 中継サーバー（同期を含む）
         run: cd worker && npm test
       - name: アプリ（単体・E2E。Chromium と WebKit）
-        run: npm test
+        env:
+          ONLY: ${{ inputs.webkit_only }}
+        run: |
+          if [ -z "$ONLY" ]; then npm test; exit; fi
+          [[ "$ONLY" =~ ^([a-z0-9]+-e2e)\ ([A-Z]+_BROWSER)$ ]] || { echo '形が違います'; exit 1; }
+          env "${BASH_REMATCH[2]}=webkit" node "test/${BASH_REMATCH[1]}.js"
       - name: 同期（本物の Cloudflare の実行環境 workerd をこの中で動かす。外部には接続しない）
         env:
           WRANGLER_SEND_METRICS: 'false'
