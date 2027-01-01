@@ -77,6 +77,7 @@ function num(v) {
   // 小数点にカンマを使う表記（欧州の領収書・地域設定が欧州のiPhoneの数字キー: 28,50 / 1.234,56）。1,234 のような3桁区切りは従来どおり
   const digits = s.replace(/[^0-9.,]/g, '');
   if (/^\d+,\d{1,2}$/.test(digits) || /^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(digits)) s = digits.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3}){2,}$/.test(digits)) s = digits.replace(/\./g, ''); // 1.234.567（点が2つ以上なら桁区切り）
   s = s.replace(/[^0-9.]/g, '');
   const n = parseFloat(s);
   return isFinite(n) ? (neg ? -n : n) : 0;
@@ -116,7 +117,7 @@ function normDate(v) {
   if (m && MON[m[1].toLowerCase()]) return valid(+m[3], MON[m[1].toLowerCase()], +m[2]);
   return '';
   function valid(y, mo, d) {
-    if (mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+    if (mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate()) return ''; // 2/30 など、暦に無い日付は読まない
     return y + '-' + pad2(mo) + '-' + pad2(d);
   }
 }
