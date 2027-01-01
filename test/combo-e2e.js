@@ -8,7 +8,7 @@
    実行: node test/combo-e2e.js（COMBO_E2E_PORT、既定 8951。COMBO_BROWSER=webkit。X6 は git の履歴が要る） */
 const pw = require('playwright'), http = require('http'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert'), { execSync } = require('child_process');
 const WEBKIT = process.env.COMBO_BROWSER === 'webkit', PORT = +process.env.COMBO_E2E_PORT || 8951, BASE = `http://localhost:${PORT}/keihi-app/`;
-const NEW = path.join(__dirname, '..'), PREV = 'b6fab40'; // v2.20.0 の候補（この機能が入る前の develop）
+const NEW = path.join(__dirname, '..'), PREV = '473dfd3'; // v2.20.0 の候補（この機能が入る前の develop）
 const results = [];
 async function step(name, f) { try { await f(); results.push(1); console.log('PASS', name); } catch (e) { results.push(0); console.log('FAIL', name, '\n    ', String(e.stack).split('\n').slice(0, 14).join('\n     ')); } }
 let root = NEW;
@@ -75,6 +75,25 @@ const server = http.createServer((q, r) => { const p = decodeURIComponent(q.url.
     const before = await strip(); await page.evaluate(() => Store.flush()); await boot(); assert.strictEqual(await strip(), before);
     for (const x of ['home', 'tx', 'settle', 'trips', 'projects', 'tax', 'analysis', 'export', 'config']) { await page.evaluate(h => { location.hash = h; }, x); await page.waitForTimeout(150); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), x + ' が横にはみ出す'); }
     assert.deepStrictEqual(errors, []);
+  });
+  await step('X7. 暫定レートの外貨の立替：申請額は自己負担を除き、予算・精算先・未精算にも同じ金額で出る。カードの請求額で確定すると、すべて一緒に変わる。同じ領収書の2枚目は知らせる', async () => {
+    await page.route(u => u.hostname !== 'localhost', r => r.abort());
+    await page.evaluate(async () => {
+      Sheet.closeAll(true); localStorage.removeItem('kh_fx_cache_v1'); Store.saveSettings({ rates: Object.assign({}, Store.st.settings.rates, { TWD: 4.8 }) });
+      Store.put('misc', { id: 'P2', _t: 'proj', name: '架空の外貨の活動', type: 'その他', scope: '個人', budget: 500 }); await Store.flush(); openTxForm('exp', null, { values: { projId: 'P2', cur: 'TWD', cat: '交通費', burden: 'adv_other', claimTo: '架空協会', date: '2027-02-02', method: 'クレジットカード' } });
+    });
+    await page.fill('#f-amount', '100'); await page.waitForFunction(() => document.getElementById('f-rate').value === '4.8', null, { timeout: 10000 }).catch(async () => { await page.locator('#f-cur .pick-btn[data-v="TWD"]').click(); await page.waitForFunction(() => document.getElementById('f-rate').value === '4.8', null, { timeout: 10000 }); });
+    await page.fill('#f-payee', '架空車行'); await page.evaluate(() => { const e = document.getElementById('f-self'); for (let p = e; p; p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true; }); await page.fill('#f-self', '80'); await page.click('#tx-save'); await page.waitForFunction(() => Store.txs().some(t => t.payee === '架空車行'));
+    const look = () => page.evaluate(() => { const l = Store.txs().filter(t => t.projId === 'P2'), t = l[0], p = Calc.projectSummary(Store.st.misc.get('P2'), Store.txs()); return [l.length, Fin.jpyStatus(t), t.claimTo, Calc.claimOf(t), p.total, p.expense, p.other, p.unsettled, p.settled, p.budgetLeft]; });
+    assert.deepStrictEqual(await look(), [1, 'provisional', '架空協会', 400, 480, 80, 400, 400, 0, 20]);
+    await page.evaluate(async () => { const t = Store.txs().find(t => t.projId === 'P2'); applyBatch({ id: 'fb', _t: 'batch', title: '架空の外貨', target: 'adv_other', claimTo: '架空協会', txIds: [t.id], filedDate: '2027-02-10' }, { status: 'filed', got: [{ date: '2027-02-12', amount: 150 }] }); await Store.flush(); });
+    assert.deepStrictEqual(await look(), [1, 'provisional', '架空協会', 400, 480, 80, 400, 250, 150, 20]);
+    await page.evaluate(async () => { const t = Store.txs().find(t => t.projId === 'P2'); Store.put('tx', Object.assign({}, t, { billed: 530 })); await Store.flush(); });
+    assert.deepStrictEqual(await look(), [1, 'confirmed', '架空協会', 450, 530, 80, 450, 300, 150, -30]);
+    // 登録済みの立替（暫定・自己負担あり）と同じ領収書を後から読み取ったら、重複として知らせる。会社のものと印を付けても登録の確認は変わらない
+    await page.evaluate(() => { const at = nowIso(), fields = { date: '2027-02-02', dateConfident: true, amount: 100, cur: 'TWD', payee: '架空車行', cat: '交通費' }; for (const id of ['w1', 'w2']) Store.put('rc', { id, name: id, status: 'pending', created: at, send: id === 'w2' ? 'company' : 'personal', ai: { at, via: 'chatgpt', isReceipt: true, fields } }); AI.openReview(['w1', 'w2']); });
+    await page.waitForSelector('#ai-review'); const w = await page.$$eval('#ai-review .ai-row', r => r.map(x => [/登録済みです（重複の可能性）/.test(x.textContent), /同じ行がほかにもあります/.test(x.textContent)])); assert.deepStrictEqual(w, [[true, true], [true, true]]);
+    await page.evaluate(() => Sheet.closeAll(true)); assert.deepStrictEqual(errors, []);
   });
   if (prev) await step('X6. 前の版へ戻して支出とプロジェクトを保存しても、新しい項目が消えない。新しい版で同じ金額になる', async () => {
     await page.evaluate(async () => { const t = Store.st.tx.get('a'); Store.put('tx', { ...t, id: 'n', settle: { status: 'filed', net: true, got: 2000, batchId: 'nb' } }); Store.put('misc', { id: 'nb', _t: 'batch', title: '途中の申請', target: 'adv_company', txIds: ['n'], filedDate: '2027-02-10', status: 'filed', got: [{ date: '2027-02-12', amount: 2000 }] }); await Store.flush(); });
