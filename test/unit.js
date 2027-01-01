@@ -146,6 +146,14 @@ t('チケット', () => {
   assert.strictEqual(Calc.ticketsFor(100000, { unitPrice: 10000, perUnit: 1, bonusEvery: 10, bonusTickets: 2 }), 12);
   assert.deepStrictEqual(Calc.ticketState({ id: 's', tickets: 3, expiry: '2026-01-01' }, [{ supId: 's', count: 2 }, { supId: 'z', count: 9 }], '2026-12-01'), { issued: 3, used: 2, left: 1, expired: true });
 });
+t('精算額の按分：少額の支出が多くても、合計が一致し、0円未満・支払額超えにならない（CHANGELOG 106）', () => {
+  let seed = 7; const R = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+  for (let k = 0; k < 2000; k++) {
+    const txs = Array.from({ length: 1 + R(12) }, () => ({ jpy: 1 + R(R(3) ? 20000 : 5) })), base = txs.reduce((s, t) => s + t.jpy, 0), total = R(base + 1), v = Calc.prorate(txs, total);
+    assert.strictEqual(v.reduce((a, b) => a + b, 0), total); assert.ok(v.every((x, i) => x >= 0 && x <= txs[i].jpy), JSON.stringify([txs, total, v]));
+  }
+});
+t('金額の読み取り：通貨記号の後ろのマイナス（¥-1,200）も、返金などのマイナスとして読む（CHANGELOG 109）', () => { assert.deepStrictEqual(['¥-1,200', '￥▲500', '-¥300', '(200)', '¥1,200', '1,234円', '28,50'].map(num), [-1200, -500, -300, -200, 1200, 1234, 28.5]); });
 t('精算額の按分', () => { assert.deepStrictEqual(Calc.prorate([{ jpy: 1000 }, { jpy: 2000 }], 2700), [900, 1800]); });
 t('OCR解析: 日本語レシート', () => {
   const f = Ocr.parse('セブン-イレブン 渋谷店\n東京都渋谷区1-2-3\nTEL 03-1234-5678\n2026年11月28日(土) 12:34\nおにぎり ¥150\nお茶 ¥138\n小計 ¥288\n(内消費税等 8% ¥21)\n合 計 ¥288\nお預り ¥1,000\nお釣り ¥712\n登録番号 T1234567890123');
