@@ -6,7 +6,7 @@
    実行: node test/compat-e2e.js（COMPAT_E2E_PORT から3つ、既定 8961〜。COMPAT_BROWSER=webkit で、この版の側を Safari と同じエンジンに。git の履歴が要る） */
 const pw = require('playwright'), http = require('http'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert'), { execSync } = require('child_process');
 const WEBKIT = process.env.COMPAT_BROWSER === 'webkit', PORT = +process.env.COMPAT_E2E_PORT || 8961, NEW = path.join(__dirname, '..'), SETUP = 'compat-e2e-setup-code-0123456789';
-const PROD = 'a43f1bb', CAND = '60da92b'; // 本番 v2.19.0（2026-12-31 公開）、v2.20.0 の候補
+const PROD = 'a43f1bb', CAND = 'b6fab40'; // 本番 v2.19.0（2026-12-31 公開）、v2.20.0 の候補
 const results = [], TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
 async function step(name, f) { try { await f(); results.push(1); console.log('PASS', name); } catch (e) { results.push(0); console.log('FAIL', name, '\n    ', String(e.stack).split('\n').slice(0, 22).join('\n     ')); } }
 const files = (root, port) => new Promise(ok => { const s = http.createServer((q, r) => { const p = decodeURIComponent(q.url.split('?')[0]).replace('/keihi-app/', '') || 'index.html', f = path.join(root, p); if (!f.startsWith(root) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(r); }).listen(port, () => ok(s)); });

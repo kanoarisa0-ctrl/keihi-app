@@ -73,7 +73,7 @@ function num(v) {
   if (typeof v === 'number') return isFinite(v) ? v : 0;
   if (v == null) return 0;
   let s = String(v).trim().replace(/[０-９．－]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
-  let neg = /^\(.*\)$/.test(s) || /^[-−▲△]/.test(s);
+  let neg = /^\(.*\)$/.test(s) || /^[¥￥$€£\s]*[-−▲△]/.test(s);
   // 小数点にカンマを使う表記（欧州の領収書・地域設定が欧州のiPhoneの数字キー: 28,50 / 1.234,56）。1,234 のような3桁区切りは従来どおり
   const digits = s.replace(/[^0-9.,]/g, '');
   if (/^\d+,\d{1,2}$/.test(digits) || /^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(digits)) s = digits.replace(/\./g, '').replace(',', '.');
@@ -91,6 +91,8 @@ function shortDate(d) { if (!d) return ''; const p = d.split('-'); return p.leng
 /* さまざまな日付表記を YYYY-MM-DD に。変換できなければ '' */
 function normDate(v) {
   if (v == null || v === '') return '';
+  // Excel の日付は、昔の時差に秒の端数がある地域（シンガポール・パリ・香港・上海など）では前の日の 23:59:35 のように読まれる → 1分進めてから日付にする（CHANGELOG 105）
+  if (v instanceof Date && !isNaN(v)) v = new Date(+v + 60000);
   if (v instanceof Date && !isNaN(v)) return v.getFullYear() + '-' + pad2(v.getMonth() + 1) + '-' + pad2(v.getDate());
   if (typeof v === 'number' && v > 20000 && v < 80000) { // Excelシリアル値
     const d = new Date(Math.round((v - 25569) * 86400000));

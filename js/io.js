@@ -148,7 +148,7 @@ const IO = (() => {
     return map;
   }
   const burdenOf = s => { s = String(s || ''); if (!s) return null; if (/立替/.test(s)) return /団体|協会|他/.test(s) && !/会社/.test(s) ? 'adv_other' : 'adv_company'; if (/会社/.test(s)) return 'company'; if (/自己|個人|自費|自腹/.test(s)) return 'self'; return 'other'; };
-  const settleOf = s => { s = String(s || ''); if (/未/.test(s)) return 'unfiled'; if (/済/.test(s)) return 'settled'; if (/確認/.test(s)) return 'checking'; if (/申請/.test(s)) return 'filed'; return 'unfiled'; };
+  const settleOf = s => { s = String(s || ''); if (/未/.test(s)) return 'unfiled'; if (/精算済/.test(s)) return 'settled'; if (/申請/.test(s)) return 'filed'; /* 「申請済み」を精算済みにしない（CHANGELOG 108） */ if (/済/.test(s)) return 'settled'; if (/確認/.test(s)) return 'checking'; return 'unfiled'; };
   /* 行 → 取引候補。推測で値を作らない：必須（日付・金額）が読めない行はエラーにする */
   function buildRows(rows, headerIdx, map, opt) {
     const txs = Store.txs(), out = [], seen = [];
@@ -180,7 +180,7 @@ const IO = (() => {
         if (Calc.isAdv(t)) { t.settle = { status: settleOf(get(r, 'settle')) }; if (t.settle.status === 'settled') t.settle.date = null; }
       } else {
         const ps = String(get(r, 'payStatus')); t.payStatus = /未/.test(ps) ? 'unpaid' : (/済|paid/i.test(ps) ? 'paid' : (opt.paid ? 'paid' : 'unpaid'));
-        t.dueDate = normDate(get(r, 'dueDate')) || null; t.incType = 'cash';
+        t.dueDate = normDate(get(r, 'dueDate')) || null; t.incType = /現物/.test(ps) ? 'inkind' : 'cash'; // 現物支援を現金の収入に数えない
         const c = Store.st.settings.incCats.find(x => x.name === t.cat); t.incCls = (c && c.cls) || 'misc';
       }
       item.tripName = String(get(r, 'trip')).trim(); item.projName = String(get(r, 'proj')).trim();

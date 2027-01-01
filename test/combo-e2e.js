@@ -8,7 +8,7 @@
    実行: node test/combo-e2e.js（COMBO_E2E_PORT、既定 8951。COMBO_BROWSER=webkit。X6 は git の履歴が要る） */
 const pw = require('playwright'), http = require('http'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert'), { execSync } = require('child_process');
 const WEBKIT = process.env.COMBO_BROWSER === 'webkit', PORT = +process.env.COMBO_E2E_PORT || 8951, BASE = `http://localhost:${PORT}/keihi-app/`;
-const NEW = path.join(__dirname, '..'), PREV = '60da92b'; // v2.20.0 の候補（この機能が入る前の develop）
+const NEW = path.join(__dirname, '..'), PREV = 'b6fab40'; // v2.20.0 の候補（この機能が入る前の develop）
 const results = [];
 async function step(name, f) { try { await f(); results.push(1); console.log('PASS', name); } catch (e) { results.push(0); console.log('FAIL', name, '\n    ', String(e.stack).split('\n').slice(0, 14).join('\n     ')); } }
 let root = NEW;
