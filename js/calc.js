@@ -190,9 +190,9 @@ const Calc = (() => {
     // 円換算が未確定の取引には按分しない（null。金額が分からないものに 0 円を記録しない）
     const known = txs.filter(t => !isMissing(t)), base = known.reduce((s, t) => s + eff(t), 0);
     if (!base) return txs.map(t => (isMissing(t) ? null : 0));
-    const last = known[known.length - 1];
-    let acc = 0;
-    return txs.map(t => { if (isMissing(t)) return null; const v = t === last ? total - acc : Math.round(total * eff(t) / base); acc += v; return v; });
+    // 累計を丸めた差を割り当てる。合計が必ず一致し、0円未満にならない（1件ずつ丸めて最後で合わせると、少額の支出が多いとき最後の1件がマイナスになる。CHANGELOG 106）
+    let cum = 0, acc = 0;
+    return txs.map(t => { if (isMissing(t)) return null; cum += eff(t); const v = Math.round(total * cum / base) - acc; acc += v; return v; });
   }
   /* ---- ホームの「やること」・取引一覧の絞り込み（#tx?f=...）で使う判定。どちらも同じ定義を使う ---- */
   const isCardMethod = m => /カード|クレジット/.test(String(m || ''));
