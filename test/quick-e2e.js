@@ -5,6 +5,7 @@
        未登録分は新規登録、登録済み分は空欄だけ補完（手入力の金額は変えず、食い違いは知らせる）。確認不要の行は省略。同じ回答の二重取り込みは拒否
    Q4. 実際の確認結果との一致（読み取り精度）を記録し、設定画面に表示する
    Q5. 設定で端末内OCRをオンにすると、撮影後に自動で読み取る（任意の補助機能として残す）
+   Q7. 同じ領収書を2回撮った画像が一緒に読み取られたら知らせる（CHANGELOG 110） / Q8. 前に入力したレートは「暫定」として保存する（111）
    実行: node test/quick-e2e.js */
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
@@ -171,6 +172,32 @@ const tap = (page, grid, label) => page.locator('#' + grid + ' .pick-btn[data-v]
     await page.click('#tx-save');
     await page.waitForFunction(n => Store.txs().length === n + 1, n0, { timeout: 10000 });
     assert.ok(await page.evaluate(() => Store.txs().some(t => t.payee === '鼎泰豐' && t.amount === 450 && t.cur === 'TWD')));
+  });
+
+  await step('Q7. 同じ領収書を2回撮った画像が一緒に読み取られたら、どちらの行も「要確認」にして知らせる。片方のチェックを外すと1件だけ登録され、残りは登録済みの重複として知らせる', async () => {
+    await page.evaluate(() => { Sheet.closeAll(); const f = (payee, amount) => ({ date: '2026-12-01', dateConfident: true, amount, cur: 'JPY', payee, cat: '交通費' });
+      const at = nowIso(), mk = (id, x) => Store.put('rc', { id, name: id, status: 'pending', created: at, ai: { at, via: 'chatgpt', isReceipt: true, fields: x } });
+      mk('rtwice1', f('東京メトロ', 210)); mk('rtwice2', f('東京メトロ', 210)); mk('ronce', f('都営バス', 210)); });
+    const n0 = await page.evaluate(() => { const n = Store.txs().length; AI.openReview(['rtwice1', 'rtwice2', 'ronce']); return n; });
+    await page.waitForSelector('#ai-review');
+    assert.deepStrictEqual(await page.$$eval('#ai-review .ai-row', r => r.map(x => x.dataset.rc)), ['rtwice1', 'rtwice2'], '同じ領収書の2行だけが要確認になっていない');
+    assert.ok(/同じ行がほかにもあります/.test(await page.textContent('#ai-review .ai-row')));
+    await page.locator('#ai-review .ai-row[data-rc=rtwice2] .ai-check').uncheck();
+    await page.click('#ai-register');
+    await page.waitForFunction(n => Store.txs().length === n + 2, n0, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelectorAll('#ai-review .ai-row').length === 1 && /登録済みです（重複の可能性）/.test(document.querySelector('#ai-review .ai-row').textContent), null, { timeout: 5000 });
+  });
+
+  await step('Q8. レートを取得できない通貨で、前に入力した値を使ったときは「暫定」として保存する（手入力で確定したレートにしない）', async () => {
+    fxDown = true;
+    await page.evaluate(() => { Sheet.closeAll(); localStorage.removeItem('kh_fx_cache_v1'); Store.saveSettings({ rates: Object.assign({}, Store.st.settings.rates, { TWD: 4.8 }) }); openTxForm('exp'); });
+    await page.waitForSelector('#tx-form');
+    await page.fill('#f-amount', '100'); await tap(page, 'f-cur', 'TWD'); await page.fill('#f-date', '2026-12-02'); await tap(page, 'f-cat', '交通費');
+    await page.waitForFunction(() => document.getElementById('f-rate').value === '4.8', null, { timeout: 10000 });
+    await page.fill('#f-payee', 'RATE TEST'); await page.click('#tx-save');
+    await page.waitForFunction(() => Store.txs().some(t => t.payee === 'RATE TEST'), null, { timeout: 10000 });
+    const t = await page.evaluate(() => { const t = Store.txs().find(t => t.payee === 'RATE TEST'); return [t.jpy, t.fxSource.src, t.fxSource.provisional, Fin.jpyStatus(t), BulkOps.fxTargets([t]).targets.length]; });
+    assert.deepStrictEqual(t, [480, '前回の入力値', true, 'provisional', 1]);
   });
 
   assert.deepStrictEqual(errors, [], '画面エラー: ' + errors.join(' / '));

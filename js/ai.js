@@ -1143,7 +1143,7 @@ const AI = (() => {
   }
   function openReview(rcIds, opts) {
     opts = opts || {};
-    const S = Store.st.settings, txs = Store.txs();
+    const S = Store.st.settings; let txs = Store.txs();
     const cats = (S.expCats || []).map(c => c.name);
     const trips = Store.all('trip');
     const liveTx = rc => { const t = rc.txId && Store.st.tx.get(rc.txId); return t && !t.del ? t : null; };
@@ -1225,8 +1225,11 @@ const AI = (() => {
       recordAccuracy(r.rc.id, r.tx); rows.splice(rows.indexOf(r), 1);
     }
     if (!rows.length) { toast('補完が必要な項目はありませんでした', 'ok'); return; }
-    const needsReview = r => r.fill ? (!!r.conflicts.length || !r.isReceipt || !!r.notes) : (!r.date || !r.dateConfident || !(num(r.amount) > 0) || !r.cat || !r.isReceipt || !!r.notes || !!r.doc || dupOf(r).length > 0);
+    const needsReview = r => r.fill ? (!!r.conflicts.length || !r.isReceipt || !!r.notes) : (!r.date || !r.dateConfident || !(num(r.amount) > 0) || !r.cat || !r.isReceipt || !!r.notes || !!r.doc || dupOf(r).length > 0 || twiceOf(r));
     const dupOf = r => num(r.amount) > 0 && r.date ? Calc.findDuplicates({ kind: 'exp', date: r.date, amount: num(r.amount), cur: r.cur, payee: r.payee }, txs) : [];
+    /* 同じ領収書を2回撮った・2つの画像で同じ支払いを読んだときの二重登録の防止: この回のほかの行とも比べる */
+    const asTx = x => ({ id: x.rc.id, kind: 'exp', date: x.date, amount: num(x.amount), cur: x.cur, payee: x.payee });
+    const twiceOf = r => !r.fill && !r.mode && !!r.date && num(r.amount) > 0 && Calc.findDuplicates(asTx(r), rows.filter(x => x !== r && !x.fill && !x.mode).map(asTx)).length > 0;
     const FILL_LABEL = Object.fromEntries(FILL_KEYS);
     const showVal = (k, v, cur) => k === 'amount' ? money(v, cur) : k === 'date' ? fmtDate(v) : k === 'taxRate' ? v + '%' : String(v);
     function fillRowEl(r) {
@@ -1255,6 +1258,7 @@ const AI = (() => {
       if (r.cur !== 'JPY' && !S.currencies.includes(r.cur)) warn.push(r.cur + ' は通貨の一覧にありません');
       const dup = r.mode ? [] : dupOf(r);
       if (dup.length) warn.push('同じ日付・金額の取引が登録済みです（重複の可能性）');
+      if (twiceOf(r)) warn.push('この一覧に、日付・金額・支払先が同じ行がほかにもあります。同じ領収書なら、片方のチェックを外してください');
       if (r.doc) warn.push(...r.doc.warn);
       if (r.notes) warn.push('AIのメモ: ' + r.notes);
       const valid = validOf(r);
@@ -1305,7 +1309,7 @@ const AI = (() => {
         h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-only-review', checked: onlyReview, onchange: e => { onlyReview = e.target.checked; redraw(); } }), h('span', { text: '要確認の行だけ表示' })));
     }
     function redraw() {
-      clear(box);
+      clear(box); txs = Store.txs(); // 開いた後に登録した分とも比べる
       if (!rows.length) { box.append(empty('すべて処理しました', '')); updateCount(); return; }
       const nReview = rows.filter(needsReview).length;
       box.append(h('p', { class: 'note', text: 'AIの読み取り結果です（' + rows.length + '件・要確認 ' + nReview + '件）。⚠ の項目を確認し、まとめて登録してください。撮影日を利用日として自動入力することはありません。手入力済みの項目は上書きしません。' }), bulkBar());
