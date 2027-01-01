@@ -323,6 +323,7 @@ function openTxForm(kind, existing, pre) {
     if (!result) {
       if (S.rates[cur] > 0) {
         fRate.value = String(S.rates[cur]); recalc();
+        lastFx = { rate: S.rates[cur], src: '前回の入力値', provisional: true, at: nowIso() }; // 手入力のレートとして確定させない（一括登録と同じ）
         fxNote.textContent = '暫定レート（前回この通貨で入力した値）です。確定したら修正してください。';
         fxNote.classList.add('warn-note');
       } else {

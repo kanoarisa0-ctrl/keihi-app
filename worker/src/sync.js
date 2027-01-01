@@ -11,6 +11,8 @@
    - 容量の上限（既定 4GB。無料プランの Durable Objects の保存は全体で 5GB）を超える画像は受け付けない（エラーで止まり、課金されない）
    本人確認は index.js が Guard（guard.js）のセッションで行ってから、ここを呼ぶ */
 
+import { LinkCore, studioOpen } from './link.js';
+
 const KINDS = new Set(['tx', 'rc', 'misc']);
 export const PART = 1024 * 1024;
 export const MAX_ITEMS = 100;
@@ -152,12 +154,18 @@ export class SyncCore {
 
 /* Cloudflare Durable Object の本体（SyncCore を包むだけ） */
 export class SyncStore {
-  constructor(state, env) { this.core = new SyncCore(state.storage.sql, env, f => state.storage.transactionSync(f)); }
+  constructor(state, env) { this.sql = state.storage.sql; this.env = env || {}; this.core = new SyncCore(this.sql, env, f => state.storage.transactionSync(f)); }
+  get link() { return this.linkCore || (this.linkCore = new LinkCore(this.sql)); } // 使うときまで表も作らない
   async fetch(request) {
     const url = new URL(request.url), op = url.pathname.slice(1), uid = request.headers.get('x-uid') || '';
     try {
       if (!uid) throw new Fail(401, 'login_required', '本人確認が必要です');
-      if (op === 'pull') return Response.json(this.core.pull(url.searchParams.get('after'), url.searchParams.get('limit')));
+      if (op === 'pull') {
+        const r = this.core.pull(url.searchParams.get('after'), url.searchParams.get('limit'));
+        const link = studioOpen(this.env) ? this.link.hint() : null;
+        return Response.json(link ? Object.assign(r, { link }) : r);
+      }
+      if (op === 'link') { const b = await request.json(); return Response.json(await this.link.op(b.op, b.a || {}, this.core.get('rev'))); }
       if (op === 'push') return Response.json(this.core.push((await request.json()).items));
       if (op === 'usage') return Response.json(this.core.usage());
       if (op === 'reserve') return Response.json(this.core.reserveBlob(uid, url.searchParams.get('path') || '', url.searchParams.get('size')));

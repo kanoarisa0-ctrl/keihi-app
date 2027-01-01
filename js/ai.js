@@ -165,7 +165,7 @@ const AI = (() => {
     let res;
     // 海外のローミング回線などで応答が返らない場合でも、読み取り待ちが続かないよう時間で打ち切る（画像は端末に残る）
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ctl ? setTimeout(() => ctl.abort(), path.startsWith('/v1/extract') ? 75000 : 20000) : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), /^\/v1\/(extract|link\/fencing\/read)/.test(path) ? 75000 : 20000) : null;
     try {
       res = await fetch(url, { signal: ctl ? ctl.signal : undefined, method: body ? 'POST' : 'GET', headers: Object.assign(c.session && c.session.token ? { authorization: 'Bearer ' + c.session.token } : {}, body ? { 'content-type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
     } catch (e) { clearTimeout(timer); throw new Error(e && e.name === 'AbortError' ? '中継サーバーからの応答がありませんでした（時間切れ）。通信状態の良い場所でもう一度お試しください' : '中継サーバーに接続できませんでした（通信状態・URLを確認してください）'); }
@@ -228,7 +228,7 @@ const AI = (() => {
     });
   }
   /* ログイン（30日有効）。Safari は操作の直後でないと Face ID を開けないため、準備ができてからボタンを押してもらう */
-  function openLogin() {
+  function openLogin(why) {
     return new Promise(resolve => {
       let opts = null, done = false;
       const msg = h('p', { class: 'note', id: 'ai-login-msg', text: '準備しています…' });
@@ -245,8 +245,8 @@ const AI = (() => {
         e => { msg.textContent = e.code === 'not_registered' ? 'この端末はまだ登録されていません。' : e.message; if (e.code === 'not_registered') regLink.hidden = false; });
       const regLink = btn('この端末を登録する', { cls: 'sm', id: 'ai-login-register', onclick: async () => { const ok = await openRegister(); finish(ok); } });
       regLink.hidden = true;
-      const s = Sheet.open({ title: 'AI読み取りの本人確認', onClose: () => finish(false), body: h('div', { class: 'stack' },
-        h('p', { class: 'note', text: 'AI読み取りはあなた本人だけが使えるようにしています（アプリの通常の利用にログインは不要です）。' }),
+      const s = Sheet.open({ title: why ? '本人確認' : 'AI読み取りの本人確認', onClose: () => finish(false), body: h('div', { class: 'stack' },
+        h('p', { class: 'note', text: why || 'AI読み取りはあなた本人だけが使えるようにしています（アプリの通常の利用にログインは不要です）。' }),
         msg, go, h('div', { class: 'btn-row' }, regLink, btn('登録コードでログイン（予備）', { cls: 'sm', id: 'ai-login-code', onclick: async () => { const ok = await openRegister(); finish(ok); } }))) });
       if (!passkeyAvailable()) msg.textContent = 'この環境ではパスキーを使えません。「登録コードでログイン」をお使いください。'; else refresh();
     });
@@ -269,7 +269,12 @@ const AI = (() => {
   }
   async function logoutAll() {
     if (!(await confirmDlg('すべての端末のAI読み取りのログインを解除しますか？', { detail: '保存データには影響しません。次に使うときにもう一度本人確認が必要になります。', ok: '解除する' }))) return;
-    try { await call('/v1/auth/logout-all', {}); } catch (e) { /* 期限切れでも端末側は解除する */ }
+    // 失敗を「解除しました」と出さない（なくした端末のログインが残っているのに、本人が済んだと思ってしまう。2026-12-31）
+    try { await call('/v1/auth/logout-all', {}); }
+    catch (e) {
+      if (e.code === 'login_required') return toast('この端末の本人確認の期限が切れていたため、ほかの端末は解除していません。本人確認をしてから、もう一度押してください', 'err');
+      return toast('ほかの端末のログインは解除していません。' + e.message, 'err'); // この端末のログインは残し、もう一度押せるようにする
+    }
     setCfg({ session: null }); toast('ログインを解除しました', 'ok');
   }
 
@@ -1138,7 +1143,7 @@ const AI = (() => {
   }
   function openReview(rcIds, opts) {
     opts = opts || {};
-    const S = Store.st.settings, txs = Store.txs();
+    const S = Store.st.settings; let txs = Store.txs();
     const cats = (S.expCats || []).map(c => c.name);
     const trips = Store.all('trip');
     const liveTx = rc => { const t = rc.txId && Store.st.tx.get(rc.txId); return t && !t.del ? t : null; };
@@ -1220,8 +1225,11 @@ const AI = (() => {
       recordAccuracy(r.rc.id, r.tx); rows.splice(rows.indexOf(r), 1);
     }
     if (!rows.length) { toast('補完が必要な項目はありませんでした', 'ok'); return; }
-    const needsReview = r => r.fill ? (!!r.conflicts.length || !r.isReceipt || !!r.notes) : (!r.date || !r.dateConfident || !(num(r.amount) > 0) || !r.cat || !r.isReceipt || !!r.notes || !!r.doc || dupOf(r).length > 0);
+    const needsReview = r => r.fill ? (!!r.conflicts.length || !r.isReceipt || !!r.notes) : (!r.date || !r.dateConfident || !(num(r.amount) > 0) || !r.cat || !r.isReceipt || !!r.notes || !!r.doc || dupOf(r).length > 0 || twiceOf(r));
     const dupOf = r => num(r.amount) > 0 && r.date ? Calc.findDuplicates({ kind: 'exp', date: r.date, amount: num(r.amount), cur: r.cur, payee: r.payee }, txs) : [];
+    /* 同じ領収書を2回撮った・2つの画像で同じ支払いを読んだときの二重登録の防止: この回のほかの行とも比べる */
+    const asTx = x => ({ id: x.rc.id, kind: 'exp', date: x.date, amount: num(x.amount), cur: x.cur, payee: x.payee });
+    const twiceOf = r => !r.fill && !r.mode && !!r.date && num(r.amount) > 0 && Calc.findDuplicates(asTx(r), rows.filter(x => x !== r && !x.fill && !x.mode).map(asTx)).length > 0;
     const FILL_LABEL = Object.fromEntries(FILL_KEYS);
     const showVal = (k, v, cur) => k === 'amount' ? money(v, cur) : k === 'date' ? fmtDate(v) : k === 'taxRate' ? v + '%' : String(v);
     function fillRowEl(r) {
@@ -1250,6 +1258,7 @@ const AI = (() => {
       if (r.cur !== 'JPY' && !S.currencies.includes(r.cur)) warn.push(r.cur + ' は通貨の一覧にありません');
       const dup = r.mode ? [] : dupOf(r);
       if (dup.length) warn.push('同じ日付・金額の取引が登録済みです（重複の可能性）');
+      if (twiceOf(r)) warn.push('この一覧に、日付・金額・支払先が同じ行がほかにもあります。同じ領収書なら、片方のチェックを外してください');
       if (r.doc) warn.push(...r.doc.warn);
       if (r.notes) warn.push('AIのメモ: ' + r.notes);
       const valid = validOf(r);
@@ -1300,7 +1309,7 @@ const AI = (() => {
         h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-only-review', checked: onlyReview, onchange: e => { onlyReview = e.target.checked; redraw(); } }), h('span', { text: '要確認の行だけ表示' })));
     }
     function redraw() {
-      clear(box);
+      clear(box); txs = Store.txs(); // 開いた後に登録した分とも比べる
       if (!rows.length) { box.append(empty('すべて処理しました', '')); updateCount(); return; }
       const nReview = rows.filter(needsReview).length;
       box.append(h('p', { class: 'note', text: 'AIの読み取り結果です（' + rows.length + '件・要確認 ' + nReview + '件）。⚠ の項目を確認し、まとめて登録してください。撮影日を利用日として自動入力することはありません。手入力済みの項目は上書きしません。' }), bulkBar());
@@ -1503,11 +1512,11 @@ const AI = (() => {
             h('span', { text: 'オンライン時は撮影後すぐに読み取る（オフライン時の分は、通信回復後に確認してからまとめて読み取ります）' })),
           h('p', { class: 'note', id: 'ai-login-state', text: '本人確認: ' + loginState }),
           h('div', { class: 'btn-row' },
-            btn('保存', { cls: 'sm primary', id: 'ai-save', onclick: () => { setCfg({ proxyUrl: url.value.trim() }); toast('保存しました', 'ok'); draw(); } }),
-            btn(loggedIn(c) ? '本人確認をやり直す' : '本人確認（ログイン）', { cls: 'sm', id: 'ai-login', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openLogin()) draw(); } }),
-            btn('この端末を登録（初回）', { cls: 'sm', id: 'ai-device-register', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); if (await openRegister()) draw(); } }),
+            btn('保存', { cls: 'sm primary', id: 'ai-save', onclick: () => { setCfg({ proxyUrl: url.value.trim() }); Drafts.saved(url); toast('保存しました', 'ok'); draw(); } }),
+            btn(loggedIn(c) ? '本人確認をやり直す' : '本人確認（ログイン）', { cls: 'sm', id: 'ai-login', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); Drafts.saved(url); if (await openLogin()) draw(); } }),
+            btn('この端末を登録（初回）', { cls: 'sm', id: 'ai-device-register', onclick: async () => { setCfg({ proxyUrl: url.value.trim() }); Drafts.saved(url); if (await openRegister()) draw(); } }),
             btn('接続・利用額を確認', { cls: 'sm', id: 'ai-test', onclick: async () => {
-              setCfg({ proxyUrl: url.value.trim() });
+              setCfg({ proxyUrl: url.value.trim() }); Drafts.saved(url);
               stEl.textContent = '確認中…';
               try {
                 const j = await status(); setCfg({ lastModel: j.model });

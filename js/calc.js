@@ -21,13 +21,19 @@ const Calc = (() => {
   /* 最終的な自己負担額。selfJpy が明示されていればそれを優先 */
   function selfOf(t) {
     if (t.kind !== 'exp') return 0;
-    if (t.selfJpy != null && t.selfJpy !== '') return +t.selfJpy;
+    // 返金で実際の支払額が自己負担額より少なくなったら、支払額まで（全額返金された支出を、自己負担や申告の経費に残さない。CHANGELOG 101）
+    if (t.selfJpy != null && t.selfJpy !== '') return t.refundJpy > 0 ? Math.min(+t.selfJpy, eff(t)) : +t.selfJpy;
     if (t.burden === 'company') return 0;
     if (isAdv(t)) return (t.settle && t.settle.status === 'settled') ? Math.max(0, eff(t) - settledAmt(t)) : 0;
     return eff(t);
   }
   // 会社負担分＝支払額のうち自己負担でない部分（自己負担額 selfJpy を指定した会社負担・立替は差し引く。精算済みの立替は精算額まで）
-  const companyOf = t => (t.kind === 'exp' && (t.burden === 'company' || t.burden === 'adv_company')) ? Math.max(0, Math.min(eff(t), (t.burden === 'adv_company' && t.settle && t.settle.status === 'settled' ? settledAmt(t) : eff(t))) - (t.selfJpy != null && t.selfJpy !== '' ? +t.selfJpy : 0)) : 0;
+  const companyOf = t => {
+    if (t.kind !== 'exp' || (t.burden !== 'company' && t.burden !== 'adv_company')) return 0;
+    const rest = Math.max(0, eff(t) - (t.selfJpy != null && t.selfJpy !== '' ? +t.selfJpy : 0));
+    // 自己負担額は支払額から引く。精算額からも引くと、自己負担を除いた額で精算されたときに二重に引いてしまう（CHANGELOG 100）
+    return t.burden === 'adv_company' && t.settle && t.settle.status === 'settled' ? Math.min(rest, settledAmt(t)) : rest;
+  };
   /* 精算後の返金などで、受け取った精算額が実際の支払額を上回った分（会社などへ返す必要がある金額） */
   const overpaid = t => (t.kind === 'exp' && isAdv(t) && t.settle && t.settle.status === 'settled') ? Math.max(0, settledAmt(t) - eff(t)) : 0;
   const unsettledOf = t => (t.kind === 'exp' && isAdv(t) && !(t.settle && t.settle.status === 'settled')) ? eff(t) : 0;
@@ -184,9 +190,9 @@ const Calc = (() => {
     // 円換算が未確定の取引には按分しない（null。金額が分からないものに 0 円を記録しない）
     const known = txs.filter(t => !isMissing(t)), base = known.reduce((s, t) => s + eff(t), 0);
     if (!base) return txs.map(t => (isMissing(t) ? null : 0));
-    const last = known[known.length - 1];
-    let acc = 0;
-    return txs.map(t => { if (isMissing(t)) return null; const v = t === last ? total - acc : Math.round(total * eff(t) / base); acc += v; return v; });
+    // 累計を丸めた差を割り当てる。合計が必ず一致し、0円未満にならない（1件ずつ丸めて最後で合わせると、少額の支出が多いとき最後の1件がマイナスになる。CHANGELOG 106）
+    let cum = 0, acc = 0;
+    return txs.map(t => { if (isMissing(t)) return null; cum += eff(t); const v = Math.round(total * cum / base) - acc; acc += v; return v; });
   }
   /* ---- ホームの「やること」・取引一覧の絞り込み（#tx?f=...）で使う判定。どちらも同じ定義を使う ---- */
   const isCardMethod = m => /カード|クレジット/.test(String(m || ''));

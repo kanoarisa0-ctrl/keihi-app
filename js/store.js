@@ -90,13 +90,16 @@ const Store = (() => {
     st[kind].set(o.id, o);
     if (kind === 'misc' && o.id === 'settings') applySettings(o); // 復元・取り込みで設定が書き換わった場合も画面側に反映
     notify();
-    const w = DB.put(kind, o).catch(async e => {
+    // 同期の送信待ちの記録（cloud.js が返す行）は、本体と同じ処理で保存する。片方だけが残ると、直しが送られないまま上書きされうる
+    const rows = [[kind, o]];
+    writeSubs.forEach(f => { try { const r = f(kind, o, false, prev); if (r) rows.push(r); } catch (e) { console.error(e); } });
+    const save = () => (rows.length > 1 ? DB.putAll(rows) : DB.put(kind, o));
+    const w = save().catch(async e => {
       // 1回だけ再試行し、それでも失敗したら画面に表示する（メモリ上には残っているので、再読み込み前にバックアップ・再保存できる）
-      try { await new Promise(r => setTimeout(r, 300)); return await DB.put(kind, o); }
+      try { await new Promise(r => setTimeout(r, 300)); return await save(); }
       catch (e2) { console.error('[Store] 保存失敗', kind, o.id, e2); st.error = 'この端末への保存に失敗しました（' + o.id + '）。容量不足の可能性があります。アプリを閉じる前に「出力・バックアップ」を作成してください。'; notify(); throw e2; }
     });
     writes.set(o.id, w); w.then(() => { if (writes.get(o.id) === w) writes.delete(o.id); tellTabs(kind, o.id); }, () => {});
-    writeSubs.forEach(f => { try { f(kind, o, false, prev); } catch (e) { console.error(e); } });
     return o;
   }
   /* 指定したデータの保存（IndexedDB への書き込み）が完了するまで待つ。失敗したら例外 */
@@ -324,7 +327,11 @@ const Store = (() => {
     return plan;
   }
   function applyRestore(plan) {
-    for (const [k, d] of [...plan.add, ...plan.update]) putRaw(k, d);
+    // 戻すデータには同期の印（rev）が付いている。端末に無かったものを戻すときは、受信位置が先に進んだままだと、バックアップより後の分が二度と届かない → 最初から受け取り直す（2026-12-31）
+    if (plan.add.length && typeof CloudSync !== 'undefined') CloudSync.rewind();
+    for (const [k, d] of plan.add) putRaw(k, d);
+    // 同期を使っている端末では、この端末の直しがバックアップに入っていないことがある（もう一方の端末のバックアップなど）→ 丸ごと置き換えずに合わせる
+    for (const [k, d] of plan.update) putRaw(k, typeof CloudSync !== 'undefined' ? CloudSync.restoreMerge(k, st[k].get(d.id), d) : d);
   }
   async function dailySnapshot() {
     try {

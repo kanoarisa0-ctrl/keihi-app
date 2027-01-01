@@ -99,7 +99,7 @@ App.views.tickets = root => {
       h('span', { class: 'tx-date', text: shortDate(s.date) }), h('span', { class: 'tx-main' }, h('span', { class: 'tx-payee', text: s.name }), h('span', { class: 'tx-sub', text: '残り ' + states[i].left + '枚 / 発行 ' + states[i].issued + '枚' + (s.expiry ? ' · 期限 ' + fmtDate(s.expiry) : '') })),
       h('span', { class: 'tx-right' }, h('span', { class: 'tx-amt', text: yen(s.amount) }), h('span', { class: 'tx-pills' }, s.payStatus === 'paid' ? pill('入金済み', 'ok') : pill('未入金', 'warn'), states[i].expired ? pill('期限切れ', 'warn') : null))))));
     out.append(section('ホームページとの連携', null, h('div', { class: 'btn-row' }, btn('CSV出力', { icon: 'down', id: 'sup-csv', disabled: !sups.length, onclick: () => IO.saveCsv('応援チケット_' + today() + '.csv', supRows()) }), btn('CSV取り込み', { icon: 'up', onclick: importSupCsv })),
-      h('p', { class: 'note', text: '連携はCSVファイルの受け渡しで行います。支援者の個人情報はこのアプリ内にのみ保存され、公開されません。' })));
+      h('p', { class: 'note', text: '連携はCSVファイルの受け渡しで行います。支援者の個人情報は、この端末' + (CloudSync.status().signedIn ? 'と、ご自身の同期サーバー' : '') + 'にだけ保存され、公開されません。' })));
   };
   root.append(h('div', { class: 'toolbar' }, btn('支援を登録', { icon: 'plus', cls: 'primary', id: 'sup-add', onclick: () => openSupForm() })), out);
   return refresh;
@@ -379,7 +379,10 @@ App.views.assist = root => {
 };
 
 /* ================= 設定 ================= */
-function listEditor(title, items, cols, onSave, addLabel) {
+/* get: 今の保存内容を返す関数。保存のときは、開いた後にもう一方の端末から届いた変更と合わせる */
+function listEditor(title, get, cols, onSave, addLabel) {
+  const items = get(), fields = ['name', ...cols.map(c => c.key)], norm = l => l.map(x => typeof x === 'string' ? { name: x } : x), keyOf = x => x._old !== undefined ? x._old : x.name;
+  let orig = norm(items).map(x => Object.assign({}, x));
   let rows = items.map(x => Object.assign({}, typeof x === 'string' ? { name: x } : x, { _old: typeof x === 'string' ? x : x.name }));
   const box = h('div', { class: 'list-ed' });
   const draw = () => {
@@ -387,11 +390,12 @@ function listEditor(title, items, cols, onSave, addLabel) {
     rows.forEach((r, i) => box.append(h('div', { class: 'list-ed-row' },
       h('input', { class: 'inp', type: 'text', value: r.name, 'aria-label': title + ' 名称', oninput: e => { r.name = e.target.value; } }),
       cols.map(c => c.type === 'check'
-        ? h('label', { class: 'check sm' }, h('input', { type: 'checkbox', checked: !!r[c.key], onchange: e => { r[c.key] = e.target.checked; } }), h('span', { text: c.label }))
+        ? h('label', { class: 'check sm' }, h('input', { type: 'checkbox', checked: !!r[c.key], onchange: e => { r[c.key] = e.target.checked; Drafts.touch(box); } }), h('span', { text: c.label }))
         : (() => { const s = sel('', c.options, r[c.key] || c.options[0][0], { 'aria-label': c.label }); s.addEventListener('change', () => { r[c.key] = s.value; }); return s; })()),
-      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '削除', onclick: () => { rows.splice(i, 1); draw(); } }, icon('x', 18)))));
-    box.append(h('div', { class: 'btn-row' }, btn(addLabel || '追加', { cls: 'sm', icon: 'plus', onclick: () => { rows.push({ name: '' }); draw(); const ins = box.querySelectorAll('.list-ed-row input[type=text]'); ins[ins.length - 1].focus(); } }),
-      btn('保存', { cls: 'sm primary', onclick: () => { const clean = rows.map(r => Object.assign({}, r, { name: r.name.trim() })).filter(r => r.name); onSave(clean); toast(title + 'を保存しました', 'ok'); } })));
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '削除', onclick: () => { rows.splice(i, 1); draw(); Drafts.touch(box); } }, icon('x', 18)))));
+    box.append(h('div', { class: 'btn-row' }, btn(addLabel || '追加', { cls: 'sm', icon: 'plus', onclick: () => { rows.push({ name: '' }); draw(); Drafts.touch(box); const ins = box.querySelectorAll('.list-ed-row input[type=text]'); ins[ins.length - 1].focus(); } }),
+      btn('保存', { cls: 'sm primary', onclick: () => { const clean = rows.map(r => Object.assign({}, r, { name: r.name.trim() })).filter(r => r.name), merged = Drafts.mergeList(orig, clean, norm(get()), keyOf, fields);
+        Drafts.saved(box); onSave(merged); orig = norm(get()).map(x => Object.assign({}, x)); rows = orig.map(x => Object.assign({}, x, { _old: x.name })); draw(); toast(title + 'を保存しました', 'ok'); } })));
   };
   draw();
   return h('details', { class: 'more' }, h('summary', { text: title + '（' + items.length + '）' }), box);
@@ -405,9 +409,9 @@ function cloudSyncSection(refresh) {
   const title = 'iPhone と Mac の同期';
   if (typeof CloudSync === 'undefined') return section(title, null, h('p', { class: 'note', text: '同期機能を読み込めませんでした。この端末のデータはそのまま使えます。' }));
   const cs = CloudSync.status();
-  const run = (b, f) => async () => { if (b) b.disabled = true; try { await f(); } catch (e) { toast((e && e.message) || '失敗しました', 'err'); } finally { if (b) b.disabled = false; refresh(); } };
+  const run = (b, f) => async () => { if (b) b.disabled = true; try { await f(); if (b) Drafts.saved(b); } catch (e) { toast((e && e.message) || '失敗しました', 'err'); } finally { if (b) b.disabled = false; refresh(); } };
   const cfDesc = 'Cloudflare の中継サーバー（AI読み取りと同じ。無料枠）';
-  const intro = h('p', { class: 'note', text: '取引・領収書の画像/PDF・各種設定を、' + (cs.backend === 'supabase' ? 'ご自身の Supabase（無料枠）' : 'ご自身の ' + cfDesc) + 'を通じて iPhone と Mac で同じ内容にします。この端末のデータが常に正本で、同期できない間もこれまでどおり使えます。同じデータを両方の端末で変更した場合は新しい方を残し、もう一方も「競合」として残します。' });
+  const intro = h('p', { class: 'note', text: '取引・領収書の画像/PDF・各種設定を、' + (cs.backend === 'supabase' ? 'ご自身の Supabase（無料枠）' : 'ご自身の ' + cfDesc) + 'を通じて iPhone と Mac で同じ内容にします。この端末のデータが常に正本で、同期できない間もこれまでどおり使えます。同じデータを両方の端末で変更した場合は、項目ごとに合わせます。同じ項目を違う内容に変えたときは、「両方の端末で直したデータ」であなたが選びます。' });
   // Cloudflare：本人確認（Face ID / Touch ID）→ 初めての端末は、送る内容を確認してから同期を始める
   const cfLogin = async () => {
     if (typeof AI === 'undefined') throw new Error('本人確認の機能を読み込めませんでした');
@@ -484,12 +488,13 @@ function cloudSyncSection(refresh) {
   return section(title, null, ...kids);
 }
 App.views.config = root => {
-  const out = h('div', { class: 'stack' });
+  const out = h('div', { class: 'stack' }), part = Drafts.parts();
   const refresh = async () => {
     const S = Store.st.settings, st = Store.st;
     let usage = null; try { if (navigator.storage && navigator.storage.estimate) usage = await navigator.storage.estimate(); } catch (e) { /* ignore */ }
     const cs = typeof CloudSync !== 'undefined' ? CloudSync.status() : null;
     if (document.activeElement && out.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    if (Tap.wait(refresh)) return;
     clear(out);
     out.append(section('保存状態', null, h('div', { class: 'stats' },
       stat('保存先', 'この端末', { tone: 'ok' }),
@@ -512,35 +517,42 @@ App.views.config = root => {
         else toast(result.missing.length + '/' + result.total + '件のファイルがまだこの端末に保存されていません。通信環境の良い場所でページを再読み込みしてください（' + result.missing.slice(0, 3).join(', ') + (result.missing.length > 3 ? ' 他' : '') + '）', 'err');
       } }))));
     out.append(section('カテゴリーなどのマスタ', null,
-      listEditor('支出カテゴリー', S.expCats, [{ key: 'sport', label: '競技活動費', type: 'check' }], rows => { renameCats('exp', rows); Store.saveSettings({ expCats: rows.map(r => ({ name: r.name, sport: !!r.sport })) }); }),
-      listEditor('収入カテゴリー', S.incCats, [{ key: 'cls', label: '所得の区分', options: INC_CLS }], rows => { renameCats('inc', rows); Store.saveSettings({ incCats: rows.map(r => ({ name: r.name, cls: r.cls || 'misc' })) }); }),
-      listEditor('通貨', S.currencies, [], rows => Store.saveSettings({ currencies: [...new Set(['JPY', ...rows.map(r => r.name.toUpperCase())])] }), '通貨コードを追加'),
-      listEditor('支払い方法', S.methods, [], rows => Store.saveSettings({ methods: rows.map(r => r.name) })),
-      listEditor('プロジェクトの種類', S.projTypes, [], rows => Store.saveSettings({ projTypes: rows.map(r => r.name) })),
-      listEditor('管理区分', S.scopes, [], rows => Store.saveSettings({ scopes: [...new Set(['個人', ...rows.map(r => r.name)])] })),
+      part('expCats', () => listEditor('支出カテゴリー', () => Store.st.settings.expCats, [{ key: 'sport', label: '競技活動費', type: 'check' }], rows => { renameCats('exp', rows); Store.saveSettings({ expCats: rows.map(r => ({ name: r.name, sport: !!r.sport })) }); })),
+      part('incCats', () => listEditor('収入カテゴリー', () => Store.st.settings.incCats, [{ key: 'cls', label: '所得の区分', options: INC_CLS }], rows => { renameCats('inc', rows); Store.saveSettings({ incCats: rows.map(r => ({ name: r.name, cls: r.cls || 'misc' })) }); })),
+      part('currencies', () => listEditor('通貨', () => Store.st.settings.currencies, [], rows => Store.saveSettings({ currencies: [...new Set(['JPY', ...rows.map(r => r.name.toUpperCase())])] }), '通貨コードを追加')),
+      part('methods', () => listEditor('支払い方法', () => Store.st.settings.methods, [], rows => Store.saveSettings({ methods: [...new Set(rows.map(r => r.name))] }))),
+      part('projTypes', () => listEditor('プロジェクトの種類', () => Store.st.settings.projTypes, [], rows => Store.saveSettings({ projTypes: [...new Set(rows.map(r => r.name))] }))),
+      part('scopes', () => listEditor('管理区分', () => Store.st.settings.scopes, [], rows => Store.saveSettings({ scopes: [...new Set(['個人', ...rows.map(r => r.name)])] }))),
       h('p', { class: 'note', text: 'カテゴリー名を変更すると、登録済みの取引のカテゴリー名も一緒に変わります。「管理区分」が「個人」以外のプロジェクトは個人の収支に含めません。' })));
-    if (typeof settleTplSection === 'function') out.append(section('精算書・会計ソフト向けの出力', null, settleTplSection(), accountMapSection()));
+    if (typeof settleTplSection === 'function') out.append(section('精算書・会計ソフト向けの出力', null, part('tpl', settleTplSection), part('acc', accountMapSection)));
+    out.append(part('ticket', () => {
     const tk = S.ticket, f = k => inp('tk-' + k, 'number', tk[k], { min: 0, inputmode: 'numeric' });
-    const up = f('unitPrice'), pu = f('perUnit'), be = f('bonusEvery'), bt = f('bonusTickets'), em = f('expiryMonths');
-    out.append(section('応援チケットのルール', null, h('div', { class: 'filter-grid' }, field('1口の金額（円）', up), field('1口あたりの枚数', pu), field('特典: 何口ごとに', be, '0で特典なし'), field('特典: 追加枚数', bt), field('有効期限（月数）', em, '0で期限なし')),
-      btn('ルールを保存', { cls: 'sm primary', id: 'tk-save', onclick: () => { Store.saveSettings({ ticket: { unitPrice: num(up.value) || 10000, perUnit: num(pu.value) || 1, bonusEvery: num(be.value), bonusTickets: num(bt.value), expiryMonths: num(em.value) } }); toast('保存しました', 'ok'); } }),
-      h('p', { class: 'note', text: 'ルールは新しく登録する支援の初期値にだけ使われます。登録済みの支援の枚数・期限は変わりません。' })));
-    const co = inp('cf-company', 'text', S.company || '', { placeholder: '例: ○○株式会社 人事部' });
-    out.append(section('その他', null, field('所属企業名（精算メール文面に使用・任意）', co), btn('保存', { cls: 'sm', onclick: () => { Store.saveSettings({ company: co.value.trim() }); toast('保存しました', 'ok'); } })));
-    if (typeof AI !== 'undefined') out.append(AI.settingsSection());
+    const up = f('unitPrice'), pu = f('perUnit'), be = f('bonusEvery'), bt = f('bonusTickets'), em = f('expiryMonths'), els = [up, pu, be, bt, em], from = els.map(x => x.value);
+    return section('応援チケットのルール', null, h('div', { class: 'filter-grid' }, field('1口の金額（円）', up), field('1口あたりの枚数', pu), field('特典: 何口ごとに', be, '0で特典なし'), field('特典: 追加枚数', bt), field('有効期限（月数）', em, '0で期限なし')),
+      btn('ルールを保存', { cls: 'sm primary', id: 'tk-save', onclick: () => {
+        const v = { unitPrice: num(up.value) || 10000, perUnit: num(pu.value) || 1, bonusEvery: num(be.value), bonusTickets: num(bt.value), expiryMonths: num(em.value) }, p = {};
+        Object.keys(v).forEach((k, i) => { if (els[i].value !== from[i]) p[k] = v[k]; from[i] = els[i].value; }); // 直した欄だけを保存する
+        Drafts.saved(up); Store.saveSettings({ ticket: Object.assign({}, v, Store.st.settings.ticket, p) }); toast('保存しました', 'ok'); } }),
+      h('p', { class: 'note', text: 'ルールは新しく登録する支援の初期値にだけ使われます。登録済みの支援の枚数・期限は変わりません。' }));
+    }));
+    out.append(part('company', () => { const co = inp('cf-company', 'text', S.company || '', { placeholder: '例: ○○株式会社 人事部' });
+    return section('その他', null, field('所属企業名（精算メール文面に使用・任意）', co), btn('保存', { cls: 'sm', onclick: () => { Drafts.saved(co); Store.saveSettings({ company: co.value.trim() }); toast('保存しました', 'ok'); } })); }));
+    if (typeof AI !== 'undefined') out.append(part('ai', AI.settingsSection));
     const ocrCfg = Ocr.getOnlineConfig();
-    out.append(section('領収書の読み取り精度（任意・オンライン高精度OCR）', null,
+    out.append(part('ocr', () => section('領収書の読み取り精度（任意・オンライン高精度OCR）', null,
       h('p', { class: 'note', text: '通常、領収書の読み取りはすべて端末内（Tesseract.js）で行われ、画像が外部に送信されることはありません。文字が不鮮明な領収書向けに、オンライン時だけ高精度なOCRサービス（OCR.space・無料枠）を使うこともできます。ONにして以下にご自身の無料APIキーを設定した場合のみ、オンライン時に画像をそのサービスへ送信します。未設定・オフライン時は自動的に端末内OCRにフォールバックします。' }),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'cf-ocr-online', checked: ocrCfg.enabled, onchange: e => { Ocr.setOnlineConfig(e.target.checked, null); toast(e.target.checked ? 'オンライン高精度OCRを有効にしました（画像を送信することに同意したものとして扱います）' : '端末内OCRのみに戻しました', 'ok'); } }),
         h('span', { text: 'オンライン時に高精度なOCRを使う（画像を外部サービスへ送信することに同意します）' })),
-      field('OCR.space APIキー', inp('cf-ocr-key', 'text', ocrCfg.apiKey, { placeholder: '無料登録: https://ocr.space/ocrapi', onchange: e => { Ocr.setOnlineConfig(undefined, e.target.value); } })),
+      field('OCR.space APIキー', inp('cf-ocr-key', 'text', ocrCfg.apiKey, { placeholder: '無料登録: https://ocr.space/ocrapi', onchange: e => { Ocr.setOnlineConfig(undefined, e.target.value); Drafts.saved(e.target); } })),
       h('div', { class: 'btn-row' }, btn('APIキーを保存', { cls: 'sm', onclick: () => { const k = document.getElementById('cf-ocr-key').value; Ocr.setOnlineConfig(document.getElementById('cf-ocr-online').checked, k); toast('保存しました', 'ok'); } })),
-      h('p', { class: 'note', text: 'https://ocr.space/ocrapi で無料のAPIキーを取得できます（登録のみ、クレジットカード不要、月25,000回まで無料）。' })));
+      h('p', { class: 'note', text: 'https://ocr.space/ocrapi で無料のAPIキーを取得できます（登録のみ、クレジットカード不要、月25,000回まで無料）。' }))));
     const ps = Store.persistState && Store.persistState.persisted;
-    out.append(cloudSyncSection(refresh));
+    // 状態（未設定・ログイン前・ログイン中など）が変わったら、入力の途中でも作り直す
+    out.append(part('sync:' + (cs ? [cs.configured, cs.signedIn, cs.needLogin, cs.pendingEmail || '', cs.backend].join() : ''), () => cloudSyncSection(refresh)));
+    if (typeof Links !== 'undefined') out.append(part('links', Links.mount));
     out.append(section('データの保護', null,
       h('p', { class: 'note', id: 'persist-state', text: ps === true ? 'この端末のデータは、ブラウザに自動削除されないよう保護されています。' : ps === false ? 'ブラウザがデータの保護（自動削除の防止）を許可していません。ホーム画面に追加したアプリから使い、定期的に暗号化バックアップを作成してください。' : 'データの保護状態を確認できませんでした。定期的に暗号化バックアップを作成してください。' })));
-    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + '。すべてのデータはこの端末のブラウザ内にのみ保存されます。' }),
+    out.append(section('このアプリについて', null, h('p', { class: 'note', text: 'バージョン ' + APP_VERSION + (window.__swInfo && window.__swInfo.build && window.__swInfo.build !== 'dev' ? '（build ' + window.__swInfo.build + '）' : '') + ' / データ形式 v' + SCHEMA_VERSION + (CloudSync.status().signedIn ? '。データはこの端末のブラウザ内と、ご自身の同期サーバーに保存されます。' : '。すべてのデータはこの端末のブラウザ内にのみ保存されます。') }),
       typeof Updater !== 'undefined' ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', id: 'upd-check', text: '最新版を確認', onclick: async e => {
         const b = e.currentTarget; b.disabled = true;
         try {

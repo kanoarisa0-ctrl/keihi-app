@@ -5,7 +5,7 @@
    - Cache Storage 以外（IndexedDB・localStorage＝利用者のデータ）には一切触れない
    - BUILD_ID は GitHub Actions のデプロイ時にアプリ本体のハッシュへ置換される（.github/workflows/deploy.yml）。
      そのため、アプリのファイルが変わればこのファイルのバイト列も変わり、ブラウザが自動で更新を検知する */
-const APP_VERSION = '2.19.0';
+const APP_VERSION = '2.20.0';
 const BUILD_ID = 'dev';
 const APP_CACHE = 'keihi-app-' + APP_VERSION + '-' + BUILD_ID;
 const VENDOR_CACHE = 'keihi-vendor-v1';
@@ -35,6 +35,7 @@ const APP_ASSETS = [
   './js/shots.js',
   './js/studio.js',
   './js/fencing.js',
+  './js/links.js',
   './js/gptq.js',
   './js/clip.js',
   './js/merge.js',
@@ -86,6 +87,7 @@ const VENDOR_ASSETS = [
   './vendor/pdf-cmaps/Hiragana.bcmap',
   './vendor/pdf-cmaps/Katakana.bcmap',
   './vendor/pdf-cmaps/LICENSE',
+  './vendor/THIRD_PARTY_LICENSES.txt',
   './vendor/pdf-cmaps/NWP-H.bcmap',
   './vendor/pdf-cmaps/NWP-V.bcmap',
   './vendor/pdf-cmaps/RKSJ-H.bcmap',

@@ -19,6 +19,8 @@ const FencingCore = (() => {
     let j; try { j = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (e) { throw new Error('ファイルを読めませんでした。MY FENCING で書き出した JSON ファイルを選んでください'); }
     if (j && j.format === FORMAT && j.source === 'my_finance') throw new Error('これは MY FINANCE の費用のファイルです。MY FENCING で書き出したファイルを選んでください');
     if (!j || j.format !== FORMAT || j.source !== 'my_fencing' || !Array.isArray(j.events)) throw new Error('MY FENCING で書き出したファイルではありません');
+    // MY FENCING で、日程などの食い違いを本人がまだ選んでいない大会。届いた日程は後で変わることがある
+    const held = new Set((Array.isArray(j.on_hold) ? j.on_hold : []).map(x => (x && x.kind === 'event' && typeof x.id === 'string' ? x.id.trim().replace(/#team$/, '') : '')));
     const map = new Map(); let bad = 0;
     for (const e of j.events) {
       // 個人戦 <id> と団体戦 <id>#team は同じ大会（費用は大会全体の共通）なので、遠征は1つにする
@@ -28,7 +30,7 @@ const FencingCore = (() => {
       if (old) { if (e.starts_on < old.start) old.start = e.starts_on; if ((end || e.starts_on) > (old.end || old.start)) old.end = end || e.starts_on; continue; }
       // 開催地は「都市, 国」の表示用の文字。区切りが無ければ都市として扱い、国は国内大会のときだけ補う
       const p = text(e.place, 120).split(/[,、，]/).map(s => s.trim()).filter(Boolean), country = p.length > 1 ? p.pop() : e.scope === 'domestic' ? '日本' : '';
-      map.set(id, { id, name, start: e.starts_on, end, city: p.join(', ') === country ? '' : p.join(', '), country });
+      map.set(id, { id, name, start: e.starts_on, end, city: p.join(', ') === country ? '' : p.join(', '), country, ...(held.has(id) ? { hold: true } : {}) });
     }
     return { items: [...map.values()].sort((a, b) => a.start.localeCompare(b.start)), bad, at: Date.parse(j.exported_at) || 0, removed: removedOf(j, map) };
   }
@@ -61,7 +63,7 @@ const FencingCore = (() => {
       if (t) { const diff = changes(it, t); return { it, past, status: diff.length ? 'changed' : 'linked', trip: t, diff, pick: diff.length ? 'keep' : '' }; }
       const c = candidates(it, trips);
       if (c.length) return { it, past, status: 'similar', cands: c.map(x => x.t), pick: c.filter(x => x.exact).length === 1 ? 'link:' + c.find(x => x.exact).t.id : '' };
-      return { it, past, status: 'new', pick: past ? 'skip' : 'new' };
+      return { it, past, status: 'new', pick: past || it.hold ? 'skip' : 'new' }; // 確認中の大会は、本人が選ばない限り作らない
     });
   }
   const seenOf = it => Object.fromEntries(FIELDS.map(k => [k, it[k] || '']));
@@ -111,7 +113,15 @@ const FencingImport = (() => {
   const onlySeen = o => { const f = x => JSON.stringify(Object.entries(Object.assign({}, x, { fencingSeen: 0 })).sort()); return f(o) === f(Store.st.misc.get(o.id)); };
   const when = o => (o.start ? fmtDate(o.start) + (o.end && o.end !== o.start ? ' 〜 ' + fmtDate(o.end) : '') : '日程未設定');
   const place = o => [o.city, o.country].filter(Boolean).join(', ');
+  /* つないであるときは MY FENCING から直接読む（js/links.js）。読めないときは、いままでどおりファイルから */
   async function start() {
+    if (typeof Links === 'undefined' || !Links.fencingOn()) return fromFile();
+    const r = await Links.readFencing(true);
+    if (r.list) { try { open(FencingCore.parse(JSON.stringify(r.list))); Links.markSeen(); return; } catch (e) { r.message = e.message; } }
+    const s = Sheet.open({ title: 'MY FENCING から読み込めませんでした', body: h('div', { class: 'stack', id: 'fi-fail' }, h('p', { text: r.message }), h('p', { class: 'note', text: '登録済みの遠征は変わりません。急ぐときは、MY FENCING で書き出したファイルも使えます。' }),
+      h('div', { class: 'btn-row' }, btn('もう一度読む', { cls: 'primary', id: 'fi-retry', onclick: () => { s.close(); start(); } }), btn('ファイルから読み込む', { id: 'fi-file', onclick: () => { s.close(); fromFile(); } }))) });
+  }
+  async function fromFile() {
     const [f] = await pickFile('.json,application/json'); if (!f) return;
     try {
       if (f.size > FencingCore.MAX_BYTES) throw new Error('ファイルが大きすぎます。MY FENCING で期間を短くして書き出してください');
@@ -142,7 +152,7 @@ const FencingImport = (() => {
       go.querySelector('span').textContent = '反映する' + (p.length ? '（' + p.join('・') + '）' : ''); go.disabled = !p.length && !count('keep');
     };
     const row = (r, i) => {
-      const { it } = r, opts = [], kids = [];
+      const { it } = r, opts = [], kids = it.hold ? [h('p', { class: 'note warn-note fi-hold', text: 'MY FENCING で日程などを確認中です。先に MY FENCING で選ぶと、決まった内容が届きます' })] : [];
       if (r.status === 'similar') { for (const t of r.cands) opts.push(['link:' + t.id, '「' + t.name + '」（' + when(t) + '）と同じ']); opts.push(['new', '別の遠征として作る'], ['skip', '登録しない']); kids.push(h('p', { class: 'note warn-note', text: '日程か名前が近い遠征があります。どれと同じか選んでください（既存の内容は変えません）' })); }
       else if (r.status === 'changed') { opts.push(['keep', '今のまま'], ['apply', 'MY FENCING に合わせる']); kids.push(h('p', { class: 'note warn-note', text: 'MY FENCING で変わった項目: ' + r.diff.map(k => LABEL[k] + ' ' + (r.trip[k] || '（空）') + ' を ' + it[k] + ' に').join('、') })); }
       else if (r.status === 'trashed') { opts.push(['skip', '登録しない'], ['restore:' + r.trip.id, 'ごみ箱から戻す']); kids.push(h('p', { class: 'note', text: 'この大会の遠征は、ごみ箱にあります' })); }
@@ -160,6 +170,6 @@ const FencingImport = (() => {
       h('p', { class: 'note', text: '遠征の名前・日程・開催地だけを使います。取引や領収書は変わりません。日程は、作った後に移動日に合わせて直せます。' })) });
     label();
   }
-  return { start, open };
+  return { start, open, allTrips };
 })();
 if (typeof module !== 'undefined') module.exports = FencingCore;

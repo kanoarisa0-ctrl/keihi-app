@@ -409,7 +409,9 @@ const Fin = (() => {
      status: matched / cands / none / done（取り込み済み）/ refund（返金・マイナス） */
   function matchStatement(lines, txs, doneFps, opt) {
     opt = Object.assign({}, opt || {});
-    const done = doneFps || {}, prior = opt.prior || [], res = lines.map(l => ({ line: l, cands: [], hidden: [], status: 'none', pick: null, best: null }));
+    // 照合済みの支出が覚えている明細の行も取り込み済みとして扱う（反映の途中でアプリが終わり、行の記録だけが残らなかったときに二重に登録しないため。2026-12-30）
+    const done = Object.assign({}, doneFps); for (const t of txs || []) if (t && !t.del && t.cardMatched && t.cardMatched.fp && !done[t.cardMatched.fp]) done[t.cardMatched.fp] = t.cardMatched.imp || '1';
+    const prior = opt.prior || [], res = lines.map(l => ({ line: l, cands: [], hidden: [], status: 'none', pick: null, best: null }));
     // opt.only: 選んだ取引だけを候補にする（一覧で複数選択して照合するとき。参考レートは全取引から）
     const exp = txs.filter(t => t && !t.del && t.kind === 'exp' && (!opt.only || opt.only.has(t.id)));
     if (!opt.pool) opt.pool = ratePool(txs, lines, opt.rateHints);
@@ -743,13 +745,13 @@ const Fin = (() => {
     if ((t.tax || 'review') === 'review') r.push('確定申告の区分が要確認');
     if (!t.cat) r.push('カテゴリー未設定');
     if (t.kind === 'exp' && !(t.receiptIds || []).length) r.push('領収書なし');
-    if (t.rateMissing) r.push('為替レート未確定');
+    if (t.rateMissing || C().isMissing(t)) r.push('為替レート未確定');
     return r;
   }
 
   /* ---------- 確定申告の修正履歴 ----------
      取引の保存時に、申告に関わる項目の変更（前→後）を取引自身の hist に残す（最新20件。同期・バックアップにそのまま含まれる） */
-  const HIST_FIELDS = [['date', '日付'], ['amount', '金額'], ['cur', '通貨'], ['jpy', '円換算'], ['billed', '確定請求額'], ['payee', '支払先'], ['cat', 'カテゴリー'],
+  const HIST_FIELDS = [['date', '日付'], ['amount', '金額'], ['cur', '通貨'], ['jpy', '円換算'], ['billed', '確定請求額'], ['refundJpy', '返金'], ['bookDate', '経費計上日'], ['payee', '支払先'], ['cat', 'カテゴリー'],
     ['tax', '確定申告'], ['taxRatio', '算入割合'], ['burden', '負担区分'], ['selfJpy', '自己負担額'], ['incCls', '収入区分'], ['incType', '収入の種類'], ['del', '削除']];
   const HIST_MAX = 20;
   const blank = v => v == null || v === '';

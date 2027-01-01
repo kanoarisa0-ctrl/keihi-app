@@ -16,7 +16,8 @@ t('num / normDate', () => {
   assert.strictEqual(core.num('¥1,234'), 1234); assert.strictEqual(core.num('１２３'), 123); assert.strictEqual(core.num('(500)'), -500);
   assert.strictEqual(core.normDate('2026/3/5'), '2026-03-05'); assert.strictEqual(core.normDate('2026年11月30日'), '2026-11-30');
   assert.strictEqual(core.normDate('令和8年1月2日'), '2026-01-02'); assert.strictEqual(core.normDate(46000), '2025-12-09');
-  assert.strictEqual(core.normDate('15/03/2026'), '2026-03-15'); assert.strictEqual(core.normDate('Mar 5, 2026'), '2026-03-05'); assert.strictEqual(core.normDate('abc'), '');
+  assert.strictEqual(core.normDate('15/03/2026'), '2026-03-15'); assert.strictEqual(core.normDate('Mar 5, 2026'), '2026-03-05'); assert.strictEqual(core.normDate('abc'), ''); // 暦に無い日付は読まない
+  assert.deepStrictEqual(['2026/2/30', '2026-02-29', '2028-02-29', '2026/4/31', '2026/12/31'].map(core.normDate), ['', '', '2028-02-29', '', '2026-12-31']);
   // 台湾の民国暦（香港・台湾の領収書でよく使われる）
   assert.strictEqual(core.normDate('民國115年11月28日'), '2026-11-28'); assert.strictEqual(core.normDate('民国113年1月2日'), '2024-01-02');
 });
@@ -95,7 +96,10 @@ t('OCR: 実際のレシート画像のOCR結果に近い、ノイズの多いテ
   // 一部が読み取れるようになることを確認済み（このテストはそのうち再現性のある部分のみを対象にする）
   const text = 'Sarnple サン プル\nイン ド 外 スト ラン & バ ー\n東京 都 見本 区 架空 町 1- 2\n電話 : 03-0000-0000\nn25 年 10 月 7 日 12:35\n部 門 01 ¥980\n合計 8.0% ¥1,960\n内税 ¥145\n現金 ¥1,960';
   const r = Ocr.parse(text);
-  assert.strictEqual(r.date, '2026-10-07', 'ガタつきのある年表記でも月日と時刻の組み合わせで低信頼度の日付を推定できること');
+  // 年は「今日より先にならない最も近い年」と推定する。テストを動かす日で答えが変わる（以前は 2026 と決め打ちで、2027-10-07 から失敗するところだった）
+  const [ty, tm, td] = [new Date().getFullYear(), new Date().getMonth() + 1, new Date().getDate()];
+  const guess = (tm > 10 || (tm === 10 && td >= 7) ? ty : ty - 1) + '-10-07';
+  assert.strictEqual(r.date, guess, 'ガタつきのある年表記でも月日と時刻の組み合わせで低信頼度の日付を推定できること');
   assert.strictEqual(r.dateConfident, false);
   assert.strictEqual(r.method, 'cash', '「現金」の文字列から支払い方法を推測できること');
   assert.ok(r.tax === 145 || r.amount === 1960, '税額または合計金額のどちらかは正しく読み取れること');
@@ -143,6 +147,14 @@ t('チケット', () => {
   assert.strictEqual(Calc.ticketsFor(100000, { unitPrice: 10000, perUnit: 1, bonusEvery: 10, bonusTickets: 2 }), 12);
   assert.deepStrictEqual(Calc.ticketState({ id: 's', tickets: 3, expiry: '2026-01-01' }, [{ supId: 's', count: 2 }, { supId: 'z', count: 9 }], '2026-12-01'), { issued: 3, used: 2, left: 1, expired: true });
 });
+t('精算額の按分：少額の支出が多くても、合計が一致し、0円未満・支払額超えにならない（CHANGELOG 106）', () => {
+  let seed = 7; const R = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+  for (let k = 0; k < 2000; k++) {
+    const txs = Array.from({ length: 1 + R(12) }, () => ({ jpy: 1 + R(R(3) ? 20000 : 5) })), base = txs.reduce((s, t) => s + t.jpy, 0), total = R(base + 1), v = Calc.prorate(txs, total);
+    assert.strictEqual(v.reduce((a, b) => a + b, 0), total); assert.ok(v.every((x, i) => x >= 0 && x <= txs[i].jpy), JSON.stringify([txs, total, v]));
+  }
+});
+t('金額の読み取り：通貨記号の後ろのマイナス（¥-1,200）も、返金などのマイナスとして読む（CHANGELOG 109）', () => { assert.deepStrictEqual(['¥-1,200', '￥▲500', '-¥300', '(200)', '¥1,200', '1,234円', '28,50'].map(num), [-1200, -500, -300, -200, 1200, 1234, 28.5]); });
 t('精算額の按分', () => { assert.deepStrictEqual(Calc.prorate([{ jpy: 1000 }, { jpy: 2000 }], 2700), [900, 1800]); });
 t('OCR解析: 日本語レシート', () => {
   const f = Ocr.parse('セブン-イレブン 渋谷店\n東京都渋谷区1-2-3\nTEL 03-1234-5678\n2026年11月28日(土) 12:34\nおにぎり ¥150\nお茶 ¥138\n小計 ¥288\n(内消費税等 8% ¥21)\n合 計 ¥288\nお預り ¥1,000\nお釣り ¥712\n登録番号 T1234567890123');
@@ -270,7 +282,7 @@ t('管理区分: 取引ごとの指定がプロジェクトより優先され、
 const Fin = require('../js/finance.js');
 t('金額の読み取り: 小数点のカンマ（28,50 / 1.234,56）を小数として読み、3桁区切り（1,234）は従来どおり', () => {
   const { num } = core;
-  for (const [v, n] of [['12.5', 12.5], ['28,50', 28.5], ['12,5', 12.5], ['1.234,56', 1234.56], ['1,234', 1234], ['1,234.56', 1234.56], ['1,234,567', 1234567], ['¥3,980', 3980], ['０．９９', 0.99], ['-1,5', -1.5], ['', 0]]) assert.strictEqual(num(v), n, v);
+  for (const [v, n] of [['12.5', 12.5], ['28,50', 28.5], ['12,5', 12.5], ['1.234,56', 1234.56], ['1,234', 1234], ['1,234.56', 1234.56], ['1,234,567', 1234567], ['1.234.567', 1234567], ['-1.234.567,89', -1234567.89], ['1.234', 1.234], ['¥3,980', 3980], ['０．９９', 0.99], ['-1,5', -1.5], ['', 0]]) assert.strictEqual(num(v), n, v);
 });
 t('確定申告の修正履歴: 申告に関わる項目の変更だけを前→後で残し、最新20件・年で絞り込み・削除も記録', () => {
   const a = { id: 'h1', kind: 'exp', date: '2026-03-01', amount: 1000, jpy: 1000, cur: 'JPY', cat: '食費', tax: 'review', burden: 'self', memo: 'x' };
@@ -1419,12 +1431,12 @@ t('STUDIO 書き出し: 項目の対応・総費用（会社負担・立替・�
     sExp('t1', 'a', '2026-10-01', 100000, { burden: 'company' }), sExp('t2', 'a', '2026-11-10', 5000.4, { settle: { status: 'unsettled' } }),
     sExp('t3', 'a', '2026-11-11', 70000, { payStatus: 'unpaid', cat: '' }), sExp('t4', 'b', '2026-05-01', 3000), sExp('t5', '', '2026-05-02', 999), { id: 'i1', kind: 'inc', tripId: 'a', date: '2026-11-10', jpy: 50000 }]);
   const p = S.out();
-  assert.deepStrictEqual(p.file.events[0], { id: 'a', kind: 'competition', title: '大会a', starts_on: '2026-11-10', ends_on: '2026-11-18', place: 'テスト市, テスト国' });
+  assert.deepStrictEqual(p.file.events[0], { id: 'a', kind: 'competition', title: '大会a', starts_on: '2026-11-10', ends_on: '2026-11-18', place: 'テスト市, テスト国', updated_at: p.file.events[0].updated_at });
   assert.strictEqual(p.file.events[1].kind, 'camp'); assert.ok(!('ends_on' in p.file.events[1])); assert.strictEqual(p.file.events.length, 2, '費用の無い遠征は出さない');
   assert.deepStrictEqual(p.file.costs.map(c => c.id), ['t1', 't2', 't3', 't4']); assert.strictEqual(p.file.costs[2].category, 'その他');
   assert.ok(!/秘密|burden|payee|settle/.test(JSON.stringify(p.file))); assert.ok(p.totals.every(x => x.ok)); S.ok('a');
-  assert.deepStrictEqual(p.file.costs[0], { id: 't1', event_id: 'a', spent_on: '2026-10-01', category: '航空券', amount_yen: 100000 });
-  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5'), { id: 't5', event_id: '#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999 });
+  assert.deepStrictEqual(p.file.costs[0], { id: 't1', event_id: 'a', spent_on: '2026-10-01', category: '航空券', amount_yen: 100000, updated_at: p.file.costs[0].updated_at });
+  const all = S.out(SY, 'all'); assert.deepStrictEqual(all.file.costs.find(c => c.id === 't5'), { id: 't5', event_id: '#free', spent_on: '2026-05-02', category: '航空券', amount_yen: 999, updated_at: '2026-12-22T00:00:01.000Z' });
 });
 t('STUDIO 書き出し: 複数回・金額修正・一部返金・全額返金（年またぎ）・前年の航空券', () => {
   const x = sExp('t1', 'a', '2025-12-20', 80000), S = studioSim([sTrip('a', '2026-01-10'), sTrip('o', '2025-06-01')], [x, sExp('t2', 'o', '2025-06-01', 40000)]);
@@ -1610,6 +1622,38 @@ t('STUDIO 書き出し: 円換算未確定は 0円にしない・開始日の無
   p = Studio.plan({ txs: many, trips: S.trips, ledger: [], period: SY, mode: 'trip' }); assert.strictEqual(p.tooMany, true);
   const docs = Studio.ledgerDocs(p, 'b', i => 'b_' + i); assert.strictEqual(docs.length, 13); assert.strictEqual(Studio.readLedger(docs).last.size, 5000);
 });
+
+/* ---- PRIVATE STUDIO が直接読む写しの材料（js/studio.js copyOf、K-47）。データはすべて架空 ---- */
+t('PRIVATE STUDIO の写し: 結び付いた費用だけ・全期間。金額を決められない費用は0円にせず、前に渡した内容を付けて知らせる', () => {
+  const trips = [sTrip('a', '2020-01-10'), sTrip('b', '2027-01-10', { fencingId: 'f1' }), sTrip('n', ''), sTrip('d', '2026-05-01', { del: '2026-06-01' })], miss = { cur: 'EUR', jpy: 0, rate: 0, rateMissing: true };
+  const txs = [sExp('t1', 'a', '2020-01-10', 100), sExp('t2', 'b', '2027-01-10', 200), sExp('t3', '', '2026-01-01', 300), sExp('t4', 'a', '2026-01-01', 400, miss), sExp('t5', 'n', '2026-01-01', 500), sExp('t6', 'a', '2026-01-01', 600, miss), sExp('t7', 'd', '2026-05-01', 700), sExp('t8', '', '2026-05-01', 800)];
+  const ledger = [{ id: 'l', b: 'x', n: 1, at: '2026-12-01T00:00:00.000Z', rows: [['t4', 'a', '2026-01-01', '宿泊費', 390], ['t5', 'n', '2026-01-01', '宿泊費', 500], ['t7', 'd', '2026-05-01', '宿泊費', 700], ['gone', 'b', '2026-05-01', '宿泊費', 50], ['t8', '', '2026-05-01', '宿泊費', 800]] }];
+  const c = Studio.copyOf({ txs, trips, ledger, now: '2026-12-24T00:00:00.000Z' }), amt = Object.fromEntries(c.costs.map(x => [x.id, x.event_id + ':' + x.amount_yen]));
+  assert.deepStrictEqual(amt, { t1: 'a:100', t2: 'f1:200', t7: 'd:0', gone: 'b:0' });
+  assert.deepStrictEqual(c.hold.map(h => [h.id, h.last ? h.last.amount_yen : null]).sort(), [['t4', 390], ['t5', 500], ['t6', null]]);
+  assert.deepStrictEqual([c.events.map(e => e.id), c.live, c.merged, c.gone.sort()], [['a'], ['a', 'n'], [{ id: 'b', into: 'f1' }], ['b', 'd']]);
+  assert.deepStrictEqual(c.skipped, { rate_missing: 2, bad_value: 0, trip_no_start: 1 }); assert.strictEqual(c.after, '2026-12-01T00:00:00.000Z');
+  assert.ok(c.costs.every(x => Object.keys(x).sort().join() === 'amount_yen,category,event_id,id,spent_on,updated_at'));
+});
+t('STUDIO 書き出し: 行ごとの変更日時（最後に保存・削除・遠征から外した・遠征の削除・大会への結び付け）。写しとファイルで同じ', () => {
+  const d = n => '2026-12-' + String(n).padStart(2, '0') + 'T00:00:00.000Z', up = (o, n) => Object.assign(o, { updated: d(n) });
+  const trips = [up(sTrip('a', '2026-01-10'), 9), up(sTrip('b', '2026-02-10', { fencingId: 'f1', fencingAt: d(8) }), 12), up(sTrip('x', '2026-03-10', { del: d(11) }), 11)];
+  const txs = [up(sExp('t1', 'a', '2026-01-10', 100), 3), up(sExp('t2', 'b', '2026-02-10', 200), 4), up(sExp('t3', 'x', '2026-03-10', 300), 5), up(sExp('t4', 'a', '2026-01-10', 400, { del: d(7) }), 7), up(sExp('t5', '', '2026-01-10', 500), 6)];
+  delete txs[0].updated; txs[0].created = d(2); // 変更日時の無い古い記録は作成日時
+  const rows = ['t3', 't4', 't5', 'gone'].map(id => [id, 'a', '2026-01-10', '宿泊費', 1]), src = { txs, trips, ledger: [{ id: 'l', b: 'x', n: 1, at: d(1), rows }], now: d(20) };
+  const file = Studio.plan(Object.assign({ period: { type: 'all' }, mode: 'trip' }, src)).file, at = l => Object.fromEntries(l.map(x => [x.id, x.updated_at && +x.updated_at.slice(8, 10)]));
+  assert.deepStrictEqual(at(file.costs), { t1: 2, t2: 8, t3: 11, t4: 7, t5: 6, gone: 20 }); assert.deepStrictEqual(at(file.events), { a: 9 });
+  const c = Studio.copyOf(src); assert.deepStrictEqual(at(c.costs), { t1: 2, t2: 8, t3: 11, t4: 7, t5: 6, gone: '' });
+  assert.deepStrictEqual(Object.entries(c.ended).map(([k, v]) => [k, +v.slice(8, 10)]).sort(), [['t3', 11], ['t4', 7], ['t5', 6]]);
+});
+t('MY FENCING の取り込み: 中止・削除の一覧は大会ごとにまとめ、個人戦か団体戦が残っていれば数えない', () => {
+  assert.deepStrictEqual(Fencing.parse(fFile([fEv('a', '大会A', '2026-08-01')], { removed: [{ id: 'a#team', reason: 'deleted' }, { id: 'b' }, { id: 'b#team' }, null, {}] })).removed, ['b']);
+  assert.deepStrictEqual(Fencing.parse(fFile([])).removed, []);
+  // MY FENCING で日程などを確認中の大会（団体戦の行だけでも同じ大会）は、本人が選ばない限り作らない。確認中でなければ前と同じ
+  const holds = Fencing.review(Fencing.parse(fFile([fEv('a', '大会A', '2026-08-01'), fEv('b', '大会B', '2026-09-01')], { on_hold: [{ kind: 'event', id: 'a#team' }, { kind: 'ranking', id: 'b' }, null] })).items, [], '2026-07-01');
+  assert.deepStrictEqual(holds.map(r => [r.it.id, !!r.it.hold, r.pick]), [['a', true, 'skip'], ['b', false, 'new']]);
+});
+
 const Merge = require('../js/merge.js');
 const mg = (kind, base, local, remote, newerLocal) => Merge.merge3({ kind, base, local, remote, newerLocal: newerLocal !== false, now: '2026-12-25T00:00:00.000Z' });
 const TX0 = { id: 'x', kind: 'exp', date: '2026-11-20', payee: 'ホテル', amount: 100, cur: 'EUR', rate: 160, jpy: 16000, memo: '', cat: '宿泊費', receiptIds: [], created: 'a', updated: 'b' };
@@ -1713,9 +1757,44 @@ t('PRIVATE STUDIO：選択を待っている費用・遠征は書き出さない
   p = run({ tx: [], trip: ['p1'] }); assert.deepStrictEqual(p.file.costs.filter(c => c.amount_yen > 0), []); assert.ok(!p.file.costs.some(c => ['a', 'b', 'z'].includes(c.id)));
   assert.deepStrictEqual(run().file.costs.length, 4);
 });
-t('MY FENCING の取り込み: 中止・削除の一覧は大会ごとにまとめ、個人戦か団体戦が残っていれば数えない', () => {
-  assert.deepStrictEqual(Fencing.parse(fFile([fEv('a', '大会A', '2026-08-01')], { removed: [{ id: 'a#team', reason: 'deleted' }, { id: 'b' }, { id: 'b#team' }, null, {}] })).removed, ['b']);
-  assert.deepStrictEqual(Fencing.parse(fFile([])).removed, []);
+t('PRIVATE STUDIO の写し: 選択を待っている費用は on_hold に入れ、0円にも新しい値にもしない。遠征を待っている間はその費用も止める（K-46）', () => {
+  const trips = [sTrip('a', '2026-01-10'), sTrip('b', '2026-02-10', { fencingId: 'f1' }), sTrip('c', '2026-03-10')], txs = [sExp('t1', 'a', '2026-01-10', 100), sExp('t2', '', '2026-01-10', 200), sExp('t3', 'b', '2026-02-10', 300), sExp('t4', 'c', '2026-03-10', 400), sExp('t5', 'b', '2026-02-10', 500, { del: '2026-12-01' })];
+  const ledger = [{ id: 'l', b: 'x', n: 1, at: '2026-12-01T00:00:00.000Z', rows: [['t2', 'a', '2026-01-10', '宿泊費', 190], ['t5', 'b', '2026-02-10', '宿泊費', 500]] }];
+  const c = Studio.copyOf({ txs, trips, ledger, now: '2026-12-24T00:00:00.000Z', held: { tx: ['t1', 't2'], trip: ['b'], at: { t1: 'T1', t2: 'T2', b: 'TB' } } });
+  assert.deepStrictEqual(c.costs.map(x => [x.id, x.amount_yen]), [['t4', 400]]); assert.deepStrictEqual(c.hold.map(h => [h.id, h.last ? h.last.amount_yen : null]).sort(), [['t1', null], ['t2', 190], ['t3', null]]);
+  assert.deepStrictEqual(c.on_hold.map(x => [x.kind, x.id, x.since]).sort(), [['cost', 't1', 'T1'], ['cost', 't2', 'T2'], ['cost', 't3', 'TB'], ['event', 'b', 'TB']]);
+  assert.deepStrictEqual([c.live, c.merged], [['a', 'b', 'c'], []]);
+});
+t('会社への立替に自己負担額を入れ、その分を除いた額で精算されたとき、会社負担から自己負担を二重に引かない（CHANGELOG 100）', () => {
+  const T = (x, b) => Object.assign({ kind: 'exp', cur: 'JPY', jpy: 10000, burden: b || 'adv_company', selfJpy: 3000 }, x), v = t => [Calc.selfOf(t), Calc.companyOf(t)];
+  for (const settle of [undefined, { status: 'filed' }, { status: 'settled' }, { status: 'settled', amount: 7000 }, { status: 'settled', amount: 10000 }]) assert.deepStrictEqual(v(T({ settle })), [3000, 7000], JSON.stringify(settle));
+  assert.deepStrictEqual(v(T({ settle: { status: 'settled', amount: 6000 } })), [3000, 6000]);
+  assert.deepStrictEqual(v(T({}, 'company')), [3000, 7000]); assert.deepStrictEqual(v(T({ selfJpy: null, settle: { status: 'settled', amount: 8000 } })), [2000, 8000]);
+  assert.deepStrictEqual(v(T({ selfJpy: 20000 })), [20000, 0]);
+});
+t('返金で支払額が自己負担額より少なくなったら、自己負担・申告の経費は支払額まで。修正履歴に返金と経費計上日も残る（CHANGELOG 101・102）', () => {
+  for (const [burden, w] of [['self', 0], ['company', 0], ['adv_company', 0]]) for (const [r, s] of [[0, 3000], [5000, 3000], [8000, 2000], [10000, w]]) {
+    const x = { id: 'r', kind: 'exp', date: '2027-01-02', cur: 'JPY', jpy: 10000, burden, selfJpy: 3000, refundJpy: r, tax: 'target', cat: 'x' };
+    assert.deepStrictEqual([Calc.selfOf(x), Calc.taxAmt(x), Calc.taxReport([x], {}, 2027).miscExpense], [s, s, s], burden + r); assert.ok(Calc.selfOf(x) + Calc.companyOf(x) <= Calc.eff(x));
+  }
+  assert.strictEqual(Calc.selfOf({ kind: 'exp', cur: 'EUR', jpy: 0, selfJpy: 3000 }), 3000, '円換算が未確定でも、入力した自己負担額は使う');
+  assert.deepStrictEqual(Fin.histDiff({ date: '2026-12-30', jpy: 100 }, { date: '2026-12-30', jpy: 100, bookDate: '2027-01-05', refundJpy: 40 }), { refundJpy: [null, 40], bookDate: [null, '2027-01-05'] });
+});
+t('請求を内訳ごとに分けても、自己負担額・精算額・カード請求額・手数料・返金予定額が内訳の数だけ重複しない（CHANGELOG 95）', () => {
+  const B = require('../js/billing.js');
+  const base = { id: 'd', kind: 'exp', cur: 'JPY', rate: 1, date: '2026-10-01', payee: 'テスト協会', amount: 100001, jpy: 100001, burden: 'self', tax: 'review', bill: { stage: 'deposit', refundDue: 5000, breakdown: [{ item: 'A', amount: 60000 }, { item: 'B', amount: 30000 }, { item: 'C', amount: 10000 }] } };
+  const add = (l, f) => l.reduce((n, x) => n + f(x), 0);
+  for (const x of [{}, { selfJpy: 33333 }, { selfJpy: 0, burden: 'adv_company' }, { burden: 'adv_company', settle: { status: 'settled', amount: 77777 } }, { billed: 99999, fee: 101 }]) {
+    const t1 = Object.assign({}, base, x, { conf: { at: 'x', g: { memo: [{ v: { memo: 'z' } }] } } }), l = B.split(t1, i => 'p' + i), why = JSON.stringify(x);
+    for (const f of [Calc.eff, Calc.selfOf, Calc.settledAmt, Calc.unsettledOf, Calc.companyOf, B.refundPending, o => o.fee || 0]) assert.strictEqual(add(l, f), f(t1), why + ' ' + f);
+    assert.deepStrictEqual(l.map(o => !!o.conf), [true, false, false], '選択待ちの印は元の支出だけ');
+  }
+});
+t('カード明細：反映の途中でアプリが終わり、取り込み済みの行の記録だけが残らなかったときも、同じ行を二重に登録しない（CHANGELOG 96）', () => {
+  const line = { idx: 0, row: 1, date: '2026-12-01', payee: 'テスト商店', amount: 1200, foreign: 0, cur: '', fp: 'fpX' };
+  const plan = Fin.buildApply([{ line, status: 'none' }], new Map([[0, 'new']]), () => null, { at: 'x', impId: 'imp', newId: i => 'n' + i });
+  assert.strictEqual(Fin.matchStatement([line], plan.creates, {}, {})[0].status, 'done');
+  assert.notStrictEqual(Fin.matchStatement([line], [Object.assign({}, plan.creates[0], { del: 'x' })], {}, {})[0].status, 'done', '削除した支出の行は、もう一度選べる');
 });
 t('合わせ方：遠征の MY FENCING の大会への結び付けが食い違ったら、本人が選ぶ。選ぶと費用の行の日時も進む（K-46）', () => {
   const T = { id: 'p', _t: 'trip', name: 'A', start: '2026-01-01' }, a = W(T, { fencingId: 'f1', fencingAt: '2026-12-01T00:00:00.000Z' }), b = W(T, { fencingId: 'f2', fencingAt: '2026-12-02T00:00:00.000Z' });

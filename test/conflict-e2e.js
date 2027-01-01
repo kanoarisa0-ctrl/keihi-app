@@ -116,7 +116,7 @@ async function step(name, f) {
   const each = async f => { for (const p of [a, b]) await f(p, p === a ? 'iPhone' : 'Mac'); };
   /* 前の版を git の履歴から取り出す（取り出せない環境では null） */
   const oldVersion = c => { try { const d = fs.mkdtempSync(path.join(require('os').tmpdir(), 'keihi-old-')); execSync('git archive ' + c + ' index.html manifest.json service-worker.js js vendor icons | tar -x -C "' + d + '"', { cwd: NEW, stdio: 'pipe' }); return d; } catch (e) { return null; } };
-  const v217 = oldVersion('4cb6e4f'), v218 = oldVersion('d8e5e1b');
+  const v217 = oldVersion('4cb6e4f'), v218 = oldVersion('d8e5e1b'), v219 = oldVersion('0c7f8c6'); // 0c7f8c6 は v2.19.0 の公開用（PR 45）
   /* 端末の版を切り替える（公開・前の版に戻す）。端末のデータは同じ場所のまま */
   async function version(p, who, dir) {
     site[who] = dir; const want = /APP_VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(dir, 'js/core.js'), 'utf8'))[1], fresh = fs.existsSync(path.join(dir, 'js/merge.js')), end = Date.now() + 90000; let ok = false;
@@ -180,9 +180,9 @@ async function step(name, f) {
     await b.reload(); await b.waitForSelector('#app:not([hidden])'); await openTodo(b); assert.strictEqual(await pill(b), '要確認 1件');
     await b.click('#cf-money-0'); await edit(a, 'n3', { amount: 700, jpy: 700 }); await both();
     await b.click('#cf-save'); await b.waitForFunction(() => /¥700/.test(document.querySelector('#cf-money-cur').textContent)); assert.strictEqual((await get(b, 'n3')).amount, 700, '届いた直しを上書きした');
-    await evalp(b, () => { window.__put = DB.put; DB.put = (k, o) => (k === 'tx' ? Promise.reject(new Error('架空の容量不足')) : window.__put(k, o)); });
+    await evalp(b, () => { window.__put = DB.put; window.__putAll = DB.putAll; const bad = () => Promise.reject(new Error('架空の容量不足')); DB.put = (k, o) => (k === 'tx' ? bad() : window.__put(k, o)); DB.putAll = l => (l.some(x => x[0] === 'tx') ? bad() : window.__putAll(l)); });
     await b.click('#cf-money-0'); await b.click('#cf-save'); await b.waitForFunction(() => /保存できませんでした/.test(document.body.textContent)); assert.ok(await b.$('#cf-body'));
-    await evalp(b, () => { DB.put = window.__put; }); await b.reload(); await b.waitForSelector('#app:not([hidden])');
+    await evalp(b, () => { DB.put = window.__put; DB.putAll = window.__putAll; }); await b.reload(); await b.waitForSelector('#app:not([hidden])');
     const t = await get(b, 'n3'); assert.ok(t.amount === 700 && t.conf.g.money.length, '保存に失敗した後、残していた値を失った');
     await openTodo(b); await b.click('#cf-money-cur'); await b.click('#cf-save'); await gone(b); await both(); assert.deepStrictEqual(await left(), [0, 0]);
   });
@@ -290,6 +290,42 @@ async function step(name, f) {
     await version(a, 'a', NEW); await version(b, 'b', NEW); await both();
     await load(b); assert.deepStrictEqual(await b.$$eval('.fi-row', l => l.filter(e => e.dataset.status === 'new').length), 0); await evalp(b, () => Sheet.closeAll());
     await each(async p => { const l = await list(p); assert.strictEqual(l.length, 1); assert.deepStrictEqual(link(l[0]), link(t0)); });
+  });
+
+  /* 本番は 2026-12-28 から v2.18.0 の2台で同期中。次の版への更新は1台ずつになるので、版が混ざっている間・そろった後・戻した後を続けて確かめる */
+  for (const [no, from, to, label] of [['N15', v218, v219, 'v2.18.0 → v2.19.0'], ['N16', v219, NEW, 'v2.19.0 → この版']]) if (from && to) await step(no + '. ' + label + '：同期中に片方だけ更新し、両方で直し、もう片方も更新し、前の版へ戻す。どの段階でも直しが消えず、2台の内容が同じ', async () => {
+    const id = no.toLowerCase(), tid = id + '-trip', ev = 'TEST-' + id, trip = p => get(p, tid, 'misc'), saveTrip = (p, o) => evalp(p, ([tid, o]) => { const t = Object.assign({}, Store.st.misc.get(tid), o); for (const k of Object.keys(o)) if (o[k] === null) delete t[k]; Store.put('misc', t); }, [tid, o]);
+    const all = p => evalp(p, () => JSON.stringify([Store.st.tx, Store.st.rc, Store.st.misc].map(m => [...m.values()].filter(x => !String(x.id).startsWith('syncconflict_')).map(x => { const o = Object.assign({}, x); delete o._sync; return SyncLogic.stable(o); }).sort())));
+    const same = async at => { await both(); assert.strictEqual(await all(a), await all(b), at + '：2台の内容が違う'); await each(async p => assert.strictEqual((await status(p)).pending, 0, at + '：未送信が残った')); };
+    /* 別々の項目の直しは両方残り、同じ項目の食い違いは両方の端末に知らせ、選ぶと両方に伝わる（by＝選ぶ端末） */
+    const work = async (at, by) => {
+      const n0 = await left(), memo = at + ' のメモ';
+      await apart(async () => { await edit(a, id, { amount: 300, jpy: 300 }); await a.waitForTimeout(30); await edit(b, id, { memo }); await saveTrip(a, { cur: 'EUR' }); await b.waitForTimeout(30); await saveTrip(b, { memo }); });
+      await each(async p => { const t = await get(p, id), r = await trip(p); assert.deepStrictEqual([t.amount, t.memo, t.conf, r.cur, r.memo], [300, memo, undefined, 'EUR', memo], at); });
+      await apart(async () => { await edit(a, id, { amount: 500, jpy: 500 }); await a.waitForTimeout(30); await edit(b, id, { amount: 600, jpy: 600 }); }); assert.deepStrictEqual(await left(), n0.map(n => n + 1), at + '：食い違いの知らせ');
+      await evalp(by, id => { const c = CloudSync.conflicts().find(c => c.rid === id); return CloudSync.resolveConflict(c.id, { money: 0 }); }, id); await both(); assert.deepStrictEqual(await left(), n0, at + '：選んだのに知らせが残った');
+      await each(async p => assert.strictEqual((await get(p, id)).amount, 500, at)); await edit(a, id, { amount: 100, jpy: 100 }); await saveTrip(a, { cur: 'JPY' }); await same(at);
+    };
+    const linkIs = async (v, at) => each(async p => assert.strictEqual((await trip(p)).fencingId, v, at + '：大会との結び付き'));
+    await version(a, 'a', from); await version(b, 'b', from); await both();
+    await evalp(a, ([tid, no]) => { Store.put('misc', { id: tid, _t: 'trip', name: '【架空】' + no + ' 杯', kind: '大会', start: '2098-09-01', end: '2098-09-02', city: '架空市', country: '架空国' }); }, [tid, no]);
+    await putTx(a, { id, tripId: tid, payee: '【架空】宿', amount: 100, jpy: 100, memo: '' }); await both(); await work('両方とも前の版', a);
+    // iPhone だけ更新。新しい版で大会に結び付け、前の版の Mac で直しても、結び付きが残る
+    await version(a, 'a', to); const kept = await all(b); await both(); assert.strictEqual(await all(a), kept, '更新しただけで内容が変わった');
+    const file = JSON.stringify({ format: 'private-studio-common/1', source: 'my_fencing', exported_at: '2026-12-24T00:00:00.000Z', events: [{ id: ev, kind: 'competition', title: '【架空】' + no + ' 杯', starts_on: '2098-09-01', ends_on: '2098-09-02', place: '架空市, 架空国' }] });
+    await evalp(a, f => FencingImport.open(FencingCore.parse(f)), file); await a.click('#fi-go'); await a.waitForSelector('#fi-go', { state: 'detached' }); await both(); await linkIs(ev, '片方だけ新しい版');
+    await work('片方だけ新しい版', b); await work('片方だけ新しい版', a); await linkIs(ev, '片方だけ新しい版で直した後');
+    // 新しい版で結び付きを変え、同時に前の版で別の項目を直す（どちらが後でも）
+    for (const [i, first] of [a, b].entries()) {
+      const link = () => saveTrip(a, { fencingId: ev + '-' + i, fencingAt: new Date().toISOString() }), name = () => saveTrip(b, { name: '【架空】' + no + ' 改' + i });
+      await apart(async () => { await (first === a ? link() : name()); await a.waitForTimeout(30); await (first === a ? name() : link()); });
+      await linkIs(ev + '-' + i, '前の版の端末で名前を直した'); await each(async p => assert.strictEqual((await trip(p)).name, '【架空】' + no + ' 改' + i));
+    }
+    await same('片方だけ新しい版');
+    await version(b, 'b', to); await work('両方とも新しい版', b); await linkIs(ev + '-1', '両方とも新しい版');
+    const n = await all(a); await version(a, 'a', from); await version(b, 'b', from); await same('前の版へ戻した'); assert.strictEqual(await all(a), n, '前の版へ戻しただけで内容が変わった');
+    await work('前の版へ戻した', a); await linkIs(ev + '-1', '前の版へ戻した');
+    await version(a, 'a', NEW); await version(b, 'b', NEW); await same('もう一度更新した'); await linkIs(ev + '-1', 'もう一度更新した');
   });
 
   await step('N12. 両方の端末でばらばらに直し続けても、上書きされたことを本人が知らない値は1つも消えない（400回の直し。乱数の種は固定）', async () => {

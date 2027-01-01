@@ -29,12 +29,26 @@ function route(force) {
 /* データ更新による画面の描き直しは、続けて起きても 250ms に1回までにまとめる（大量データでの連続保存・読み取り中に固まらないように）。
    最初の1回はすぐ描く */
 let lastRefreshAt = 0, refreshT = null;
+/* 画面を押している間は描き直しを待たせる。押してから離すまでにボタンが作り直されると、そのタップが効かないため（K-48） */
+const Tap = (() => {
+  const waiting = new Set();
+  let held = false, t = null;
+  const release = () => { clearTimeout(t); held = false; const fs = [...waiting]; waiting.clear(); fs.forEach(f => { try { f(); } catch (e) { console.error(e); } }); };
+  const later = ms => { clearTimeout(t); t = setTimeout(release, ms); };
+  const on = (type, f) => window.addEventListener(type, f, { capture: true, passive: true });
+  on('pointerdown', () => { held = true; later(5000); }); // 離したことが届かない場合の備え
+  on('pointerup', () => { if (held) later(80); });        // iPhone では離した少し後に click が届く
+  on('pointercancel', () => { if (held) later(0); });
+  on('click', () => { if (held) later(0); });             // click の処理が終わってから描き直す
+  return { wait: f => { if (!held) return false; waiting.add(f); return true; } };
+})();
+const runRefresh = () => { refreshT = null; if (Tap.wait(runRefresh)) return; lastRefreshAt = Date.now(); if (refreshFn) refreshFn(); };
 function scheduleRefresh() {
   if (refreshT) return;
   const wait = 250 - (Date.now() - lastRefreshAt);
-  const run = () => { refreshT = null; lastRefreshAt = Date.now(); if (refreshFn) refreshFn(); };
-  if (wait <= 0) run(); else refreshT = setTimeout(run, wait);
+  if (wait <= 0) runRefresh(); else refreshT = setTimeout(runRefresh, wait);
 }
+const bannerSoon = () => { if (!Tap.wait(bannerSoon)) drawBanner(); };
 
 function drawBanner() {
   const st = Store.st, b = clear($('#banner')), sync = $('#sync');
@@ -100,12 +114,13 @@ function boot() {
       setTimeout(() => (window.requestIdleCallback || setTimeout)(() => { loadLib('tesseract').catch(() => {}); loadLib('xlsx').catch(() => {}); }), 4000);
       // 同期は端末のデータを表示した後に裏で開始する（未設定なら何もしない。失敗しても画面・保存には影響しない）
       if (typeof CloudSync !== 'undefined') {
-        CloudSync.onChange(() => { if (!shellReady) return; drawBanner(); if ((currentView === 'config' || currentView === 'home') && refreshFn && !Sheet.stack.length) scheduleRefresh(); });
+        CloudSync.onChange(() => { if (!shellReady) return; bannerSoon(); if ((currentView === 'config' || currentView === 'home') && refreshFn && !Sheet.stack.length) scheduleRefresh(); });
+        if (typeof Links !== 'undefined') Links.start(() => { if (shellReady && currentView === 'home' && refreshFn && !Sheet.stack.length) scheduleRefresh(); });
         try { CloudSync.start(); } catch (e) { console.warn('[Cloud] 開始できませんでした（この端末のデータには影響しません）', e); }
       }
     }
     else if (!Sheet.stack.length || currentView) scheduleRefresh();
-    drawBanner();
+    bannerSoon();
   });
   window.addEventListener('hashchange', () => { Sheet.closeAll(); route(); });
   Ocr.onProgress = m => { const el = document.getElementById('ocr-state'); if (el && m && m.status && /読み取り中/.test(el.textContent)) el.textContent = '読み取り中… ' + (m.status === 'recognizing text' ? Math.round((m.progress || 0) * 100) + '%' : '準備しています'); };
