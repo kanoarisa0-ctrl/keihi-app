@@ -1,5 +1,7 @@
 # iPhone と Mac の同期を始める手順（データ・領収書の画像を失わずに開始する）
 
+> **（経緯・予備）いまの同期先は Cloudflare で、2026-12-28 から運用中。この手順は行わない**（docs/cloudflare/SYNC_SETUP.md）。
+
 **最終更新**: 2026年12月10日（④ Supabase 同期の導入の準備。まだアカウント作成・データ送信はしていない）
 **関連**: サーバーの準備の詳しい画面操作は [SETUP.md](SETUP.md)、サーバー側の定義は [schema.sql](schema.sql)、アプリ側は `js/cloud.js`
 
