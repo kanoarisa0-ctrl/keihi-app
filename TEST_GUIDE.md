@@ -10,7 +10,9 @@
 ```bash
 npm install                      # Playwright（テスト用ブラウザの操作）
 cd worker && npm install && cd ..  # ai-e2e.js が中継サーバーのコード（@anthropic-ai/sdk）を使うため（初回のみ）
-npx playwright install webkit    # 必須: WebKit が無いと `npm test` は bkread で止まる（Chromium だけで見るときは、1ファイルずつ実行する）
+npx playwright install chromium webkit    # 必須: WebKit が無いと `npm test` は bkread で止まる（Chromium だけで見るときは、1ファイルずつ実行する）
+# テストは Chromium を /opt/pw-browsers/chromium で探す。無い環境では同じ場所に置く（.github/workflows/test.yml と同じ。できないときは GitHub Actions「Test」で確かめる）
+sudo mkdir -p /opt/pw-browsers && sudo ln -sf "$(node -e "console.log(require('playwright').chromium.executablePath())")" /opt/pw-browsers/chromium
 node --check js/*.js             # 構文確認（1行の文の途中に // を書くとアプリが起動しなくなった事例あり）
 npm test                         # 全テスト（最初に失敗したファイルで止まる）
 npm run test:worker              # 中継サーバー（worker/ を変えたとき）
