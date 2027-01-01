@@ -52,6 +52,16 @@ async function step(name, f) { try { await f(); results.push(1); console.log('PA
     await batch('e', [1000]); await form('e'); await page.fill('#sd-amt', '400'); await page.click('#sd-rest [data-v="later"]'); await page.click('#sd-ok'); await show('filed');
     await page.locator('.batch[data-id="e"] .btn', { hasText: '申請を取り消す' }).click(); await page.waitForSelector('.dlg-wrap'); assert.ok(/受け取り済み ¥400 の記録も消えます/.test(await page.textContent('.dlg-wrap')));
     await page.locator('.dlg-wrap button', { hasText: '未申請に戻す' }).click(); await page.waitForTimeout(200); assert.strictEqual((await st('e')).left, 1000);
+  });
+  await step('G6. ごみ箱に入れた支出は申請額に含めない。0円と決めた自己負担にも、受け取れなかった差額が入る', async () => {
+    await batch('f', [1000, 2000]); await page.evaluate(async () => { Store.trash('tx', 'f1'); await Store.flush(); }); await form('f'); assert.strictEqual(await page.inputValue('#sd-amt'), '1000'); await page.click('#sd-ok');
+    let r = await st('f'); assert.deepStrictEqual([r.b, r.settled, r.left], ['settled', 1000, 0]);
+    await page.evaluate(async () => { Store.put('tx', { id: 'g0', kind: 'exp', date: '2027-02-01', cur: 'JPY', rate: 1, amount: 1000, jpy: 1000, cat: '交通費', payee: '架空商店', burden: 'adv_company', settle: { status: 'unfiled' }, selfJpy: 0, receiptIds: [] }); applyBatch({ id: 'g', _t: 'batch', title: '架空申請g', target: 'adv_company', txIds: ['g0'], filedDate: '2027-02-10' }, { status: 'filed' }); await Store.flush(); });
+    await form('g'); await page.fill('#sd-amt', '900'); await page.click('#sd-rest [data-v="self"]'); await page.click('#sd-ok'); r = await st('g'); assert.deepStrictEqual([r.settled, r.self, r.company], [900, 100, 900]);
+  });
+  await step('G7. ホームの「やること」から開くと精算先の絞り込みを外す。出力した明細を読み込むとき、精算状況の列を取り違えない', async () => {
+    const r = await page.evaluate(() => { V.settle.org = '架空協会'; const m = IO.guessMap(['精算先', '利用日', '支払先', '精算対象額(円)', '精算状況', '精算日']); return m.settle; }); assert.strictEqual(r, 4);
+    await batch('h', [700]); await page.evaluate(() => { Sheet.closeAll(true); location.hash = '#home'; }); await page.click('#todo-unsettled .home-todo-main'); await page.waitForSelector('#settle-target'); assert.strictEqual(await page.evaluate(() => V.settle.org), '');
     assert.deepStrictEqual(errors, []);
   });
   await browser.close(); srv.kill();

@@ -16,15 +16,16 @@ const Calc = (() => {
      現金などで利用日のレートを取得済みなら、その円換算で確定（カード明細で変わることはない） */
   const isCardPay = t => !!t.card || /カード|クレジット/i.test(String(t.method || ''));
   const isProvisional = t => !!t && !!t.cur && t.cur !== 'JPY' && !(t.billed > 0) && t.jpy > 0 && (t.kind === 'exp' && isCardPay(t) || !!(t.fxSource && t.fxSource.provisional) || !(t.rate > 0));
-  /* 一部だけ受け取った立替（精算済みにはしていない）。settle.got は受け取った合計（受け取りごとの記録は申請の batch.got） */
-  const gotOf = t => (isAdv(t) && t.settle && t.settle.status !== 'settled' && t.settle.got > 0) ? t.settle.got : 0;
+  /* 一部だけ受け取った立替（申請済み・確認中。未申請に戻したら数えない）。settle.got は受け取った合計（受け取りごとの記録は申請の batch.got） */
+  const gotOf = t => (isAdv(t) && t.settle && ['filed', 'checking'].includes(t.settle.status) && t.settle.got > 0) ? t.settle.got : 0;
   /* 立替で申請する額。最終的な自己負担額（selfJpy）は会社などに請求しないので除く。
      settle.net の無い申請済み・精算済み（この扱いより前の申請）は、提出した額を変えないため支払額のまま */
   const isNet = t => !t.settle || !t.settle.status || t.settle.status === 'unfiled' || t.settle.net === true;
   const claimOf = t => isAdv(t) && isNet(t) && t.selfJpy > 0 ? Math.max(0, eff(t) - t.selfJpy) : eff(t);
   /* その他団体への立替の精算先（団体名、claimTo）。使った名前を、新しく使った順に */
   const claimOrgs = txs => [...new Set(txs.filter(t => t.kind === 'exp' && t.burden === 'adv_other' && t.claimTo).sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(t => t.claimTo))];
-  const isNetClaim = t => isAdv(t) && isNet(t) && t.selfJpy > 0;
+  /* 申請のときに settle.net を付けるか。自己負担額を 0円と入れた立替も付ける（後で差額を自己負担にしたとき、0円のままにしない） */
+  const isNetClaim = t => isAdv(t) && isNet(t) && t.selfJpy != null && t.selfJpy !== '';
   const settledAmt = t => (isAdv(t) && t.settle && t.settle.status === 'settled')
     ? (t.settle.amount != null ? t.settle.amount : claimOf(t)) : gotOf(t);
   /* 最終的な自己負担額。selfJpy が明示されていればそれを優先 */
@@ -210,9 +211,9 @@ const Calc = (() => {
     // 円換算が未確定の取引には按分しない（null。金額が分からないものに 0 円を記録しない）
     const known = txs.filter(t => !isMissing(t)), base = known.reduce((s, t) => s + claimOf(t), 0);
     if (!base) return txs.map(t => (isMissing(t) ? null : 0));
-    const last = known[known.length - 1];
-    let acc = 0;
-    return txs.map(t => { if (isMissing(t)) return null; const v = t === last ? total - acc : Math.round(total * claimOf(t) / base); acc += v; return v; });
+    // 累計を丸めた差を割り当てる。合計が必ず一致し、どの支出も 0円未満・申請額超えにならない（少額の支出が多いと、最後の1件に端数がたまってマイナスになっていた）
+    let cum = 0, acc = 0;
+    return txs.map(t => { if (isMissing(t)) return null; cum += claimOf(t); const v = Math.round(total * cum / base) - acc; acc += v; return v; });
   }
   /* ---- ホームの「やること」・取引一覧の絞り込み（#tx?f=...）で使う判定。どちらも同じ定義を使う ---- */
   const isCardMethod = m => /カード|クレジット/.test(String(m || ''));

@@ -321,15 +321,17 @@ function settleRows(txs) {
 }
 /* 申請のうち、すでに受け取った合計（一部だけ精算されたとき。残りは未精算のまま） */
 const batchGot = b => sum(b.got || [], g => +g.amount || 0);
+const batchTxs = b => b.txIds.map(id => Store.st.tx.get(id)).filter(t => t && !t.del);
+const batchLeft = b => Math.max(0, sum(batchTxs(b), Calc.claimOf) - batchGot(b));
 function applyBatch(batch, patch) {
   const b = Store.put('misc', Object.assign({}, batch, patch));
-  const txs = b.txIds.map(id => Store.st.tx.get(id)).filter(t => t && !t.del);
+  const txs = batchTxs(b);
   const shares = b.status === 'settled' ? Calc.prorate(txs, b.amount != null ? b.amount : sum(txs, Calc.claimOf)) : [], got = b.status !== 'settled' && batchGot(b) ? Calc.prorate(txs, batchGot(b)) : [];
   txs.forEach((t, i) => Store.put('tx', Object.assign({}, t, { settle: Object.assign({ status: b.status, batchId: b.id, date: b.status === 'settled' ? b.settledDate : null, amount: b.status === 'settled' ? shares[i] : null }, got[i] > 0 ? { got: got[i] } : {}, Calc.isNetClaim(t) ? { net: true } : {}) })));
   return b;
 }
 function openSettleDone(batch) {
-  const txs = batch.txIds.map(id => Store.st.tx.get(id)).filter(Boolean), total = sum(txs, Calc.claimOf), got = batchGot(batch), left = Math.max(0, total - got);
+  const txs = batchTxs(batch), total = sum(txs, Calc.claimOf), got = batchGot(batch), left = batchLeft(batch); // ごみ箱に入れた支出は含めない
   const d = inp('sd-date', 'date', today()), a = inp('sd-amt', 'text', left, { inputmode: 'numeric' });
   // 申請額より少ないとき：残りを後で受け取るのか、受け取らない（差額は自己負担）のかを本人が選ぶ。選ぶまで記録しない
   const rest = seg('sd-rest', [['later', '残りは後で受け取る'], ['self', '差額は自己負担']], '', () => {}), restNote = h('small', { class: 'note' }), restBox = h('div', { class: 'field', id: 'sd-rest-box', hidden: true }, h('span', { class: 'field-label', text: '残りの金額' }), restNote, rest);
@@ -403,11 +405,11 @@ App.views.settle = root => {
       const batches = Store.all('batch').filter(b => b.target === f.target && inOrg(b.claimTo) && b.status === f.tab).sort((a, b) => (b.filedDate || '').localeCompare(a.filedDate || ''));
       const inBatch = new Set(batches.flatMap(b => b.txIds));
       for (const b of batches) {
-        const txs = b.txIds.map(id => Store.st.tx.get(id)).filter(t => t && !t.del);
+        const txs = batchTxs(b);
         out.append(h('div', { class: 'card batch', 'data-id': b.id },
           h('div', { class: 'card-head' }, h('div', {}, h('b', { text: b.title }), h('small', { text: ' 申請日 ' + fmtDate(b.filedDate) + (b.settledDate ? ' / 精算日 ' + fmtDate(b.settledDate) : '') })),
             h('span', { class: 'card-amt', text: yen(b.status === 'settled' && b.amount != null ? b.amount : sum(txs, Calc.claimOf)) })),
-          b.status !== 'settled' && batchGot(b) ? h('small', { class: 'warn-note batch-got', text: '受け取り済み ' + yen(batchGot(b)) + '（' + (b.got || []).map(g => fmtDate(g.date) + ' ' + yen(g.amount)).join('、') + '）・残り ' + yen(sum(txs, Calc.unsettledOf)) }) : null,
+          b.status !== 'settled' && batchGot(b) ? h('small', { class: 'warn-note batch-got', text: '受け取り済み ' + yen(batchGot(b)) + '（' + (b.got || []).map(g => fmtDate(g.date) + ' ' + yen(g.amount)).join('、') + '）・残り ' + yen(batchLeft(b)) }) : null,
           h('div', { class: 'card-acts' },
             b.status === 'filed' ? btn('確認中にする', { cls: 'sm', onclick: () => applyBatch(b, { status: 'checking' }) }) : null,
             b.status !== 'settled' ? btn(batchGot(b) ? '受け取りを記録' : '精算済みにする', { cls: 'sm primary', onclick: () => openSettleDone(b) }) : null,

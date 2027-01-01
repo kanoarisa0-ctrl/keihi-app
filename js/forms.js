@@ -641,7 +641,7 @@ function openTxForm(kind, existing, pre) {
         const prev = (existing && existing.settle) || {};
         o.settle = Object.assign({}, prev, { status: fSettle.value });
         // 未申請から進めるときに、自己負担を除いた額で申請したことを残す（すでに申請した分の額は変えない）
-        if (!prev.status || prev.status === 'unfiled') { delete o.settle.net; if (fSettle.value !== 'unfiled' && o.selfJpy > 0) o.settle.net = true; }
+        if (!prev.status || prev.status === 'unfiled') { delete o.settle.net; if (fSettle.value !== 'unfiled' && o.selfJpy != null) o.settle.net = true; }
         if (fSettle.value === 'settled') { o.settle.date = fSettleDate.value || today(); o.settle.amount = fSettleAmt.value.trim() === '' ? null : num(fSettleAmt.value); }
       } else o.settle = null;
       billBox.apply(o);

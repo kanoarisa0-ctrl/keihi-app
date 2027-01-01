@@ -944,6 +944,34 @@ t('金額の正確性（v2.10.0）: 円換算未確定を0円として集計し�
   const tr = Calc.tripSummary({ id: 'T' }, [cash, card, Object.assign({}, c, { tripId: 'T' })]);
   assert.deepStrictEqual([tr.confirmed, tr.provisional, tr.nProvisional, tr.nMissing], [1600, 1600, 1, 1]);
 });
+t('按分：合計が一致し、0円未満・申請額超えにならない。全額が自己負担の支出には割り当てない', () => {
+  const X = (jpy, o) => Object.assign({ kind: 'exp', cur: 'JPY', rate: 1, amount: jpy, jpy, burden: 'adv_company', settle: { status: 'filed', net: true } }, o);
+  assert.deepStrictEqual(Calc.prorate([X(100), X(100), X(100), X(50, { selfJpy: 50 })], 100), [33, 34, 33, 0]);
+  const v = Calc.prorate(Array.from({ length: 10 }, () => X(1)), 5); assert.strictEqual(v.reduce((a, b) => a + b, 0), 5); assert.ok(v.every(x => x >= 0 && x <= 1));
+});
+t('負担と精算の合計の一致（乱数 4,000通り）：総費用＝自己負担＋会社負担＋その他、申請額＝受け取り＋未精算、全画面の集計が同じ', () => {
+  let seed = 20270102; const R = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+  for (let k = 0; k < 4000; k++) {
+    const txs = Array.from({ length: 1 + R(8) }, (_, i) => {
+      const jpy = 1 + R(R(3) ? 20000 : 5), burden = ['self', 'company', 'adv_company', 'adv_other', 'other'][R(5)], adv = /^adv/.test(burden);
+      return { id: 'x' + i, kind: 'exp', date: '2027-01-10', cur: 'JPY', rate: 1, amount: jpy, jpy, burden, projId: 'P', tripId: 'T', selfJpy: R(3) ? null : R(jpy + 1), settle: adv ? { status: 'unfiled' } : null };
+    });
+    const sum = (l, f) => l.reduce((n, t) => n + f(t), 0), check = st => {
+      const p = Calc.projectSummary({ id: 'P', budget: 1000 }, txs), r = Calc.tripSummary({ id: 'T' }, txs), o = Calc.outstanding(txs);
+      assert.strictEqual(p.total, p.expense + p.company + p.other, st); assert.strictEqual(p.total, r.total); assert.strictEqual(p.expense, r.self); assert.strictEqual(p.company, r.company);
+      assert.strictEqual(p.unsettled, r.unsettled); assert.strictEqual(p.unsettled, o.unsettled); assert.strictEqual(p.budgetLeft, 1000 - p.total);
+      for (const t of txs) { const s = Calc.selfOf(t); assert.ok(s >= 0 && s <= Calc.eff(t), st + JSON.stringify(t)); assert.ok(Calc.companyOf(t) >= 0 && Calc.companyOf(t) + s <= Calc.eff(t), st + JSON.stringify(t)); }
+    };
+    check('未申請');
+    // 申請 → 一部の受け取り → 精算済み（画面の applyBatch と同じ形）
+    const adv = txs.filter(Calc.isAdv), claim = sum(adv, Calc.claimOf), own = sum(adv, t => +t.selfJpy || 0);
+    const set = (st, got, amount) => { const net = adv.map(Calc.isNetClaim), g = got ? Calc.prorate(adv, got) : [], a = amount == null ? [] : Calc.prorate(adv, amount); adv.forEach((t, i) => { t.settle = Object.assign({ status: st, amount: amount == null ? null : a[i] }, g[i] > 0 ? { got: g[i] } : {}, net[i] ? { net: true } : {}); }); };
+    set('filed'); check('申請済み'); assert.strictEqual(sum(adv, Calc.claimOf), claim);
+    const got = R(claim + 1); set('checking', got); check('一部'); assert.strictEqual(sum(adv, Calc.settledAmt), got); assert.strictEqual(sum(adv, Calc.unsettledOf), claim - got);
+    const fin = R(2) ? claim : got; set('settled', 0, fin); check('精算済み'); assert.strictEqual(sum(adv, Calc.settledAmt), fin); assert.strictEqual(sum(adv, Calc.unsettledOf) + sum(adv, Calc.overpaid), 0);
+    assert.strictEqual(sum(adv, Calc.selfOf), own + claim - fin, '自己負担＝決めた額＋受け取れなかった差額');
+  }
+});
 t('ChatGPT の回答の判別（v2.10.2）: カード利用明細を領収書と誤認しない。kind を優先し、無ければバッチ番号の接頭辞（K＝領収書・S＝明細）で判定', () => {
   const st = { batch: 'S261208-RQ9K', kind: 'card_statement', card_last4: '1234', lines: [{ date: '2026-12-01', payee: 'A', amount_jpy: 100 }] };
   const txt = '読み取りました\n```json\n' + JSON.stringify(st) + '\n```';

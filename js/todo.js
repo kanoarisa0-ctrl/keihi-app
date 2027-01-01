@@ -80,11 +80,11 @@ const HomeTodo = (() => {
     add({ id: 'cardbill', icon: 'doc', label: 'カード請求額未確定', count: c.cardbill, tone: 'warn', href: App.views.card ? '#card' : '#tx?f=cardbill', hint: '外貨のカード払いの確定請求額（円）を入力してください' });
     // 6. 未申請の経費（立替）
     add({ id: 'unfiled', icon: 'building', label: '未申請の経費', count: c.unfiled, tone: 'warn', href: '#settle',
-      onclick: () => { V.settle.tab = 'unfiled'; V.settle.target = c.unfiledOther === c.unfiled ? 'adv_other' : 'adv_company'; V.settle.picked.clear(); },
+      onclick: () => { V.settle.tab = 'unfiled'; V.settle.target = c.unfiledOther === c.unfiled ? 'adv_other' : 'adv_company'; V.settle.org = ''; V.settle.picked.clear(); },
       hint: (c.unfiledAmt ? '立替 ' + yen(c.unfiledAmt) + ' を精算申請しましょう' : '精算申請しましょう') + (c.unfiledMiss ? '（円換算未確定 ' + c.unfiledMiss + '件は先に円の金額を確定）' : '') });
     // 7. 未精算の経費（申請済み・確認中）
     add({ id: 'unsettled', icon: 'building', label: '未精算の経費', count: c.unsettled, tone: 'info', href: '#settle',
-      onclick: () => { V.settle.tab = c.filed ? 'filed' : 'checking'; V.settle.picked.clear(); },
+      onclick: () => { V.settle.tab = c.filed ? 'filed' : 'checking'; V.settle.org = ''; V.settle.picked.clear(); },
       hint: [c.filed ? '申請済み ' + c.filed + '件' : '', c.checking ? '確認中 ' + c.checking + '件' : ''].filter(Boolean).join('・') + '（' + yen(c.unsettledAmt) + (c.unsettledMiss ? '・円換算未確定 ' + c.unsettledMiss + '件' : '') + '）' });
     // 7a. 未払いの請求（予納金・遠征後の請求書など、K-40）。支払期限が7日以内・過ぎたものがあれば強調
     add({ id: 'billunpaid', icon: 'doc', label: '未払いの請求', count: c.billunpaid, tone: c.billDue ? 'warn' : 'info', href: '#tx?f=billunpaid',
