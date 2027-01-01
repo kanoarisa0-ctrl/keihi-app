@@ -34,6 +34,13 @@ const SendGuard = (() => {
     for (const id of ids) { const rc = Store.st.rc.get(id); if (rc && (rc.send || null) !== v) { const o = Object.assign({}, rc); if (v) o.send = v; else delete o.send; Store.put('rc', o); } }
     if (v !== 'personal' && typeof AI !== 'undefined') AI.dropHeld(); // 送る準備をした画像の写しも捨てる
   }
+  /* 送る準備をした写しと、元の領収書の対応。送る画面を開いている間に会社のものになった画像（もう一方の端末からの同期など）を、押した瞬間に止める */
+  const made = new WeakMap();
+  const track = (file, rcId) => { made.set(file, rcId); return file; };
+  function still(files) {
+    const k = index(); if (files.every(f => !made.has(f) || k(Store.st.rc.get(made.get(f))) === 'ok')) return true;
+    toast('送る準備の後で、会社のもの・未確認になった画像があるため、送りません。画面を開き直してください', 'warn'); return false;
+  }
   const WARN = '会社へ請求する領収書や、会社名・取引先・同僚の名前が写った画像は選ばないでください。';
   /* 送ってよい ID だけを返す。未確認があれば、1枚ずつ選ぶ画面を出す（閉じたら空＝何も送らない） */
   async function clear(ids) {
@@ -84,6 +91,6 @@ const SendGuard = (() => {
     draw(); return box;
   }
   const clear0 = el => { while (el.firstChild) el.firstChild.remove(); return el; };
-  return { isCompanyTx, companyRcs, judge, index, kind, allowed, split, mark, clear, statement, control };
+  return { isCompanyTx, companyRcs, judge, index, kind, allowed, split, mark, track, still, clear, statement, control };
 })();
 if (typeof module !== 'undefined') module.exports = SendGuard;

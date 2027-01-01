@@ -94,6 +94,13 @@ async function step(name, f) { try { await f(); results.push(1); console.log('PA
     await ev(() => Receipts.view(Store.st.rc.get('r3'))); await page.click('#sg-mark [data-v="personal"]'); assert.strictEqual(await send('r3'), 'personal'); await page.click('#sg-mark [data-v=""]'); assert.strictEqual(await send('r3'), undefined); await closeAll(); await ev(() => Receipts.view(Store.st.rc.get('c3'))); await page.waitForSelector('#sg-bytx');
     assert.deepStrictEqual(errors, []);
   });
+  await step('G9. 送る画面を開いている間に、もう一方の端末からの同期で会社のものになった画像は、押しても送らない（まとめ取り込みも）', async () => {
+    await closeAll(); await mk(['s1', 's2']); await ev(() => { AI.endRun && AI.endRun(); localStorage.removeItem('kh_ai_gpt_run'); SendGuard.mark(['s1', 's2'], 'personal'); return Store.flush(); });
+    const remote = id => ev(async id => { Store.applyRemote('rc', { ...Store.st.rc.get(id), send: 'company' }); await Store.flush(); }, id);
+    let n = await shared(); ev(() => { AI.startRun(['s1']); }); await page.waitForSelector('#gpt-share'); await remote('s1'); if (await page.$('#gpt-share')) await page.evaluate(() => document.querySelector('#gpt-share').click()); await page.waitForTimeout(300); assert.strictEqual(await shared(), n);
+    await closeAll(); await ev(() => localStorage.setItem('kh_shots', JSON.stringify({ id: 'M1', created: nowIso(), rcIds: ['s2'], res: {}, batches: [], done: [], stmtDone: [] }))); await ev(() => Shots.open()); await page.click('#shots-gpt'); await page.waitForSelector('#shots-share'); await remote('s2'); await page.click('#shots-share'); await page.waitForTimeout(300); assert.strictEqual(await shared(), n);
+    assert.deepStrictEqual(errors, []);
+  });
   await ctx.close(); srv.kill(); fs.rmSync(dir, { recursive: true, force: true });
   const ok = results.filter(Boolean).length; console.log('\n' + ok + '/' + results.length + ' PASS'); process.exit(ok === results.length ? 0 : 1);
 })().catch(e => { console.error('FATAL', e); process.exit(1); });

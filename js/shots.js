@@ -90,9 +90,9 @@ const Shots = (() => {
     const body = h('div', { class: 'stack', id: 'shots-send' },
       h('p', { text: ids.length + '枚を ChatGPT に送ります（バッチ ' + batchId + '）。画像の種類（領収書・決済履歴・カード明細）は ChatGPT が見分けます。' }),
       h('ol', { class: 'steps' }, h('li', { text: '「ChatGPTに送る」を押し、共有先で ChatGPT を選ぶ（指示文は自動でコピーされます）' }), h('li', { text: 'ChatGPT の入力欄に貼り付けて送信' }), h('li', { text: '回答の「コピー」を押してこのアプリに戻り、「回答を取り込む」' })),
-      canShare ? btn('ChatGPTに送る（' + ids.length + '枚）', { cls: 'primary big', id: 'shots-share', icon: 'spark', onclick: async () => { copy(); try { await navigator.share({ files, text: prompt, title: 'まとめ取り込み ' + batchId }); } catch (e) { /* キャンセル */ } } }) : null,
+      canShare ? btn('ChatGPTに送る（' + ids.length + '枚）', { cls: 'primary big', id: 'shots-share', icon: 'spark', onclick: async () => { if (!SendGuard.still(files)) return; copy(); try { await navigator.share({ files, text: prompt, title: 'まとめ取り込み ' + batchId }); } catch (e) { /* キャンセル */ } } }) : null,
       h('div', { class: 'btn-row' },
-        canShare ? null : btn('画像を保存（' + ids.length + '枚）', { cls: 'sm', id: 'shots-download', onclick: () => files.forEach((f, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(f), download: batchId + '_' + f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)) }),
+        canShare ? null : btn('画像を保存（' + ids.length + '枚）', { cls: 'sm', id: 'shots-download', onclick: () => SendGuard.still(files) && files.forEach((f, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(f), download: batchId + '_' + f.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)) }),
         btn('指示文をコピー', { cls: 'sm', id: 'shots-copy', onclick: async () => toast((await copy()) ? '指示文をコピーしました' : 'コピーできませんでした', 'ok') }),
         h('a', { class: 'btn sm', href: 'https://chatgpt.com/', target: '_blank', rel: 'noopener', text: 'ChatGPTを開く' })),
       h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'shots-prompt', text: prompt })));

@@ -64,6 +64,9 @@ class Device {
 
 /* 直してよい項目。1つの組に1つの項目だけを使う（組の中身の食い違いは unit・conflict-e2e で見ている） */
 const FIELDS = { tx: [['payee', 'payee'], ['memo', 'memo'], ['cat', 'cat'], ['desc', 'desc'], ['tripId', 'trip'], ['time', 'date']], trip: [['name', 'name'], ['memo', 'memo'], ['city', 'place']] };
+/* 次の版の候補で足した項目（精算先・予算・期間・外部の AI へ送ってよいかの印）。前の版は知らない項目なので、版の混在では使わない
+   （前の版の端末が合わせると、新しい方の値になる。docs/NEXT_FEATURES.md 4章の制限） */
+const NEW_FIELDS = { tx: FIELDS.tx.concat([['claimTo', 'burden']]), trip: FIELDS.trip, proj: [['name', 'name'], ['budget', 'budget'], ['end', 'days']], rc: [['send', 'send']] };
 const LAB = process.env.CHAOS_KEEP_GOING;
 
 async function run(seed, mods) {
@@ -99,7 +102,7 @@ async function run(seed, mods) {
   for (const d of devs) await d.boot();
   const backups = [], edits = [], trace = [], say = s => trace.push(s); let n = 0;
   for (const d of devs) d.onSave = (s, o) => { if (s === 'rc') { const x = shots.find(y => y.id === o.id); if (x) x.saved = true; } for (const e of edits) if (!e.saved && e.d === d.name && e.kind === s && e.id === o.id && o[e.f] === e.v) e.saved = true; };
-  const kindOf = id => (id[0] === 't' ? 'tx' : 'misc');
+  const kindOf = id => (id[0] === 't' ? 'tx' : id[0] === 'r' ? 'rc' : 'misc'), newF = !mods.old || !!process.env.CHAOS_NEW, F = newF ? NEW_FIELDS : FIELDS;
   const valueSeen = (doc, f, g) => [doc && doc[f], ...(((doc && doc.conf && doc.conf.g && doc.conf.g[g]) || []).map(a => a.v[f]))].filter(v => v != null);
   const steps = 25 + Math.floor(rand() * 40);
   for (let i = 0; i < steps; i++) {
@@ -114,9 +117,10 @@ async function run(seed, mods) {
       const p = d.app.DB.put('images', { id, blob, mime: 'image/jpeg', size: blob.size }).then(() => { if (life.dead) return; shots.push({ d: d.name, id, text }); S.put('rc', { id, mime: 'image/jpeg', name: id }); return S.written(id); });
       say(d.name + ' ' + id + ' 撮影'); if (rand() < 0.7) await p;
     } else if (x < 0.5) {
-      const isTrip = rand() < 0.2, id = (isTrip ? 'p' : 't') + Math.floor(rand() * 4), kind = kindOf(id), cur = S.st[kind].get(id);
-      const [f, g] = pick(FIELDS[isTrip ? 'trip' : 'tx']), v = 'v' + ++n;
-      const base = cur || (isTrip ? { id, _t: 'trip' } : { id, kind: 'exp', date: '2026-12-01', cur: 'JPY', rate: 1, amount: 100, jpy: 100 });
+      const y = rand(), rcs = newF && y > 0.9 ? [...S.st.rc.keys()] : [], what = y < 0.2 ? 'trip' : rcs.length ? 'rc' : newF && y > 0.78 && y <= 0.9 ? 'proj' : 'tx';
+      const id = what === 'rc' ? pick(rcs) : { trip: 'p', proj: 'j', tx: 't' }[what] + Math.floor(rand() * 4), kind = kindOf(id), cur = S.st[kind].get(id);
+      const [f, g] = pick(F[what]), v = 'v' + ++n;
+      const base = cur || (what !== 'tx' ? { id, _t: what } : { id, kind: 'exp', date: '2026-12-01', cur: 'JPY', rate: 1, amount: 100, jpy: 100 });
       const next = Object.assign({}, base, { [f]: v }); if (cur && cur.del) delete next.del;
       edits.push({ d: d.name, id, kind, f, g, v, seen: valueSeen(cur, f, g) });
       S.put(kind, next); say(d.name + ' ' + id + '.' + f + '=' + v + ' (前 ' + (cur ? cur[f] : '新規') + ')');

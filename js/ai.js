@@ -145,7 +145,7 @@ const AI = (() => {
   /* ChatGPT 用: 画像の上に大きく番号（R1…）を書き込んだ「写し」を作る（元の画像は変更しない） */
   async function labeledFile(rc, label, batchId, size) {
     const im = await imageFor(rc, size);
-    if (im.mime === 'application/pdf') return new File([im.blob], label + '.pdf', { type: 'application/pdf' });
+    if (im.mime === 'application/pdf') return SendGuard.track(new File([im.blob], label + '.pdf', { type: 'application/pdf' }), rc.id);
     const src = im.canvas, band = Math.max(70, Math.round(src.width * 0.09));
     const c = document.createElement('canvas');
     c.width = src.width; c.height = src.height + band;
@@ -158,7 +158,7 @@ const AI = (() => {
     g.drawImage(src, 0, band);
     let out = await canvasToBlob(c, im.q);
     if (im.maxKB && out.size > im.maxKB * 1024) { const b2 = await canvasToBlob(c, im.minQ); if (b2.size < out.size) out = b2; }
-    return new File([out], label + '.jpg', { type: 'image/jpeg' });
+    return SendGuard.track(new File([out], label + '.jpg', { type: 'image/jpeg' }), rc.id);
   }
 
   /* ---- Claude API（中継サーバー経由） ---- */
@@ -804,7 +804,7 @@ const AI = (() => {
             h('li', { text: 'ChatGPT で送信 → 回答の「コピー」を押してこのアプリに戻る' }),
             h('li', { text: '「コピーした回答を取り込む」を押す → 次のバッチが自動で準備されます' })));
           if (canShareFiles) batchBox.append(btn((shared ? 'もう一度共有する' : 'ChatGPTに送る') + '（' + f.files.length + '枚）', { cls: (shared ? '' : 'primary ') + 'big', id: 'gpt-share', icon: 'spark', onclick: async () => {
-            copyPrompt();
+            if (!SendGuard.still(f.files)) return; copyPrompt();
             const entry = { n: f.files.length, bytes: f.bytes, size: f.size, text: shareText, batch: cur.id };
             try {
               await navigator.share(shareText ? { files: f.files, text: f.prompt, title: '領収書 ' + cur.id } : { files: f.files, title: '領収書 ' + cur.id });
@@ -819,7 +819,7 @@ const AI = (() => {
           const fb = h('details', { id: 'gpt-fallback', open: !canShareFiles },
             h('summary', { text: canShareFiles ? '共有メニューを使わずに送る' : 'この端末では共有メニューを使えません。画像を保存して ChatGPT に添付してください' }),
             h('div', { class: 'btn-row' },
-              btn('画像を保存（' + f.files.length + '枚）', { cls: 'sm', id: 'gpt-download', onclick: () => { markSent(cur.id); f.files.forEach((fl, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(fl), download: cur.id + '_' + fl.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)); setTimeout(draw, 50); } }),
+              btn('画像を保存（' + f.files.length + '枚）', { cls: 'sm', id: 'gpt-download', onclick: () => { if (!SendGuard.still(f.files)) return; markSent(cur.id); f.files.forEach((fl, i) => setTimeout(() => { const a = h('a', { href: URL.createObjectURL(fl), download: cur.id + '_' + fl.name }); document.body.appendChild(a); a.click(); a.remove(); }, i * 300)); setTimeout(draw, 50); } }),
               btn('指示文をコピー', { cls: 'sm', id: 'gpt-copy', onclick: async () => toast((await copyPrompt()) ? '指示文をコピーしました' : 'コピーできませんでした。下の指示文を選択してコピーしてください', 'ok') }),
               h('a', { class: 'btn sm', href: 'https://chatgpt.com/', target: '_blank', rel: 'noopener', text: 'ChatGPTを開く' })),
             h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'gpt-prompt', text: f.prompt })));
@@ -867,6 +867,7 @@ const AI = (() => {
           btn('共有で送る方式に戻す', { cls: okBefore ? 'primary' : 'sm', id: 'gpt-back-share', onclick: () => { setCfg({ gptVia: 'share' }); discardUnsent(run); draw(); kick(); } })));
       }
       const saveAll = async () => { // 共有メニューの「画像を保存」で写真に保存（画像だけを渡すと「n枚の画像を保存」が出る）
+        if (!SendGuard.still(files)) return;
         const entry = { n: files.length, bytes, size: wantSize(), text: false, batch: ready.map(b => b.id).join(','), mode: 'save' };
         try {
           await navigator.share({ files });
@@ -885,7 +886,7 @@ const AI = (() => {
           const canShare = typeof navigator !== 'undefined' && navigator.canShare && (() => { try { return navigator.canShare({ files }); } catch (e) { return false; } })();
           if (canShare) box2.append(btn('写真に保存（' + files.length + '枚）', { cls: 'primary big', id: 'gpt-save', icon: 'stack', onclick: saveAll }));
           box2.append(h('details', { id: 'gpt-fallback', open: !canShare }, h('summary', { text: canShare ? '写真に保存できないとき' : 'この端末では写真に保存できません。ファイルに保存して ChatGPT で添付してください' }),
-            btn('ファイルに保存（' + files.length + '枚）', { cls: 'sm', id: 'gpt-download', onclick: () => { download([].concat(...ready.map(b => runFiles.get(b.id).files.map(f => ({ f, b: b.id }))))); markSent(ready.map(b => b.id), 'files'); setTimeout(() => { draw(); kick(); }, 50); } })));
+            btn('ファイルに保存（' + files.length + '枚）', { cls: 'sm', id: 'gpt-download', onclick: () => { if (!SendGuard.still(files)) return; download([].concat(...ready.map(b => runFiles.get(b.id).files.map(f => ({ f, b: b.id }))))); markSent(ready.map(b => b.id), 'files'); setTimeout(() => { draw(); kick(); }, 50); } })));
         }
         if (!cur.sent) { box2.append(h('p', { class: 'note', text: '保存すると、ChatGPT で添付する手順が表示されます。' })); return box2; }
       }
@@ -906,7 +907,7 @@ const AI = (() => {
         h('div', { class: 'btn-row' },
           btn('コピーした回答を取り込む', { cls: 'primary big', id: 'gpt-paste-run', icon: 'spark', onclick: pasteImport }),
           btn('貼り付けて取り込む', { cls: 'sm', id: 'gpt-goto-import', onclick: () => { s.close(); openImport(); } }),
-          f ? btn('今回の画像をもう一度保存', { cls: 'sm', id: 'gpt-resave', onclick: async () => { try { await navigator.share({ files: f.files }); } catch (e) { download(f.files.map(x => ({ f: x, b: cur.id }))); } } })
+          f ? btn('今回の画像をもう一度保存', { cls: 'sm', id: 'gpt-resave', onclick: async () => { if (!SendGuard.still(f.files)) return; try { await navigator.share({ files: f.files }); } catch (e) { download(f.files.map(x => ({ f: x, b: cur.id }))); } } })
             : btn('今回の画像をもう一度用意', { cls: 'sm', id: 'gpt-reprep', onclick: () => prepare(run, cur.id).then(draw) })),
         h('details', {}, h('summary', { text: '指示文を表示' }), h('pre', { class: 'prompt-text', id: 'gpt-prompt', text: prompt })));
       return box2;
@@ -926,6 +927,7 @@ const AI = (() => {
       h('p', { class: 'note', text: '直接共有できない場合の代わりの方法です（番号付きの画像が写真アプリに保存されます）。' }),
       btn('写真に保存して ChatGPT で添付する方法に切り替える（あとで戻せます）', { cls: 'sm', id: 'gpt-trouble-photos', onclick: choose('not-listed', () => { setCfg({ gptVia: 'photos' }); discardUnsent(run); }) }));
     const retry = f ? btn('もう一度共有する（' + f.files.length + '枚）', { id: 'gpt-trouble-retry', icon: 'spark', onclick: async () => {
+      if (!SendGuard.still(f.files)) return;
       const entry = { n: f.files.length, bytes: f.bytes, size: f.size, text: shareText, batch: cur.id, retry: true };
       if (navigator.clipboard) navigator.clipboard.writeText(f.prompt).catch(() => {});
       try {
