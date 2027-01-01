@@ -16,7 +16,8 @@ t('num / normDate', () => {
   assert.strictEqual(core.num('¥1,234'), 1234); assert.strictEqual(core.num('１２３'), 123); assert.strictEqual(core.num('(500)'), -500);
   assert.strictEqual(core.normDate('2026/3/5'), '2026-03-05'); assert.strictEqual(core.normDate('2026年11月30日'), '2026-11-30');
   assert.strictEqual(core.normDate('令和8年1月2日'), '2026-01-02'); assert.strictEqual(core.normDate(46000), '2025-12-09');
-  assert.strictEqual(core.normDate('15/03/2026'), '2026-03-15'); assert.strictEqual(core.normDate('Mar 5, 2026'), '2026-03-05'); assert.strictEqual(core.normDate('abc'), '');
+  assert.strictEqual(core.normDate('15/03/2026'), '2026-03-15'); assert.strictEqual(core.normDate('Mar 5, 2026'), '2026-03-05'); assert.strictEqual(core.normDate('abc'), ''); // 暦に無い日付は読まない
+  assert.deepStrictEqual(['2026/2/30', '2026-02-29', '2028-02-29', '2026/4/31', '2026/12/31'].map(core.normDate), ['', '', '2028-02-29', '', '2026-12-31']);
   // 台湾の民国暦（香港・台湾の領収書でよく使われる）
   assert.strictEqual(core.normDate('民國115年11月28日'), '2026-11-28'); assert.strictEqual(core.normDate('民国113年1月2日'), '2024-01-02');
 });
@@ -281,7 +282,7 @@ t('管理区分: 取引ごとの指定がプロジェクトより優先され、
 const Fin = require('../js/finance.js');
 t('金額の読み取り: 小数点のカンマ（28,50 / 1.234,56）を小数として読み、3桁区切り（1,234）は従来どおり', () => {
   const { num } = core;
-  for (const [v, n] of [['12.5', 12.5], ['28,50', 28.5], ['12,5', 12.5], ['1.234,56', 1234.56], ['1,234', 1234], ['1,234.56', 1234.56], ['1,234,567', 1234567], ['¥3,980', 3980], ['０．９９', 0.99], ['-1,5', -1.5], ['', 0]]) assert.strictEqual(num(v), n, v);
+  for (const [v, n] of [['12.5', 12.5], ['28,50', 28.5], ['12,5', 12.5], ['1.234,56', 1234.56], ['1,234', 1234], ['1,234.56', 1234.56], ['1,234,567', 1234567], ['1.234.567', 1234567], ['-1.234.567,89', -1234567.89], ['1.234', 1.234], ['¥3,980', 3980], ['０．９９', 0.99], ['-1,5', -1.5], ['', 0]]) assert.strictEqual(num(v), n, v);
 });
 t('確定申告の修正履歴: 申告に関わる項目の変更だけを前→後で残し、最新20件・年で絞り込み・削除も記録', () => {
   const a = { id: 'h1', kind: 'exp', date: '2026-03-01', amount: 1000, jpy: 1000, cur: 'JPY', cat: '食費', tax: 'review', burden: 'self', memo: 'x' };
