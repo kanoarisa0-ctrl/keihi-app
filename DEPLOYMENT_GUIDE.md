@@ -94,4 +94,4 @@ GitHub Actions が使えない場合の一時対応：リポジトリの Setting
 - GitHub・Cloudflare・Anthropic・Supabase はすべて**個人アカウント**で作成・所有する（会社のアカウント・メールは使わない）
 - 開発用の Claude（個人・会社どちらでも）には **GitHub リポジトリへのアクセスだけ**を渡す。利用者の実データ・領収書画像・APIキーは渡さない（コードと資料・テスト用のダミーデータだけで修正できる構成）
 - コミットの作成者は `kanoarisa0-ctrl` / `363140584+kanoarisa0-ctrl@users.noreply.github.com`（会社のメールアドレス禁止）
-- 会社の Claude アカウントから開発する場合も、push 権限は個人の GitHub 側で付与・取り消しする（HANDOFF.md「アカウント切り替えの手順」）
+- 別の Claude アカウントから開発する場合も、push 権限は個人の GitHub 側で付与・取り消しする（HANDOFF.md「アカウント切り替えの手順」）
