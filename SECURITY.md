@@ -51,7 +51,7 @@ MY FINANCE は、実際の収支・金融情報・領収書・支援者の個人
 ## 5. アカウントと権限
 
 - GitHub・Cloudflare・Anthropic・Supabase は **個人アカウント**で所有。会社のアカウント・メールに依存しない
-- 会社の Claude アカウントで開発を再開する場合：Claude に渡すのは GitHub リポジトリへのアクセスだけ。実データ・バックアップファイル・APIキー・Supabase/Cloudflare のログインは渡さない。必要な操作（デプロイの承認・シークレットの設定）は本人が個人アカウントで行う
+- 別の Claude アカウント（会社が管理するものを含む）で開発を再開する場合：Claude に渡すのは GitHub リポジトリへのアクセスだけ。実データ・バックアップファイル・APIキー・Supabase/Cloudflare のログインは渡さない。必要な操作（デプロイの承認・シークレットの設定）は本人が個人アカウントで行う
 - GitHub の連携（Claude の GitHub App 等）は必要な期間だけ、このリポジトリだけに許可し、不要になったら GitHub の Settings → Applications から取り消す
 - Git 履歴の過去のコミットには会社のメールアドレスが残っている（現時点では書き換えない方針。将来の手順は GIT_HISTORY_CLEANUP.md）。**force push・履歴の書き換えは本人の明示的な承認なしに行わない**
 
